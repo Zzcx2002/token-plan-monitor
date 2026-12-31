@@ -2,6 +2,10 @@
 //! Every `unsafe` block carries an explicit `// SAFETY:` justification.
 
 #[cfg(target_os = "macos")]
+pub mod app_version;
+#[cfg(target_os = "macos")]
+pub mod cli_exec;
+#[cfg(target_os = "macos")]
 pub mod http_mac;
 #[cfg(target_os = "macos")]
 pub mod instance_posix;

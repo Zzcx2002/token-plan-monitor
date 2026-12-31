@@ -5,20 +5,20 @@
 //! - 60s cached async local agent probe (`SpiProcessSampler` + config markers -> `WM_APP_WAKE`
 //!   with monotonic generation guard).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
-use tpm_core::agent::AGENT_CATALOG;
+use tpm_core::agent::install_scan::InstallScanSnapshot;
+use tpm_core::agent::version_check::AgentUpdateCheckReport;
 use tpm_core::hookup::catalog::{
     fetch_hookup_models, load_models_cache, resolve_catalog_endpoint, save_models_cache,
     CatalogFetchOutcome, CatalogFetchRequest,
 };
 use tpm_core::hookup::catalog_parse::ModelListSource;
-use tpm_core::sys_win::process_spi::SpiProcessSampler;
 use tpm_core::sys_win::winhttp::WinHttpTransport;
 use tpm_core::vault::WinVaultKeyring;
 
@@ -26,6 +26,12 @@ use crate::main_window::settings::AgentProbeEntry;
 use crate::win32_sys::tray_sys::post_wake_key;
 
 type ModelsMailboxEntry = (u64, CatalogFetchOutcome);
+type ProbeMailboxEntry = (
+    u64,
+    Option<InstallScanSnapshot>,
+    HashMap<String, AgentProbeEntry>,
+);
+type UpdatesMailboxEntry = (u64, AgentUpdateCheckReport);
 
 fn now_secs() -> f64 {
     SystemTime::now()
@@ -37,21 +43,39 @@ fn now_secs() -> f64 {
 /// Thread-safe result mailbox drained by the UI thread on `WM_APP_WAKE`.
 #[derive(Default)]
 pub struct SettingsAsyncMailbox {
-    probe: Mutex<Option<(u64, HashMap<String, AgentProbeEntry>)>>,
+    probe: Mutex<Option<ProbeMailboxEntry>>,
     models: Mutex<Option<ModelsMailboxEntry>>,
+    updates: Mutex<Option<UpdatesMailboxEntry>>,
 }
 
 impl SettingsAsyncMailbox {
-    pub fn push_probe(&self, gen: u64, map: HashMap<String, AgentProbeEntry>) {
+    pub fn push_probe(
+        &self,
+        gen: u64,
+        snap: Option<InstallScanSnapshot>,
+        map: HashMap<String, AgentProbeEntry>,
+    ) {
         if let Ok(mut g) = self.probe.lock() {
-            if g.as_ref().is_none_or(|(prev, _)| gen >= *prev) {
-                *g = Some((gen, map));
+            if g.as_ref().is_none_or(|(prev, _, _)| gen >= *prev) {
+                *g = Some((gen, snap, map));
             }
         }
     }
 
-    pub fn take_probe(&self) -> Option<(u64, HashMap<String, AgentProbeEntry>)> {
+    pub fn take_probe(&self) -> Option<ProbeMailboxEntry> {
         self.probe.lock().ok().and_then(|mut g| g.take())
+    }
+
+    pub fn push_updates(&self, gen: u64, report: AgentUpdateCheckReport) {
+        if let Ok(mut g) = self.updates.lock() {
+            if g.as_ref().is_none_or(|(prev, _)| gen >= *prev) {
+                *g = Some((gen, report));
+            }
+        }
+    }
+
+    pub fn take_updates(&self) -> Option<UpdatesMailboxEntry> {
+        self.updates.lock().ok().and_then(|mut g| g.take())
     }
 
     pub fn push_models(&self, gen: u64, outcome: CatalogFetchOutcome) {
@@ -146,81 +170,63 @@ pub fn spawn_fetch_models_async(
         });
 }
 
-/// Probe locally running processes & known CLI marker files for all 14 catalog agents.
-pub fn probe_local_agents_snapshot() -> HashMap<String, AgentProbeEntry> {
-    let mut out = HashMap::new();
-    let mut spi = SpiProcessSampler::new();
-    let mut targets = HashSet::new();
-    for entry in AGENT_CATALOG {
-        for &n in entry.process_names {
-            let low = n.to_ascii_lowercase();
-            targets.insert(low.clone());
-            if !low.ends_with(".exe") {
-                targets.insert(format!("{low}.exe"));
-            }
-        }
-    }
-    let running: HashSet<String> = spi
-        .poll(&targets, Some(std::process::id()))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|r| r.image_name.to_ascii_lowercase())
+/// Probe locally installed/running agents by delegating to `tpm_core::runtime::agent_ops`.
+pub fn probe_local_agents_with_snapshot() -> (InstallScanSnapshot, HashMap<String, AgentProbeEntry>)
+{
+    let snap = tpm_core::runtime::agent_ops::run_scan_installed_agents(None, true);
+    let map = snap
+        .agents
+        .iter()
+        .map(|rec| {
+            (
+                rec.agent_id.clone(),
+                AgentProbeEntry {
+                    detected: rec.installed || rec.running,
+                    channel: rec.detected_channel.clone(),
+                },
+            )
+        })
         .collect();
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from);
-    let hookup_env = super::hookup_paths::HookupEnv::from_process();
-    for entry in AGENT_CATALOG {
-        let proc_hit = entry.process_names.iter().any(|n| {
-            let low = n.to_ascii_lowercase();
-            running.contains(&low) || running.contains(&format!("{low}.exe"))
-        });
-        let (file_hit, channel) = match (entry.agent_id, home.as_ref()) {
-            ("claude_code", Some(h)) => {
-                let hooked = crate::main_window::settings::security::has_tpm_claude_hook(
-                    &hookup_env.claude_settings_path(h),
-                );
-                (hooked, if hooked { "Hook" } else { "进程" })
-            }
-            ("codex", Some(h)) => (hookup_env.codex_config_path(h).is_file(), "JSONL"),
-            ("antigravity", Some(h)) => {
-                let hooked = super::security::has_tpm_antigravity_hook(
-                    &h.join(".gemini").join("config").join("hooks.json"),
-                );
-                (hooked, if hooked { "Hook" } else { "进程" })
-            }
-            ("opencode", Some(h)) => {
-                let oc_cfg = hookup_env.opencode_config_path(h);
-                let hit = oc_cfg.parent().is_some_and(std::path::Path::exists)
-                    || hookup_env.opencode_db_path(h).exists();
-                (hit, "SQLite")
-            }
-            ("hermes", Some(h)) => {
-                let cfg_path = hookup_env.hermes_config_path(h);
-                let exists = cfg_path.parent().is_some_and(std::path::Path::exists)
-                    || h.join(".hermes").exists();
-                (exists, "SQLite")
-            }
-            ("openclaw", Some(h)) => (hookup_env.is_cli_installed("openclaw", h), "JSONL"),
-            _ => (false, "进程"),
-        };
-        out.insert(
-            entry.agent_id.to_string(),
-            AgentProbeEntry {
-                detected: proc_hit || file_hit,
-                channel: channel.to_string(),
-            },
-        );
-    }
-    out
+    (snap, map)
+}
+
+#[allow(dead_code)]
+pub fn probe_local_agents_snapshot() -> HashMap<String, AgentProbeEntry> {
+    probe_local_agents_with_snapshot().1
 }
 
 pub fn spawn_agent_probe_async(gen: u64, wake_hwnd_key: usize, mailbox: Arc<SettingsAsyncMailbox>) {
     let _ = thread::Builder::new()
         .name("tpm-agent-probe".to_string())
         .spawn(move || {
-            let map = probe_local_agents_snapshot();
-            mailbox.push_probe(gen, map);
+            let (snap, map) = probe_local_agents_with_snapshot();
+            mailbox.push_probe(gen, Some(snap), map);
+            let _ = post_wake_key(wake_hwnd_key);
+        });
+}
+
+/// Manual-only update check spawned strictly upon explicit user click (`0` startup/idle HTTP).
+pub fn spawn_agent_update_check_async(
+    gen: u64,
+    installed_versions: HashMap<String, String>,
+    force_refresh: bool,
+    data_dir: PathBuf,
+    wake_hwnd_key: usize,
+    mailbox: Arc<SettingsAsyncMailbox>,
+) {
+    let _ = thread::Builder::new()
+        .name("tpm-agent-updates".to_string())
+        .spawn(move || {
+            let transport = WinHttpTransport::new();
+            let report = tpm_core::runtime::agent_ops::run_check_agent_updates(
+                &data_dir,
+                &installed_versions,
+                None,
+                force_refresh,
+                &transport,
+                now_secs(),
+            );
+            mailbox.push_updates(gen, report);
             let _ = post_wake_key(wake_hwnd_key);
         });
 }

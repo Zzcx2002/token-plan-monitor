@@ -146,6 +146,8 @@ pub struct AgentRowView {
     pub is_bot: bool,
     pub source: String,
     pub workspace: Option<String>,
+    /// Sanitized host name for cross-host remote Orca dispatch child rows (`None` for local rows).
+    pub remote_host: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

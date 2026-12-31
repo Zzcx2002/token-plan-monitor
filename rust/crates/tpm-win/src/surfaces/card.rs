@@ -54,6 +54,7 @@ pub struct DesktopCardSurface {
         { crate::render::agent_phase_anim::MAX_CARD_PHASE_SLOTS },
     >,
     row_hits: Vec<(f64, f64, CardHitAction, CardControlId)>,
+    tooltip: super::card_tooltip::CardTooltipState,
     can_page: bool,
     can_toggle_style: bool,
     has_agent_footer: bool,
@@ -95,6 +96,7 @@ impl DesktopCardSurface {
             last_anim_tick: None,
             phase_slots: crate::render::agent_phase_anim::PhaseSlotList::new(),
             row_hits: Vec::new(),
+            tooltip: super::card_tooltip::CardTooltipState::default(),
             can_page: false,
             can_toggle_style: true,
             has_agent_footer: false,
@@ -524,12 +526,12 @@ impl DesktopCardSurface {
             s,
             pose: &pose,
         };
-        let (reduce, hits) = (self.reduce_motion, &mut self.row_hits);
+        let (reduce, hits, tip) = (self.reduce_motion, &mut self.row_hits, &mut self.tooltip);
         let guard = CardPhaseFrameGuard::enter(false, reduce);
         self.has_agent_footer = self.backing.with_single_buffer(
             w,
             h,
-            |mut view| paint_card_frame(&mut view, [w, h], dp, cx, st, ren, reduce, hits),
+            |mut view| paint_card_frame(&mut view, [w, h], dp, cx, st, ren, reduce, hits, tip),
             |dib, (items, mask, footer)| {
                 dib.swizzle_rgba_to_bgra_in_place();
                 flush_text_rows(dib, ren.dwrite.as_ref(), &items, mask, cx.s);
@@ -543,7 +545,13 @@ impl DesktopCardSurface {
                     };
                     let y1 = (ft_dp as f32 * cx.s).round().max(y0 as f32) as u32;
                     let a = EaseKind::Enter.sample(pose.plan_fade_t).clamp(0.0, 1.0);
-                    blend_card_body_rgb(dib, hex_rgb(pal.surface), y0, y1, a);
+                    super::card_chips::helpers::blend_card_body_rgb(
+                        dib,
+                        hex_rgb(pal.surface),
+                        y0,
+                        y1,
+                        a,
+                    );
                 }
                 footer
             },
@@ -554,36 +562,6 @@ impl DesktopCardSurface {
         } else {
             self.backing.sync_paint_backing(&self.win);
             Ok(())
-        }
-    }
-}
-
-fn blend_card_body_rgb(
-    dib: &mut crate::win32_sys::dib::DibSurface,
-    bg: (u8, u8, u8),
-    y0: u32,
-    y1: u32,
-    alpha: f32,
-) {
-    let w = dib.width() as usize;
-    let hi = y1.min(dib.height()) as usize;
-    let lo = y0.min(dib.height()) as usize;
-    let stride = dib.stride_bytes();
-    let px = dib.pixels_mut();
-    let (br, bgc, bb) = (f32::from(bg.0), f32::from(bg.1), f32::from(bg.2));
-    for y in lo..hi {
-        let row = y * stride;
-        for x in 0..w {
-            let off = row + x * 4;
-            px[off] = (bb + (f32::from(px[off]) - bb) * alpha)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            px[off + 1] = (bgc + (f32::from(px[off + 1]) - bgc) * alpha)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            px[off + 2] = (br + (f32::from(px[off + 2]) - br) * alpha)
-                .round()
-                .clamp(0.0, 255.0) as u8;
         }
     }
 }

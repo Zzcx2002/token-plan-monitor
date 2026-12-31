@@ -105,6 +105,14 @@ extern "system" {
 
 pub struct Shell32 {
     pub shell_notify_icon_w: unsafe extern "system" fn(u32, *const NotifyIconDataW) -> Bool,
+    pub shell_execute_w: unsafe extern "system" fn(
+        Hwnd,
+        *const u16,
+        *const u16,
+        *const u16,
+        *const u16,
+        i32,
+    ) -> isize,
 }
 
 static SHELL32: OnceLock<Option<Shell32>> = OnceLock::new();
@@ -113,14 +121,39 @@ pub fn shell32() -> Option<&'static Shell32> {
     SHELL32
         .get_or_init(|| {
             let m = load_lib("shell32.dll")?;
-            // SAFETY: Exact Win32 `shell32.dll` export signature.
+            // SAFETY: Exact Win32 `shell32.dll` export signatures.
             unsafe {
                 Some(Shell32 {
                     shell_notify_icon_w: load_sym(m, b"Shell_NotifyIconW\0")?,
+                    shell_execute_w: load_sym(m, b"ShellExecuteW\0")?,
                 })
             }
         })
         .as_ref()
+}
+
+/// Lazily open an `https://` URL via `ShellExecuteW` (strictly no-op in tests / non-https).
+pub fn open_https_url(hwnd: Hwnd, url: &str) -> bool {
+    if !url.starts_with("https://") || cfg!(test) || super::window::no_activate_test_mode() {
+        return false;
+    }
+    let Some(sh) = shell32() else {
+        return false;
+    };
+    let verb = super::to_wide_nul("open");
+    let target = super::to_wide_nul(url);
+    // SAFETY: `verb` and `target` are NUL-terminated UTF-16 strings; SW_SHOWNORMAL = 1.
+    let rc = unsafe {
+        (sh.shell_execute_w)(
+            hwnd,
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    rc > 32
 }
 
 pub struct Advapi32 {

@@ -37,7 +37,7 @@ pub(super) struct CardCx<'a> {
 pub(super) const CARD_INNER_RADIUS_DP: f32 = 6.0;
 
 #[path = "card_chips_helpers.rs"]
-mod helpers;
+pub(in crate::surfaces) mod helpers;
 #[allow(unused_imports)]
 pub(in crate::surfaces) use self::helpers::{blend_color, draw_h_fading_line};
 pub(in crate::surfaces) use self::helpers::{
@@ -277,6 +277,7 @@ pub(super) fn draw_agent_chips_footer(
     w_dp: f64,
     h_dp: f64,
     pad_dp: f32,
+    mut tooltip_hits: Option<&mut Vec<([f32; 4], String)>>,
 ) {
     let fy = (h_dp as f32 - 26.0).max(34.0);
     if fy >= 38.0 {
@@ -412,7 +413,51 @@ pub(super) fn draw_agent_chips_footer(
         } else {
             0.0
         };
-        let inner_w = (chip_w - 36.5 - tail).max(12.0);
+        let mut inner_w = (chip_w - 36.5 - tail).max(12.0);
+        let mut title_x = cx_dp + 32.5;
+        if let Some(host) =
+            crate::render::remote_pill::normalized_remote_host(ag.remote_host.as_deref())
+        {
+            if let Some(hits_vec) = tooltip_hits.as_deref_mut() {
+                hits_vec.push((
+                    [cx_dp, fy, chip_w, chip_h],
+                    crate::render::remote_pill::remote_host_tooltip_line(host),
+                ));
+            }
+            if inner_w >= 68.0 {
+                let is_hc = crate::render::palette_presets::active_frame_palette()
+                    == crate::state_dashboard::PaletteId::Hc;
+                let colors = crate::render::remote_pill::RemotePillColors::for_island_row_or_card(
+                    cx.is_dark, is_hc,
+                );
+                let py = fy + (chip_h - crate::render::remote_pill::REMOTE_PILL_SURFACE_H_DP) * 0.5;
+                crate::render::remote_pill::draw_remote_pill_shape(
+                    v,
+                    title_x,
+                    py,
+                    crate::render::remote_pill::REMOTE_PILL_SURFACE_W_DP,
+                    crate::render::remote_pill::REMOTE_PILL_SURFACE_H_DP,
+                    colors,
+                    cx.s,
+                );
+                put_c(
+                    items,
+                    mask,
+                    crate::render::remote_pill::REMOTE_PILL_LABEL.to_string(),
+                    [
+                        title_x,
+                        py + 1.0,
+                        crate::render::remote_pill::REMOTE_PILL_SURFACE_W_DP,
+                    ],
+                    TextRole::BodyBold,
+                    10.0,
+                    hex_rgb(colors.fg_hex),
+                );
+                let adv = crate::render::remote_pill::REMOTE_PILL_SURFACE_W_DP + 3.0;
+                title_x += adv;
+                inner_w = (inner_w - adv).max(12.0);
+            }
+        }
         let has_png = crate::surfaces::island_title::island_has_brand_png(&ag.brand_id, icons);
         let chip_title = crate::surfaces::island_title::island_display_title(
             ag,
@@ -421,7 +466,7 @@ pub(super) fn draw_agent_chips_footer(
         );
         items.push((
             fit_dp(&chip_title, inner_w, meta_dp),
-            cx_dp + 32.5,
+            title_x,
             fy + 3.0,
             inner_w,
             TextRole::Body,

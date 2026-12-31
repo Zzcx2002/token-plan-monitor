@@ -7,6 +7,7 @@
 //! View structs NEVER derive `serde::Serialize` here; JSON DTO serialization stays
 //! strictly isolated in `tpm-ffi` to protect the `release-win <= 5.85 MiB` budget.
 
+pub mod agent_ops;
 pub mod alerts;
 pub mod collector;
 pub mod collector_agent_signals;
@@ -22,6 +23,7 @@ pub mod collector_metered_agg;
 pub mod collector_metered_balance;
 pub mod collector_metered_dashboard;
 pub mod collector_orca_agents;
+pub mod collector_orca_remote;
 pub mod collector_plan_view;
 pub mod collector_proxy;
 pub mod collector_readers;

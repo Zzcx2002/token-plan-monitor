@@ -52,6 +52,7 @@ fn mk_row(
         is_bot,
         source: source.to_string(),
         workspace: None,
+        remote_host: None,
     }
 }
 

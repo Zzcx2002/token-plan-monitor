@@ -109,6 +109,10 @@ pub enum HitAction {
     SettingsCopyAntigravityHook,
     SettingsCopyGenericHook,
     SettingsProbeAgentsNow,
+    SettingsCheckAgentUpdates,
+    SettingsAgentUpdateAction(String),
+    SettingsOnboardInstallHooks,
+    SettingsBringDetectedToHookup,
     SettingsSaveAgents,
     #[cfg_attr(not(test), allow(dead_code))]
     SettingsSelectHookupCli(String),

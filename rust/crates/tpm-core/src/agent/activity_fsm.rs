@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Duration, Utc};
 
 use crate::agent::activity_carry::{carry_forward_vanished, is_enabled, merge_process_sessions};
-use crate::agent::catalog::AGENT_CATALOG;
+use crate::agent::catalog::catalog_entry_for;
 use crate::agent::models::{is_active_phase, phase_priority, AgentActivitySnapshot, AgentSession};
 use crate::agent::notifications::id_matches;
 use crate::agent::orca_fusion::merge_orca_sessions;
@@ -473,6 +473,10 @@ pub fn merge_agent_signals(
     let mut merged_pidless_active_sub_agents: Vec<String> = Vec::new();
 
     for s in merged.values() {
+        // Cross-host PID-less remote dispatches must never suppress local L3 processes.
+        if s.is_remote_session() {
+            continue;
+        }
         if s.is_subagent {
             if let Some(p) = s.pid {
                 merged_subagent_pids.push((s.agent_id.clone(), p));
@@ -483,9 +487,7 @@ pub fn merge_agent_signals(
             }
             continue;
         }
-        let is_ide = AGENT_CATALOG
-            .iter()
-            .any(|e| e.is_ide_host && e.agent_id == s.agent_id);
+        let is_ide = catalog_entry_for(&s.agent_id).is_some_and(|e| e.is_ide_host);
         if s.pid.is_none() || is_ide {
             match s.phase.as_str() {
                 "running" | "waiting_approval" => {

@@ -518,6 +518,15 @@ pub(super) fn apply_hit_action(
                     SettingsEffect::ProbeAgentsAsync { gen } => {
                         MainWindowAction::ProbeAgentsAsync { gen }
                     }
+                    SettingsEffect::CheckAgentUpdatesAsync {
+                        gen,
+                        installed_versions,
+                        force_refresh,
+                    } => MainWindowAction::CheckAgentUpdatesAsync {
+                        gen,
+                        installed_versions,
+                        force_refresh,
+                    },
                     SettingsEffect::ExportConfig => {
                         let contents = crate::main_window::chrome::build_sanitized_export_json(
                             &mw.settings,

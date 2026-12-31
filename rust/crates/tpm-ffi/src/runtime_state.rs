@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use tpm_core::agent::install_scan::InstallScanSnapshot;
+use tpm_core::agent::version_check::AgentUpdateCheckReport;
 use tpm_core::runtime::alerts::AlertNotification;
 use tpm_core::runtime::collector::{AlertMailbox, BackgroundCollector};
 use tpm_core::runtime::state::{SharedStateHandle, ViewState};
@@ -138,6 +140,8 @@ pub struct TpmRuntime {
     pub(crate) vault: Arc<dyn SecretBackend + Send + Sync>,
     pub(crate) uses_mock_vault: bool,
     pub(crate) hookup_state: Mutex<HookupSessionStore>,
+    pub(crate) last_agent_scan: Mutex<Option<InstallScanSnapshot>>,
+    pub(crate) last_agent_updates: Mutex<Option<AgentUpdateCheckReport>>,
 }
 
 impl TpmRuntime {
@@ -160,6 +164,8 @@ impl TpmRuntime {
             vault,
             uses_mock_vault,
             hookup_state: Mutex::new(HookupSessionStore::default()),
+            last_agent_scan: Mutex::new(None),
+            last_agent_updates: Mutex::new(None),
         }
     }
 

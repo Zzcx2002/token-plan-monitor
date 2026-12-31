@@ -131,12 +131,28 @@ impl DesktopCardSurface {
 
     pub fn set_hover(&mut self, x_px: i32, y_px: i32) -> bool {
         let (_, ctrl) = self.hit_test_with_control(x_px, y_px);
+        let (hx, hy) = (
+            x_px as f32 / self.scale as f32,
+            y_px as f32 / self.scale as f32,
+        );
+        let prev_tip = self
+            .tooltip
+            .hover_pos_dp
+            .and_then(|(px, py)| self.tooltip.active_tooltip_at(px, py));
+        let next_tip = self.tooltip.active_tooltip_at(hx, hy);
+        let tip_dirty = prev_tip != next_tip;
+        self.tooltip.hover_pos_dp = Some((hx, hy));
         let ch = self.anim.hover.set_target(ctrl, self.snap());
-        self.apply_anim_change(ch)
+        self.apply_anim_change(ch) || tip_dirty
     }
 
     pub fn clear_hover(&mut self) -> bool {
+        let had_tip = self
+            .tooltip
+            .hover_pos_dp
+            .take()
+            .is_some_and(|(px, py)| self.tooltip.active_tooltip_at(px, py).is_some());
         let ch = self.anim.hover.clear(self.snap());
-        self.apply_anim_change(ch)
+        self.apply_anim_change(ch) || had_tip
     }
 }

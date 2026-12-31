@@ -239,6 +239,7 @@ pub(crate) fn build_match_candidates(
         for &n in entry.process_names {
             push_u(n);
         }
+        crate::agent::detector_r12b::push_r12b_candidate_exes(entry.agent_id, &mut push_u);
         push_u(entry.agent_id);
     }
     let mut custom_prefixes = Vec::new();
@@ -268,6 +269,11 @@ fn match_entry(
     is_gateway: Option<bool>,
     is_codex_d: Option<bool>,
 ) -> bool {
+    if let Some(hit) =
+        crate::agent::detector_r12b::match_r12b_agent(entry.agent_id, exe, args_lower, tokens)
+    {
+        return hit;
+    }
     if ide_worker_spec(entry.agent_id).is_some() && is_ide_worker(entry.agent_id, exe, args_lower) {
         return true;
     }

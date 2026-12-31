@@ -125,6 +125,8 @@ struct AgentRowDto<'a> {
     is_orca: bool,
     is_bot: bool,
     source: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote_host: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -224,6 +226,7 @@ pub(crate) fn agent_row_json(r: &AgentRowView) -> Value {
         is_orca: r.is_orca,
         is_bot: r.is_bot,
         source: &r.source,
+        remote_host: non_empty_opt(r.remote_host.as_deref()),
     };
     serde_json::to_value(dto).unwrap_or_else(|_| json!({}))
 }
@@ -469,7 +472,7 @@ pub(crate) fn build_snapshot_json(rt: &TpmRuntime) -> String {
         })
         .unwrap_or_default();
 
-    let payload = json!({
+    let mut payload = json!({
         "abi_version": TPM_FFI_ABI_VERSION,
         "revision": rev,
         "scope_hash": scope,
@@ -523,5 +526,23 @@ pub(crate) fn build_snapshot_json(rt: &TpmRuntime) -> String {
         "agents_config": agents_file,
         "config_accounts": cfg.settings.accounts,
     });
+    if let Some(obj) = payload.as_object_mut() {
+        if let Ok(guard) = rt.last_agent_scan.lock() {
+            if let Some(ref scan) = *guard {
+                obj.insert(
+                    "installed_agents_scan".to_string(),
+                    crate::dispatch_agents::scan_snapshot_value(scan),
+                );
+            }
+        }
+        if let Ok(guard) = rt.last_agent_updates.lock() {
+            if let Some(ref upd) = *guard {
+                obj.insert(
+                    "agent_updates".to_string(),
+                    crate::dispatch_agents::update_report_value(upd),
+                );
+            }
+        }
+    }
     payload.to_string()
 }

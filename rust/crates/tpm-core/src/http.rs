@@ -49,6 +49,8 @@ pub struct HttpRequest {
     pub allow_localhost_insecure: bool,
     /// Bypass OS proxy settings (used for local loopback RPCs).
     pub bypass_proxy: bool,
+    /// Opt-in cookie-free mode: disables OS cookie store and strips outbound `Cookie` headers.
+    pub disable_cookies: bool,
 }
 
 impl HttpRequest {
@@ -63,6 +65,7 @@ impl HttpRequest {
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             allow_localhost_insecure: false,
             bypass_proxy: false,
+            disable_cookies: false,
         }
     }
 
@@ -77,6 +80,7 @@ impl HttpRequest {
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             allow_localhost_insecure: false,
             bypass_proxy: false,
+            disable_cookies: false,
         }
     }
 
@@ -108,6 +112,11 @@ impl HttpRequest {
 
     pub fn with_bypass_proxy(mut self, bypass: bool) -> Self {
         self.bypass_proxy = bypass;
+        self
+    }
+
+    pub fn with_disable_cookies(mut self, disable: bool) -> Self {
+        self.disable_cookies = disable;
         self
     }
 }
@@ -505,63 +514,52 @@ mod tests {
 
     #[test]
     fn loopback_host_validation_is_strict() {
-        assert!(is_loopback_host("127.0.0.1"));
-        assert!(is_loopback_host("localhost"));
-        assert!(is_loopback_host("LOCALHOST"));
-        assert!(is_loopback_host("::1"));
-        assert!(is_loopback_host("[::1]"));
-        assert!(!is_loopback_host("[[::1]]"));
-        assert!(!is_loopback_host("[127.0.0.1]"));
-        assert!(!is_loopback_host("[::1"));
-        assert!(!is_loopback_host("example.com"));
-        assert!(!is_loopback_host("127.0.0.1.evil.com"));
-        assert!(!is_loopback_host("192.168.1.1"));
-        assert!(!is_loopback_host(""));
+        for ok in ["127.0.0.1", "localhost", "LOCALHOST", "::1", "[::1]"] {
+            assert!(is_loopback_host(ok), "{ok}");
+        }
+        for bad in [
+            "[[::1]]",
+            "[127.0.0.1]",
+            "[::1",
+            "example.com",
+            "127.0.0.1.evil.com",
+            "192.168.1.1",
+            "",
+        ] {
+            assert!(!is_loopback_host(bad), "{bad}");
+        }
     }
 
     #[test]
     fn url_parser_enforces_case_insensitive_scheme_and_strict_host_grammar() {
-        // Case-insensitive scheme accepted.
         let upper = parse_and_validate_http_url("HTTPS://127.0.0.1:8443/rpc", true);
         assert!(
             matches!(upper, Ok(ref p) if p.is_https && p.host == "127.0.0.1" && p.port == 8443)
         );
-
-        // Bracketed non-IPv6 literal rejected.
-        assert!(matches!(
-            parse_and_validate_http_url("https://[127.0.0.1]:8443/rpc", true),
-            Err(HttpError::InvalidUrl(_))
-        ));
-
-        // Unbracketed multi-colon host rejected.
-        assert!(matches!(
-            parse_and_validate_http_url("https://a:b:80/rpc", false),
-            Err(HttpError::InvalidUrl(_))
-        ));
-
-        // Backslash in host rejected.
-        assert!(matches!(
-            parse_and_validate_http_url("https://evil.com\\foo", false),
-            Err(HttpError::InvalidUrl(_))
-        ));
-
-        // Stray brackets in non-IPv6 host rejected.
-        assert!(matches!(
-            parse_and_validate_http_url("https://evil.com]/rpc", false),
-            Err(HttpError::InvalidUrl(_))
-        ));
+        for bad in [
+            "https://[127.0.0.1]:8443/rpc",
+            "https://a:b:80/rpc",
+            "https://evil.com\\foo",
+            "https://evil.com]/rpc",
+        ] {
+            assert!(
+                matches!(
+                    parse_and_validate_http_url(bad, false),
+                    Err(HttpError::InvalidUrl(_))
+                ),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
     fn insecure_tls_is_rejected_for_non_loopback() {
-        let err = parse_and_validate_http_url("https://open.volcengineapi.com/", true);
-        assert!(matches!(err, Err(HttpError::InsecureNonLoopback(_))));
-
-        let ok = parse_and_validate_http_url("https://127.0.0.1:54321/rpc", true);
-        assert!(ok.is_ok());
-
-        let ok_v6 = parse_and_validate_http_url("https://[::1]:54321/rpc", true);
-        assert!(ok_v6.is_ok());
+        assert!(matches!(
+            parse_and_validate_http_url("https://open.volcengineapi.com/", true),
+            Err(HttpError::InsecureNonLoopback(_))
+        ));
+        assert!(parse_and_validate_http_url("https://127.0.0.1:54321/rpc", true).is_ok());
+        assert!(parse_and_validate_http_url("https://[::1]:54321/rpc", true).is_ok());
     }
 
     #[test]

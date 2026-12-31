@@ -255,6 +255,7 @@ pub(crate) fn handle_mouse_move(
     } else if hwnd_key == island.hwnd_key() {
         track_mouse_leave(island.window().hwnd());
         island.on_hover_enter();
+        island.on_mouse_move(x, y, state, renderer);
     }
 }
 

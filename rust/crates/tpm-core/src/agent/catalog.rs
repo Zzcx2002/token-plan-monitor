@@ -284,8 +284,111 @@ pub const AGENT_CATALOG: &[AgentCatalogEntry] = &[
     },
 ];
 
+/// Extended Wave R12B built-in catalog entries (kept separate from `AGENT_CATALOG`
+/// so `tpm-oracle` v2 fixtures stay strictly 0 diff).
+pub const AGENT_CATALOG_V3_EXTRA: &[AgentCatalogEntry] = &[
+    AgentCatalogEntry {
+        agent_id: "kimi_code",
+        label: "Kimi Code",
+        short_label: "Kimi",
+        sf_symbol: "terminal",
+        default_enabled: true,
+        supports_claude_hook: false,
+        process_names: &["kimi", "kimi-code"],
+        arg_markers: &[".kimi-native-entry.cjs", "/.bin/kimi", "\\kimi.exe"],
+        cpu_active_threshold: 3.5,
+        is_ide_host: false,
+        brand_icon: "kimi",
+    },
+    AgentCatalogEntry {
+        agent_id: "zcode",
+        label: "ZCode",
+        short_label: "ZCode",
+        sf_symbol: "terminal",
+        default_enabled: true,
+        supports_claude_hook: false,
+        process_names: &["zcode", "zcode preview"],
+        arg_markers: &["zcode.cjs", "@zcode/cli", "apps/zcode-cli"],
+        cpu_active_threshold: 3.5,
+        is_ide_host: false,
+        brand_icon: "zcode",
+    },
+    AgentCatalogEntry {
+        agent_id: "minimax_code",
+        label: "MiniMax Code",
+        short_label: "MiniMax",
+        sf_symbol: "terminal",
+        default_enabled: true,
+        supports_claude_hook: false,
+        process_names: &["mcode", "minimax", "minimax-code", "minimax agent"],
+        arg_markers: &["mcode-tools", "minimax-code", "/.bin/mcode"],
+        cpu_active_threshold: 3.5,
+        is_ide_host: false,
+        brand_icon: "minimax",
+    },
+    AgentCatalogEntry {
+        agent_id: "dsh",
+        label: "DeepSeek Harness",
+        short_label: "DSH",
+        sf_symbol: "terminal",
+        default_enabled: true,
+        supports_claude_hook: false,
+        process_names: &["dsh", "deepseek harness"],
+        arg_markers: &["@deepseek-ai/dsh", "/.bin/dsh", "dsh-desktop-host"],
+        cpu_active_threshold: 3.5,
+        is_ide_host: false,
+        brand_icon: "deepseek",
+    },
+    AgentCatalogEntry {
+        agent_id: "copilot_cli",
+        label: "GitHub Copilot CLI",
+        short_label: "Copilot",
+        sf_symbol: "terminal",
+        default_enabled: false,
+        supports_claude_hook: false,
+        process_names: &["copilot"],
+        arg_markers: &["@github/copilot", "/.bin/copilot"],
+        cpu_active_threshold: 3.5,
+        is_ide_host: false,
+        brand_icon: "github_copilot",
+    },
+    AgentCatalogEntry {
+        agent_id: "cline",
+        label: "Cline",
+        short_label: "Cline",
+        sf_symbol: "sparkles",
+        default_enabled: false,
+        supports_claude_hook: false,
+        process_names: &[],
+        arg_markers: &[],
+        cpu_active_threshold: 3.5,
+        is_ide_host: false,
+        brand_icon: "cline",
+    },
+    AgentCatalogEntry {
+        agent_id: "roo_code",
+        label: "Roo Code",
+        short_label: "Roo",
+        sf_symbol: "sparkles",
+        default_enabled: false,
+        supports_claude_hook: false,
+        process_names: &[],
+        arg_markers: &[],
+        cpu_active_threshold: 3.5,
+        is_ide_host: false,
+        brand_icon: "roo_code",
+    },
+];
+
+pub fn all_catalog_entries() -> impl Iterator<Item = &'static AgentCatalogEntry> {
+    AGENT_CATALOG.iter().chain(AGENT_CATALOG_V3_EXTRA.iter())
+}
+
 pub fn catalog_entry_for(agent_id: &str) -> Option<&'static AgentCatalogEntry> {
-    AGENT_CATALOG.iter().find(|e| e.agent_id == agent_id)
+    AGENT_CATALOG
+        .iter()
+        .chain(AGENT_CATALOG_V3_EXTRA.iter())
+        .find(|e| e.agent_id == agent_id)
 }
 
 pub fn agent_display_label(agent_id: &str, short: bool) -> String {

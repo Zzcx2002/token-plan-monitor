@@ -65,6 +65,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                     }
                     .to_string(),
                     workspace: None,
+                    remote_host: None,
                 });
             }
         }
@@ -90,6 +91,7 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
                 }
                 .to_string(),
                 workspace: None,
+                remote_host: None,
             },
             collapsed_phase: phase,
             raw_status: raw_status.to_string(),

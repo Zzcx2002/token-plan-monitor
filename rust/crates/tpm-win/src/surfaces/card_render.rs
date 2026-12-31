@@ -8,7 +8,6 @@ pub(super) mod card_offline;
 pub(crate) mod card_render_metered;
 pub(super) use card_render_metered::compute_resize_step;
 
-use std::borrow::Cow;
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::layout::{compute_card_layout_spec, CardDensity, CardLayoutMode};
 use tpm_core::presentation::{display_remaining, headroom_level, SemanticPalette, CARD_BAR_HEIGHT};
@@ -178,6 +177,7 @@ pub(super) fn paint_card_frame(
     renderer: &SharedRenderer,
     reduce: bool,
     row_hits: &mut Vec<(f64, f64, CardHitAction, CardControlId)>,
+    tooltip: &mut super::card_tooltip::CardTooltipState,
 ) -> (Vec<TextRow>, u64, bool) {
     let ([w, h], [w_dp, h_dp]) = (px, dp);
     let (mut items, mut mask) = (Vec::<TextRow>::new(), 0u64);
@@ -185,52 +185,41 @@ pub(super) fn paint_card_frame(
     fill_top_band(v, w, h, cx.s, hex_rgb(cx.pal.surface));
     draw_card_header_chrome_animated(v, &mut items, &mut mask, &g, state, cx, w, reduce);
     row_hits.clear();
+    tooltip.clear_hits();
     let footer = card_has_agents(state);
     draw_card_body_animated(
-        v, &mut items, &mut mask, row_hits, state, renderer, cx, px, dp,
+        v,
+        &mut items,
+        &mut mask,
+        row_hits,
+        state,
+        renderer,
+        cx,
+        px,
+        dp,
+        Some(&mut tooltip.hits),
     );
+    if let Some(((hx, hy), line)) = tooltip.active_tooltip() {
+        super::card_tooltip::paint_surface_hover_tooltip(
+            v,
+            &mut items,
+            line,
+            hx,
+            hy,
+            w_dp as f32,
+            h_dp as f32,
+            0.0,
+            cx.s,
+            cx.is_dark,
+        );
+    }
     (items, mask, footer)
 }
 
-pub(crate) fn normalize_reset_label(raw: &str) -> &str {
-    let s = raw.trim();
-    let s = s.strip_prefix("重置").map_or(s, str::trim_start);
-    let s = s.strip_suffix("后重置").map_or(s, str::trim_end);
-    s.trim()
-}
-
+pub(crate) use super::card_chips::helpers::{
+    display_window_label, normalize_reset_label, short_window_label,
+};
 pub(crate) use crate::collector_plan_view::format_reset_after;
-
-pub(crate) fn short_window_label(label: &str) -> Cow<'_, str> {
-    let s = label.trim();
-    if s.contains('周') || s.contains("7d") || s.contains("7D") {
-        Cow::Borrowed("周")
-    } else if s.contains('月') || s.contains("30d") {
-        Cow::Borrowed("月")
-    } else if let Some(rest) = s.strip_suffix("窗口") {
-        Cow::Borrowed(rest.trim())
-    } else {
-        Cow::Borrowed(s)
-    }
-}
-
-pub(crate) fn display_window_label(label: &str, compact: bool) -> String {
-    if compact {
-        return short_window_label(label).into_owned();
-    }
-    let s = label.trim();
-    if s.contains('周') || s.eq_ignore_ascii_case("7d") {
-        "本周窗口".to_string()
-    } else if s.contains('月') || s.eq_ignore_ascii_case("30d") {
-        "本月窗口".to_string()
-    } else if s.contains("窗口") {
-        s.to_string()
-    } else {
-        let mut out = s.to_string();
-        out.push_str(" 窗口");
-        out
-    }
-}
 
 pub(crate) fn lowest_headroom_index(windows: &[crate::state::WindowQuotaView]) -> usize {
     let (mut best_idx, mut best_key) = (0usize, (2u8, f64::INFINITY));
@@ -364,6 +353,7 @@ pub(crate) fn draw_card_body_centered(
         cx,
         [w_px, h_px],
         [w_dp, h_dp],
+        None,
     );
     row_hits.extend(hits.into_iter().map(|(t, b, a, _)| (t, b, a)));
 }
@@ -380,6 +370,7 @@ pub(super) fn draw_card_body_animated(
     cx: CardCx<'_>,
     px: [u32; 2],
     dp: [f64; 2],
+    tooltip_hits: Option<&mut Vec<([f32; 4], String)>>,
 ) {
     let ([w_px, h_px], [w_dp, h_dp]) = (px, dp);
     draw_l0_canvas_gradient(v, w_px, h_px, cx);
@@ -464,7 +455,7 @@ pub(super) fn draw_card_body_animated(
         }
     }
     if ag {
-        draw_agent_chips_footer(v, items, mask, st, cx, w_dp, h_dp, pad);
+        draw_agent_chips_footer(v, items, mask, st, cx, w_dp, h_dp, pad, tooltip_hits);
     }
 }
 

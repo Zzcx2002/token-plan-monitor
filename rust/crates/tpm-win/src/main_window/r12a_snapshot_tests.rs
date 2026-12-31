@@ -49,10 +49,10 @@ fn r12a_14_scenes_167_total_gate7_alpha_tooltip_and_gate9_text() -> Result<(), S
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let scenes = build_snapshot_scenes();
-    assert_eq!(scenes.len(), 167, "expected 167 total snapshot scenes");
+    assert_eq!(scenes.len(), 178, "expected 178 total snapshot scenes");
 
     let all_ids: HashSet<&str> = scenes.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(all_ids.len(), 167, "duplicate scene IDs");
+    assert_eq!(all_ids.len(), 178, "duplicate scene IDs");
     for &id in EXPECTED_R12A_IDS {
         assert!(all_ids.contains(id), "missing R12A scene {id}");
     }

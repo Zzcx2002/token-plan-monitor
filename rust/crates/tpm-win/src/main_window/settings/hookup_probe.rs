@@ -2,12 +2,13 @@
 
 //! Real 9-CLI disk hookup status badge probe & config directory opener.
 
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use tpm_core::hookup::targets::{CliTarget, HOOKUP_TARGETS};
 use tpm_core::schema::config::PlanAccountConfig;
 
-use crate::main_window::settings::hookup_batch_state::BatchCliProbe;
 use crate::main_window::settings::hookup_paths::{user_home, HookupEnv};
 use crate::main_window::settings::SettingsState;
 
@@ -107,61 +108,10 @@ pub fn cli_config_path(cli_id: &str) -> PathBuf {
     HookupEnv::from_process().cli_primary_path(cli_id, &user_home())
 }
 
-/// Probe disk state using explicit `home` and `env`, distinguishing `"未安装"` vs `"原生默认"`.
-pub fn probe_cli_hookup_badge_with_env(cli_id: &str, home: &Path, env: &HookupEnv) -> String {
-    let path = env.cli_primary_path(cli_id, home);
-    if !path.is_file() {
-        return if env.is_cli_installed(cli_id, home) {
-            "原生默认".to_string()
-        } else {
-            "未安装".to_string()
-        };
-    }
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return "无法读取".to_string();
-    };
-    let lower = text.to_ascii_lowercase();
-    let has_tpm = lower.contains("tokenplanmonitor")
-        || lower.contains("token-plan-monitor")
-        || lower.contains("tpm-win")
-        || lower.contains("tpm-volcengine")
-        || lower.contains("tpm-bailian")
-        || lower.contains("tpm-mimo")
-        || lower.contains("tpm-custom");
-    let has_custom_base = lower.contains("base_url")
-        || lower.contains("baseurl")
-        || lower.contains("anthropic_base_url");
-    if has_tpm {
-        "TPM 已接管".to_string()
-    } else if has_custom_base {
-        "自定义端点".to_string()
-    } else {
-        "已检测到配置".to_string()
-    }
-}
-
-/// Probe real disk state for a CLI config file and return an honest status badge label.
-pub fn probe_cli_hookup_badge(cli_id: &str) -> String {
-    let env = HookupEnv::from_process();
-    probe_cli_hookup_badge_with_env(cli_id, &user_home(), &env)
-}
-
-/// Probe all 9 CLIs in canonical order using explicit `home` and `env`.
-pub fn probe_all_batch_clis_with_env(home: &Path, env: &HookupEnv) -> Vec<BatchCliProbe> {
-    tpm_core::hookup::batch::BATCH_CLI_ORDER
-        .iter()
-        .map(|&id| {
-            let caps = cli_capabilities(id);
-            BatchCliProbe {
-                cli_id: caps.id,
-                cli_label: caps.display_name,
-                installed: env.is_cli_installed(id, home),
-                resolved_path: env.cli_primary_path(id, home),
-                status_badge: probe_cli_hookup_badge_with_env(id, home, env),
-            }
-        })
-        .collect()
-}
+/// Probe disk state using explicit `home` and `env`, delegating to `tpm_core::hookup::probe`.
+pub use tpm_core::hookup::probe::{
+    probe_all_batch_clis_with_env, probe_cli_hookup_badge, probe_cli_hookup_badge_with_env,
+};
 
 /// Friendly Chinese/short label for raw API protocol enums.
 pub fn friendly_api_mode(raw: &str) -> &'static str {

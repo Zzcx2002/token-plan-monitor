@@ -134,6 +134,7 @@ pub(crate) fn hit_action_key(action: &HitAction) -> u32 {
         | A::SettingsToggleLogSource(s)
         | A::SettingsSetTheme(s)
         | A::SettingsToggleAgentItem(s)
+        | A::SettingsAgentUpdateAction(s)
         | A::SettingsSelectHookupCli(s)
         | A::SettingsSelectHookupProvider(s)
         | A::SettingsSelectHookupSource(s)
@@ -264,6 +265,10 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
             | HitAction::SettingsCopyAntigravityHook
             | HitAction::SettingsCopyGenericHook
             | HitAction::SettingsProbeAgentsNow
+            | HitAction::SettingsCheckAgentUpdates
+            | HitAction::SettingsAgentUpdateAction(_)
+            | HitAction::SettingsOnboardInstallHooks
+            | HitAction::SettingsBringDetectedToHookup
             | HitAction::SettingsSaveAgents
             | HitAction::SettingsSelectHookupCli(_)
             | HitAction::SettingsSelectHookupProvider(_)

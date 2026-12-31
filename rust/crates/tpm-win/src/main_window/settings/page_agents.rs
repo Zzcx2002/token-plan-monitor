@@ -8,16 +8,16 @@
 //!     custom keywords, `"复制 Codex / 通用 Hook 命令"`).
 
 use tiny_skia::PixmapMut;
-use tpm_core::agent::AGENT_CATALOG;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{
     draw_action_button, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{
-    draw_collapsible_guide, draw_collapsible_header, draw_edit_field, draw_edit_field_with_label_w,
-    draw_toggle_switch,
+    draw_collapsible_guide, draw_collapsible_header_with_vp, draw_edit_field,
+    draw_edit_field_with_label_w, draw_toggle_switch,
 };
+use crate::main_window::settings::page_agents_installed::draw_installed_agents_header_and_card;
 use crate::main_window::settings::page_agents_widgets::{
     draw_active_orca_bots_card, draw_agent_grid_2col, draw_hook_well_block,
 };
@@ -53,67 +53,47 @@ pub fn render_agents_page(
 
     // L1 Master toggles (`island_show_idle` promoted from L2 to L1 per D-27, default `true` per D-34).
     let master_h = 124.0;
-    draw_settings_group_card(
-        pm, origin_x, y, content_w, master_h, false, scale, is_dark, palette,
-    );
-    let ix = origin_x + 14.0;
-    let iw = content_w - 28.0;
-    let mut fy = y + 8.0;
-    fy += draw_toggle_switch(
-        pm,
-        texts,
-        hits,
-        ix,
-        fy,
-        iw,
-        "启用 Agent 监控",
-        st.agent_enabled,
-        HitAction::SettingsToggleAgentMaster,
-        scale,
-        palette,
-    );
-    draw_inset_hairline(pm, origin_x, fy, content_w, 14.0, scale, palette);
-    fy += draw_toggle_switch(
-        pm,
-        texts,
-        hits,
-        ix,
-        fy,
-        iw,
-        "显示桌面灵动岛",
-        st.agent_show_island,
-        HitAction::SettingsToggleAgentIsland,
-        scale,
-        palette,
-    );
-    draw_inset_hairline(pm, origin_x, fy, content_w, 14.0, scale, palette);
-    fy += draw_toggle_switch(
-        pm,
-        texts,
-        hits,
-        ix,
-        fy,
-        iw,
-        "在悬浮卡底部显示 Agent 条",
-        st.agent_show_on_card,
-        HitAction::SettingsToggleAgentOnCard,
-        scale,
-        palette,
-    );
-    draw_inset_hairline(pm, origin_x, fy, content_w, 14.0, scale, palette);
-    draw_toggle_switch(
-        pm,
-        texts,
-        hits,
-        ix,
-        fy,
-        iw,
-        "待机时保持显示灵动岛",
-        st.agent_island_show_idle,
-        HitAction::SettingsToggleAgentIdleIsland,
-        scale,
-        palette,
-    );
+    if y < viewport_bot {
+        draw_settings_group_card(
+            pm, origin_x, y, content_w, master_h, false, scale, is_dark, palette,
+        );
+        let ix = origin_x + 14.0;
+        let iw = content_w - 28.0;
+        let mut fy = y + 8.0;
+        for (idx, (lbl, on, act)) in [
+            (
+                "启用 Agent 监控",
+                st.agent_enabled,
+                HitAction::SettingsToggleAgentMaster,
+            ),
+            (
+                "显示桌面灵动岛",
+                st.agent_show_island,
+                HitAction::SettingsToggleAgentIsland,
+            ),
+            (
+                "在悬浮卡底部显示 Agent 条",
+                st.agent_show_on_card,
+                HitAction::SettingsToggleAgentOnCard,
+            ),
+            (
+                "待机时保持显示灵动岛",
+                st.agent_island_show_idle,
+                HitAction::SettingsToggleAgentIdleIsland,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if fy + 28.0 <= viewport_bot + 1.0 {
+                if idx > 0 {
+                    draw_inset_hairline(pm, origin_x, fy, content_w, 14.0, scale, palette);
+                }
+                draw_toggle_switch(pm, texts, hits, ix, fy, iw, lbl, on, act, scale, palette);
+            }
+            fy += 28.0;
+        }
+    }
     y += master_h + 12.0;
 
     // D-35: Show active Orca Bots with cyan `"Bot"` badge; strictly hide dormant/idle bots (`D-27`).
@@ -132,80 +112,45 @@ pub fn render_agents_page(
             origin_x,
             y,
             content_w,
+            viewport_bot,
             scale,
             palette,
         ) + 12.0;
     }
 
-    // Static L1/L2 partition (avoids per-frame flickering when async probe completes).
-    let mut l1_agents = Vec::new();
-    let mut l2_agents = Vec::new();
-    for entry in AGENT_CATALOG {
-        if tpm_core::schema::agents::DEFAULT_ENABLED_AGENTS.contains(&entry.agent_id) {
-            l1_agents.push(entry);
-        } else {
-            l2_agents.push(entry);
-        }
-    }
-
-    push_text(
-        texts,
-        "监控的 Agent",
-        origin_x,
-        y + 4.0,
-        content_w * 0.52,
-        18.0,
-        TextRole::BodyBold,
-        13.0,
-        palette.text,
-    );
-    let probe_hint = if st.probe_in_flight {
-        "探测中…"
-    } else {
-        "60s 缓存"
-    };
-    push_text(
-        texts,
-        probe_hint,
-        origin_x + content_w - 178.0,
-        y + 6.0,
-        72.0,
-        14.0,
-        TextRole::Body,
-        11.0,
-        palette.muted,
-    );
-    draw_action_button(
+    // R12B: Installed/Detected agents promoted to 1-col Inset Grouped card (`row_h = 36dp`);
+    // Uninstalled / extended agents remain collapsed inside L2 `agents:extended` 2-col grid.
+    let (l1_agents, l2_agents) = st.agents_r12b.partition_catalog(&st.agent_probe_cache);
+    y += draw_installed_agents_header_and_card(
         pm,
         texts,
         hits,
-        origin_x + content_w - 98.0,
-        y,
-        98.0,
-        26.0,
-        scale,
-        "保存监控设置",
-        true,
-        HitAction::SettingsSaveAgents,
-        palette,
-    );
-    y += 30.0;
-    y += draw_agent_grid_2col(
-        pm, texts, hits, &l1_agents, st, icons, is_dark, origin_x, y, content_w, scale, palette,
-    ) + 12.0;
-
-    // L1 Hook blocks (Claude Code & Antigravity `well_inset` with responsive 1-row/2-row wrap)
-    push_text(
-        texts,
-        "Hook 精确状态接入",
+        &l1_agents,
+        st,
+        icons,
+        is_dark,
         origin_x,
         y,
         content_w,
-        18.0,
-        TextRole::BodyBold,
-        13.0,
-        palette.text,
-    );
+        viewport_bot,
+        scale,
+        palette,
+    ) + 12.0;
+
+    // L1 Hook blocks (Claude Code & Antigravity `well_inset` with responsive 1-row/2-row wrap)
+    if y + 18.0 <= viewport_bot + 1.0 {
+        push_text(
+            texts,
+            "Hook 精确状态接入",
+            origin_x,
+            y,
+            content_w,
+            18.0,
+            TextRole::BodyBold,
+            13.0,
+            palette.text,
+        );
+    }
     y += 22.0;
     let claude_path = if crate::win32_sys::window::no_activate_test_mode() {
         "%USERPROFILE%\\.claude\\settings.json".to_string()
@@ -233,6 +178,7 @@ pub fn render_agents_page(
         origin_x,
         y,
         content_w,
+        viewport_bot,
         scale,
         palette,
     ) + 8.0;
@@ -253,13 +199,14 @@ pub fn render_agents_page(
         origin_x,
         y,
         content_w,
+        viewport_bot,
         scale,
         palette,
     ) + 12.0;
 
     // L2 `agents:notif`
     let notif_exp = st.is_expanded("agents:notif");
-    let body_y = draw_collapsible_header(
+    let body_y = draw_collapsible_header_with_vp(
         pm,
         texts,
         hits,
@@ -271,6 +218,7 @@ pub fn render_agents_page(
         Some("冷却 5–600s"),
         None,
         notif_exp,
+        viewport_bot,
         scale,
         palette,
     );
@@ -281,45 +229,29 @@ pub fn render_agents_page(
         let guide_top = y;
         let gx = origin_x + 22.0;
         let gw = content_w - 26.0;
-        y += draw_toggle_switch(
-            pm,
-            texts,
-            hits,
-            gx,
-            y,
-            gw,
-            "任务完成通知",
-            st.agent_notify_complete,
-            HitAction::SettingsToggleAgentNotifyComplete,
-            scale,
-            palette,
-        );
-        y += draw_toggle_switch(
-            pm,
-            texts,
-            hits,
-            gx,
-            y,
-            gw,
-            "子代理完成通知",
-            st.agent_notify_subagent,
-            HitAction::SettingsToggleAgentNotifySubagent,
-            scale,
-            palette,
-        );
-        y += draw_toggle_switch(
-            pm,
-            texts,
-            hits,
-            gx,
-            y,
-            gw,
-            "审批提醒通知",
-            st.agent_notify_approval,
-            HitAction::SettingsToggleAgentNotifyApproval,
-            scale,
-            palette,
-        ) + 4.0;
+        for (lbl, on, act) in [
+            (
+                "任务完成通知",
+                st.agent_notify_complete,
+                HitAction::SettingsToggleAgentNotifyComplete,
+            ),
+            (
+                "子代理完成通知",
+                st.agent_notify_subagent,
+                HitAction::SettingsToggleAgentNotifySubagent,
+            ),
+            (
+                "审批提醒通知",
+                st.agent_notify_approval,
+                HitAction::SettingsToggleAgentNotifyApproval,
+            ),
+        ] {
+            if y + 28.0 <= viewport_bot + 1.0 {
+                draw_toggle_switch(pm, texts, hits, gx, y, gw, lbl, on, act, scale, palette);
+            }
+            y += 28.0;
+        }
+        y += 4.0;
         y += draw_edit_field_with_label_w(
             pm,
             texts,
@@ -342,12 +274,12 @@ pub fn render_agents_page(
             scale,
             palette,
         );
-        draw_collapsible_guide(pm, origin_x, guide_top, y, scale, palette);
+        draw_collapsible_guide(pm, origin_x, guide_top, y.min(viewport_bot), scale, palette);
     }
 
     // L2 `agents:extended`
     let ext_exp = st.is_expanded("agents:extended");
-    let body_y = draw_collapsible_header(
+    let body_y = draw_collapsible_header_with_vp(
         pm,
         texts,
         hits,
@@ -359,6 +291,7 @@ pub fn render_agents_page(
         Some(&format!("其余 {} 项", l2_agents.len())),
         None,
         ext_exp,
+        viewport_bot,
         scale,
         palette,
     );
@@ -371,22 +304,37 @@ pub fn render_agents_page(
         let gw = content_w - 26.0;
         if !l2_agents.is_empty() {
             y += draw_agent_grid_2col(
-                pm, texts, hits, &l2_agents, st, icons, is_dark, gx, y, gw, scale, palette,
+                pm,
+                texts,
+                hits,
+                &l2_agents,
+                st,
+                icons,
+                is_dark,
+                gx,
+                y,
+                gw,
+                viewport_bot,
+                scale,
+                palette,
             ) + 8.0;
         }
-        y += draw_toggle_switch(
-            pm,
-            texts,
-            hits,
-            gx,
-            y,
-            gw,
-            "监控 Orca 托管会话（只读 SQLite）",
-            st.agent_monitor_orca,
-            HitAction::SettingsToggleAgentOrca,
-            scale,
-            palette,
-        ) + 4.0;
+        if y + 28.0 <= viewport_bot + 1.0 {
+            draw_toggle_switch(
+                pm,
+                texts,
+                hits,
+                gx,
+                y,
+                gw,
+                "监控 Orca 托管会话（只读 SQLite）",
+                st.agent_monitor_orca,
+                HitAction::SettingsToggleAgentOrca,
+                scale,
+                palette,
+            );
+        }
+        y += 32.0;
         y += draw_edit_field(
             pm,
             texts,
@@ -408,22 +356,24 @@ pub fn render_agents_page(
             scale,
             palette,
         );
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            gx,
-            y + 2.0,
-            188.0,
-            26.0,
-            scale,
-            "复制 Codex / 通用 Hook 命令",
-            false,
-            HitAction::SettingsCopyGenericHook,
-            palette,
-        );
+        if y + 28.0 <= viewport_bot + 1.0 {
+            draw_action_button(
+                pm,
+                texts,
+                hits,
+                gx,
+                y + 2.0,
+                188.0,
+                26.0,
+                scale,
+                "复制 Codex / 通用 Hook 命令",
+                false,
+                HitAction::SettingsCopyGenericHook,
+                palette,
+            );
+        }
         y += 36.0;
-        draw_collapsible_guide(pm, origin_x, guide_top, y, scale, palette);
+        draw_collapsible_guide(pm, origin_x, guide_top, y.min(viewport_bot), scale, palette);
     }
 
     y - start_y + 12.0

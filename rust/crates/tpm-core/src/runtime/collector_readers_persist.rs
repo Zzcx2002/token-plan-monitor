@@ -17,12 +17,35 @@ use serde_json::{Map, Value};
 
 use crate::runtime::log_err_display;
 
+pub(super) fn poll_dsh_and_watchers(
+    dsh_hydrated: &mut bool,
+    cur_watermarks: &BTreeMap<String, Value>,
+    roots: &crate::agent::log_watchers::LogWatcherRoots,
+    log_watchers: &mut crate::agent::log_watchers::LogWatcherState,
+    enabled_agents: &[String],
+    now: chrono::DateTime<chrono::Utc>,
+) -> (
+    Vec<MeteredLedgerEvent>,
+    bool,
+    Option<BTreeMap<String, Value>>,
+) {
+    if !*dsh_hydrated {
+        log_watchers.load_dsh_watermarks_map(cur_watermarks);
+        *dsh_hydrated = true;
+    }
+    let lw_out = log_watchers.poll(roots, enabled_agents, None, now);
+    let new_wm = log_watchers.dump_dsh_watermarks();
+    let changed = &new_wm != cur_watermarks;
+    (lw_out.token_events, changed, changed.then_some(new_wm))
+}
+
 #[inline(never)]
 pub(super) fn load_cursors_from_disk(
     cursor_path: &Path,
     jsonl: &mut JsonlLogReader,
     sqlite: &mut SqliteSessionTokenReader,
     hermes: &mut HermesSqliteTokenReader,
+    dsh_watermarks: &mut BTreeMap<String, Value>,
     extra_top: &mut Map<String, Value>,
 ) -> bool {
     if is_unsafe_path(cursor_path) {
@@ -57,10 +80,17 @@ pub(super) fn load_cursors_from_disk(
     if let Some(hm) = obj.get("hermes_cursors") {
         hermes.load_cursors(hm);
     }
+    if let Some(dw) = obj.get("dsh_watermarks").and_then(Value::as_object) {
+        for (k, v) in dw {
+            if v.is_object() {
+                dsh_watermarks.insert(k.clone(), v.clone());
+            }
+        }
+    }
     for (k, v) in obj {
         if !matches!(
             k.as_str(),
-            "v" | "cursors" | "sqlite_cursors" | "hermes_cursors"
+            "v" | "cursors" | "sqlite_cursors" | "hermes_cursors" | "dsh_watermarks"
         ) {
             extra_top.insert(k.clone(), v.clone());
         }
@@ -75,6 +105,7 @@ pub(super) fn save_cursors_merged(
     jsonl: &JsonlLogReader,
     sqlite: &SqliteSessionTokenReader,
     hermes: &HermesSqliteTokenReader,
+    dsh_watermarks: &BTreeMap<String, Value>,
 ) -> bool {
     if is_unsafe_path(cursor_path) {
         return false;
@@ -122,6 +153,12 @@ pub(super) fn save_cursors_merged(
         disk_obj.and_then(|o| o.get("hermes_cursors")),
     ) {
         root.insert("hermes_cursors".to_string(), Value::Object(m));
+    }
+    if let Some(m) = merge_cursor_maps(
+        dsh_watermarks.clone(),
+        disk_obj.and_then(|o| o.get("dsh_watermarks")),
+    ) {
+        root.insert("dsh_watermarks".to_string(), Value::Object(m));
     }
     let bytes = match serde_json::to_vec(&Value::Object(root)) {
         Ok(b) => b,
@@ -205,4 +242,157 @@ fn event_dedup_rank(ev: &MeteredLedgerEvent) -> (i64, i64, i64) {
     let total =
         u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens + reas_extra;
     (source_rank, u.output_tokens, total)
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::agent::log_watchers::{LogWatcherRoots, LogWatcherState};
+    use crate::ledger::MeteredLedger;
+    use crate::runtime::collector_readers::{LocalLogReaderState, LocalLogRoots};
+    use crate::schema::metered::MeteredLogReaderConfig;
+
+    fn write_dsh_doc(dsh_home: &Path, uncached: i64, out: i64, cr: i64) -> std::io::Result<()> {
+        let dir = dsh_home
+            .join("storages")
+            .join("session_projcache")
+            .join("sessions");
+        fs::create_dir_all(&dir)?;
+        let doc = serde_json::json!({
+            "identity": {"createdAt": chrono::Utc::now().timestamp_millis()},
+            "rows": {
+                "timeContext": {"val": {"lastMessageTime": chrono::Utc::now().timestamp_millis()}},
+                "modelSelection": {"val": {"lastUsed": {"model": "deepseek-v3.2"}}},
+                "tokenUsage": {"val": {"totals": {
+                    "uncachedInputTokens": uncached,
+                    "outputTokens": out,
+                    "cacheReadTokens": cr,
+                    "cacheWriteTokens": 0
+                }}}
+            }
+        });
+        fs::write(dir.join("session-cold-1.json"), doc.to_string())
+    }
+
+    #[test]
+    fn dsh_cold_restart_restores_watermarks_from_log_cursors_with_zero_inflation() {
+        let tmp =
+            std::env::temp_dir().join(format!("tpm-dsh-cr-{}", uuid::Uuid::new_v4().simple()));
+        let data = tmp.join("data");
+        let dsh_home = tmp.join("dsh");
+        fs::create_dir_all(&data).expect("mkdir data");
+        let ledger_path = data.join("ledger.sqlite3");
+        let mut ledger = MeteredLedger::open(&ledger_path).expect("open ledger");
+        let cfg = MeteredLogReaderConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let empty_roots = LocalLogRoots::default();
+        let lw_roots = LogWatcherRoots {
+            dsh_home: Some(dsh_home.clone()),
+            ..Default::default()
+        };
+        let now = chrono::Utc::now();
+        let enabled = vec!["dsh".to_string()];
+
+        let sum_tokens = |p: &Path| -> (i64, i64, i64) {
+            let conn = rusqlite::Connection::open(p).expect("open ro");
+            conn.query_row(
+                "SELECT COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0) FROM events",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("sum")
+        };
+
+        let mut reader = LocalLogReaderState::new(&data);
+        let mut lw = LogWatcherState::new();
+        write_dsh_doc(&dsh_home, 100, 50, 10).expect("write t1");
+        reader.poll_log_watchers_into_pending(&lw_roots, &mut lw, &enabled, now);
+        let o1 = reader.poll_with_roots(&data, &cfg, &empty_roots, &mut ledger, &[], now);
+        assert!(o1.cursors_saved);
+        assert_eq!(sum_tokens(&ledger_path), (100, 50, 10));
+
+        write_dsh_doc(&dsh_home, 250, 120, 30).expect("write t2");
+        reader.poll_log_watchers_into_pending(
+            &lw_roots,
+            &mut lw,
+            &enabled,
+            now + chrono::Duration::seconds(2),
+        );
+        let o2 = reader.poll_with_roots(
+            &data,
+            &cfg,
+            &empty_roots,
+            &mut ledger,
+            &[],
+            now + chrono::Duration::seconds(2),
+        );
+        assert!(o2.cursors_saved);
+        assert_eq!(sum_tokens(&ledger_path), (250, 120, 30));
+        drop(reader);
+        drop(lw);
+
+        // Cold restart: fresh LocalLogReaderState + fresh LogWatcherState from disk.
+        let mut reader2 = LocalLogReaderState::new(&data);
+        let mut lw2 = LogWatcherState::new();
+        reader2.poll_log_watchers_into_pending(
+            &lw_roots,
+            &mut lw2,
+            &enabled,
+            now + chrono::Duration::seconds(4),
+        );
+        let o3 = reader2.poll_with_roots(
+            &data,
+            &cfg,
+            &empty_roots,
+            &mut ledger,
+            &[],
+            now + chrono::Duration::seconds(4),
+        );
+        assert_eq!(o3.events_written, 0);
+        assert_eq!(sum_tokens(&ledger_path), (250, 120, 30));
+
+        // New Turn 3 after cold restart emits strictly delta (50, 20, 10).
+        write_dsh_doc(&dsh_home, 300, 140, 40).expect("write t3");
+        reader2.poll_log_watchers_into_pending(
+            &lw_roots,
+            &mut lw2,
+            &enabled,
+            now + chrono::Duration::seconds(6),
+        );
+        let o4 = reader2.poll_with_roots(
+            &data,
+            &cfg,
+            &empty_roots,
+            &mut ledger,
+            &[],
+            now + chrono::Duration::seconds(6),
+        );
+        assert_eq!(o4.events_written, 1);
+        assert_eq!(sum_tokens(&ledger_path), (300, 140, 40));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn log_watchers_respects_enabled_agents_exclusion() {
+        let tmp = std::env::temp_dir().join(format!("tpm-lw-en-{}", uuid::Uuid::new_v4().simple()));
+        let dsh_home = tmp.join("dsh");
+        write_dsh_doc(&dsh_home, 100, 50, 10).expect("write dsh");
+        let roots = LogWatcherRoots {
+            dsh_home: Some(dsh_home),
+            ..Default::default()
+        };
+        let mut lw = LogWatcherState::new();
+        let out = lw.poll(
+            &roots,
+            &["claude_code".to_string()],
+            None,
+            chrono::Utc::now(),
+        );
+        assert!(out.sessions.is_empty());
+        assert!(out.token_events.is_empty());
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

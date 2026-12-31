@@ -5,7 +5,7 @@
 //! - `collector_agent_signals`: `agent-state/*.json` Hook reader, persistent
 //!   `ProcessActivityTracker` + `merge_agent_signals`, layered `idle` tiering, and view projection.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use crate::agent::{AgentSession, ProcessSample};
@@ -14,12 +14,13 @@ use crate::schema::agents::AgentPreferences;
 use chrono::{DateTime, Utc};
 
 use crate::runtime::collector::collector_perf::OrcaSqliteCache;
-use crate::runtime::collector_agent_signals::{build_agent_bundle, read_hook_sessions_retained};
+use crate::runtime::collector_agent_signals::read_hook_sessions_retained;
 pub(crate) use crate::runtime::collector_agent_signals::{AgentSignalState, CollectedAgentBundle};
 pub use crate::runtime::collector_orca_agents::build_candidate_exes;
 use crate::runtime::collector_orca_agents::{
-    fuse_orca_infos_full, is_agent_enabled, resolve_orca_db_dir,
+    fuse_orca_infos_with_remotes, is_agent_enabled, resolve_orca_db_dir,
 };
+use crate::runtime::collector_orca_remote::build_agent_bundle_with_remotes;
 
 #[inline(never)]
 pub(crate) fn collect_agent_bundle_cached(
@@ -69,6 +70,7 @@ pub(crate) fn collect_agent_bundle_cached(
 
     // 3. Strictly read-only Orca DB discovery + orchestration fusion (`180s` / `15s` TTL).
     let mut orca_merged: BTreeMap<String, AgentSession> = BTreeMap::new();
+    let mut remote_hosts: HashMap<String, String> = HashMap::new();
     if prefs.monitor_orca_sessions {
         if let Some(orca_dir) = resolve_orca_db_dir(data_dir) {
             orca_cache.refresh_domain(&orca_dir, now);
@@ -79,7 +81,7 @@ pub(crate) fn collect_agent_bundle_cached(
             let orca_idx = orca_cache.session_index();
             let orch = orca_cache.orch_snapshot();
             let prev_map = signal_state.prev_by_key();
-            fuse_orca_infos_full(
+            fuse_orca_infos_with_remotes(
                 infos,
                 &live_acts,
                 orca_idx,
@@ -87,18 +89,33 @@ pub(crate) fn collect_agent_bundle_cached(
                 &prefs.enabled_agents,
                 &prev_map,
                 &mut orca_merged,
+                &mut remote_hosts,
                 now,
             );
         }
     }
-    let log_sessions: Vec<AgentSession> = orca_merged.into_values().collect();
+    let mut log_sessions: Vec<AgentSession> = orca_merged.into_values().collect();
+    // 3b. Read-only Stage 1A / dsh / Stage 1B log watchers (zero threads/timers).
+    let lw_out = signal_state.log_watchers.poll(
+        &crate::agent::log_watchers::LogWatcherRoots::default_for_host(),
+        &prefs.enabled_agents,
+        alive_opt,
+        now,
+    );
+    log_sessions.extend(lw_out.sessions);
 
     // 4. Fuse all signals through `activity_fsm::merge_agent_signals` with persistent prev state.
     let merged_snap =
         signal_state.commit(&hook_sessions, &proc_sessions, &log_sessions, prefs, now);
 
     // 5. Build Overview (`include_idle=true`) and Island (`island_show_idle`) separately.
-    build_agent_bundle(&merged_snap, alive_opt, prefs.island_show_idle, now)
+    build_agent_bundle_with_remotes(
+        &merged_snap,
+        alive_opt,
+        prefs.island_show_idle,
+        &remote_hosts,
+        now,
+    )
 }
 
 #[inline(never)]
@@ -145,10 +162,12 @@ mod tests {
         agent_summary_pill, session_status_text, AgentActivitySnapshot, OrcaDispatchRecord,
         OrcaLiveActivity, OrcaOrchestrationSnapshot, OrcaSessionIndex, OrcaSessionInfo,
     };
+    use crate::runtime::collector_agent_signals::build_agent_bundle;
     use crate::runtime::collector_agent_signals::{
         build_agent_views_from_snapshot, filter_idle_sessions, HOOK_COMPLETED_TTL_SECS,
         HOOK_RUNNING_TTL_SECS, HOOK_STANDBY_WAITING_TTL_SECS, HOOK_WAITING_TTL_SECS,
     };
+    use crate::runtime::collector_orca_agents::fuse_orca_infos_full;
     use crate::runtime::collector_orca_agents::{
         ORCA_COMPLETED_TTL_SECS, ORCA_LIVE_LOOKBACK_SECS, ORCA_PARENT_GRACE_SECS,
     };

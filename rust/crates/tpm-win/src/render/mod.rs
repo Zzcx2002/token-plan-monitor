@@ -18,5 +18,6 @@ pub mod icons;
 pub mod layout_kit;
 pub mod menu_icons;
 pub mod palette_presets;
+pub mod remote_pill;
 pub mod surface_tokens;
 pub mod tier_badge;

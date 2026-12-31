@@ -28,12 +28,14 @@ pub fn canonical_brand_icon_id(id: &str) -> Option<&'static str> {
             Some("xiaomi_mimo")
         }
         "codex" | "local_codex_log" => Some("codex"),
-        "deepseek" => Some("deepseek"),
+        "deepseek" | "dsh" | "deepseek_harness" | "deepseek-harness" | "local_dsh_log" => {
+            Some("deepseek")
+        }
         "claude_code" | "local_claude_log" => Some("claude_code"),
         "claude" | "anthropic" => Some("claude"),
         "cursor" => Some("cursor"),
         "opencode" | "local_opencode_log" => Some("opencode"),
-        "gemini_cli" => Some("gemini_cli"),
+        "gemini_cli" | "local_gemini_log" => Some("gemini_cli"),
         "gemini" | "google" => Some("gemini"),
         "hermes" | "local_hermes_log" => Some("hermes"),
         "trae" => Some("trae"),
@@ -41,12 +43,17 @@ pub fn canonical_brand_icon_id(id: &str) -> Option<&'static str> {
         "openclaw" | "local_openclaw_log" => Some("openclaw"),
         "windsurf" => Some("windsurf"),
         "kiro" => Some("kiro"),
-        "qwen_code" | "qwen" | "alibaba" | "alibabacloud" => Some("qwen"),
+        "qwen_code" | "qwen" | "local_qwen_log" | "alibaba" | "alibabacloud" => Some("qwen"),
         "doubao" | "bytedance" => Some("doubao"),
-        "kimi" | "kimi_code" | "moonshot" | "moonshotai" => Some("kimi"),
+        "kimi" | "kimi_code" | "local_kimi_log" | "moonshot" | "moonshotai" => Some("kimi"),
         "glm" | "zhipu" | "zhipuai" | "z-ai" => Some("glm"),
-        "zcode" => Some("zcode"),
-        "minimax" | "minimax_code" => Some("minimax"),
+        "zcode" | "local_zcode_log" => Some("zcode"),
+        "minimax" | "minimax_code" | "local_minimax_log" => Some("minimax"),
+        "copilot_cli" | "github_copilot" | "copilot" | "local_copilot_log" => {
+            Some("github_copilot")
+        }
+        "cline" | "local_cline_log" => Some("cline"),
+        "roo_code" | "roo" | "local_roo_log" => Some("roo_code"),
         "openai" => Some("openai"),
         "orca" => Some("orca"),
         _ => {
@@ -185,17 +192,21 @@ pub fn brand_display_name(id: &str) -> &'static str {
         "mimo_code" | "local_mimocode_log" => "MiMo Code",
         "cursor" => "Cursor",
         "opencode" | "local_opencode_log" => "OpenCode",
-        "gemini_cli" => "Gemini CLI",
+        "gemini_cli" | "local_gemini_log" => "Gemini CLI",
         "hermes" | "local_hermes_log" => "Hermes",
         "trae" => "Trae",
         "qoder" => "Qoder",
         "openclaw" | "local_openclaw_log" => "OpenClaw",
         "windsurf" => "Windsurf",
         "kiro" => "Kiro",
-        "qwen_code" => "Qwen Code",
-        "kimi_code" => "Kimi Code",
-        "zcode" => "ZCode",
-        "minimax_code" => "MiniMax Code",
+        "qwen_code" | "local_qwen_log" => "Qwen Code",
+        "kimi_code" | "local_kimi_log" => "Kimi Code",
+        "zcode" | "local_zcode_log" => "ZCode",
+        "minimax_code" | "local_minimax_log" => "MiniMax Code",
+        "dsh" | "deepseek_harness" | "deepseek-harness" | "local_dsh_log" => "DeepSeek Harness",
+        "copilot_cli" | "github_copilot" | "copilot" | "local_copilot_log" => "GitHub Copilot CLI",
+        "cline" | "local_cline_log" => "Cline",
+        "roo_code" | "roo" | "local_roo_log" => "Roo Code",
         "orca" => "Orca",
         // 5 plan + 5 metered providers
         "volcengine" => "火山方舟",

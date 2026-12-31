@@ -3,7 +3,7 @@
 //! Orca SQLite domain bundle loader, `c0a0eae` invariants #1–#5 fusion, and parent keepalive.
 //! Extracted from `collector_agents.rs` to keep every file strictly `<= 600 LOC`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::agent::orca_discovery::{
@@ -15,7 +15,7 @@ use crate::agent::orca_sqlite::open_sqlite_readonly;
 use crate::agent::{
     agent_display_label, merge_orca_sessions, read_active_profile_id,
     resolve_authoritative_orca_parent, sanitize_id, AgentSession, OrcaOrchestrationSnapshot,
-    OrcaProfileMaps, OrcaSessionInfo, AGENT_CATALOG,
+    OrcaProfileMaps, OrcaSessionInfo,
 };
 use crate::atomic_io::is_unsafe_path;
 use crate::metered::readers::OrcaHintIndex;
@@ -143,28 +143,10 @@ pub(crate) fn load_orca_domain_bundle(
     })
 }
 
-/// Build target executable names from `AGENT_CATALOG` (14 built-ins) + enabled custom rules.
+/// Build target executable names from `all_catalog_entries()` + enabled custom rules.
 #[inline(never)]
 pub fn build_candidate_exes(prefs: &AgentPreferences) -> HashSet<String> {
-    let mut out = HashSet::new();
-    for entry in AGENT_CATALOG {
-        if is_agent_enabled(&prefs.enabled_agents, entry.agent_id) {
-            for &name in entry.process_names {
-                let low = name.to_ascii_lowercase();
-                out.insert(low.clone());
-                if !low.ends_with(".exe") {
-                    out.insert(format!("{low}.exe"));
-                }
-            }
-        }
-    }
-    for custom in &prefs.custom_agents {
-        let pat = custom.pattern.trim().to_ascii_lowercase();
-        if !pat.is_empty() {
-            out.insert(pat);
-        }
-    }
-    out
+    crate::runtime::collector_orca_remote::build_candidate_exes_impl(prefs)
 }
 
 pub(crate) fn is_agent_enabled(enabled: &[String], agent_id: &str) -> bool {
@@ -354,6 +336,7 @@ fn make_orca_session(
 /// Fuse Orca domain records, TTL-filtered live activities, `OrcaSessionIndex`
 /// (`embedded_subagent_parents` + `folder:` labels), and `orchestration.db`
 /// enforcing `c0a0eae` invariants #1–#5. Uses flat `Vec` lookups for compact `.text`.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(crate) fn fuse_orca_infos_full(
@@ -364,6 +347,33 @@ pub(crate) fn fuse_orca_infos_full(
     enabled_agents: &[String],
     prev_by_key: &BTreeMap<String, AgentSession>,
     merged: &mut BTreeMap<String, AgentSession>,
+    now: DateTime<Utc>,
+) {
+    let mut remote_hosts = HashMap::new();
+    fuse_orca_infos_with_remotes(
+        infos,
+        live_acts,
+        orca_index,
+        orch,
+        enabled_agents,
+        prev_by_key,
+        merged,
+        &mut remote_hosts,
+        now,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(crate) fn fuse_orca_infos_with_remotes(
+    infos: &[OrcaSessionInfo],
+    live_acts: &[&OrcaLiveActivity],
+    orca_index: Option<&OrcaSessionIndex>,
+    orch: Option<&OrcaOrchestrationSnapshot>,
+    enabled_agents: &[String],
+    prev_by_key: &BTreeMap<String, AgentSession>,
+    merged: &mut BTreeMap<String, AgentSession>,
+    remote_hosts: &mut HashMap<String, String>,
     now: DateTime<Utc>,
 ) {
     let mut orca_sessions: Vec<AgentSession> = Vec::with_capacity(infos.len());
@@ -481,6 +491,23 @@ pub(crate) fn fuse_orca_infos_full(
         }
     }
 
+    // Cross-host remote dispatches (fresh per-cycle side map, zero SSH, zero local L3 suppression).
+    let (remote_sessions, remote_creators) =
+        crate::runtime::collector_orca_remote::synthesize_remote_sessions(
+            orch,
+            infos,
+            orca_index,
+            enabled_agents,
+            now,
+            remote_hosts,
+        );
+    for rc in remote_creators {
+        if !active_child_creators.iter().any(|c| c == &rc) {
+            active_child_creators.push(rc);
+        }
+    }
+    orca_sessions.extend(remote_sessions);
+
     // Invariant #5: Keep parent coordinators alive in `waiting("等待子任务")` while active/grace
     // children exist (`ORCA_PARENT_GRACE_SECS = 30.0`, no 180s cap).
     let mut creator_candidates: Vec<String> = active_child_creators.clone();
@@ -488,6 +515,11 @@ pub(crate) fn fuse_orca_infos_full(
         for k in o.children_by_creator_session.keys() {
             if !creator_candidates.iter().any(|c| c == k) {
                 creator_candidates.push(k.clone());
+            }
+        }
+        for k in o.remote_creator_session_ids() {
+            if !creator_candidates.iter().any(|c| c == &k) {
+                creator_candidates.push(k);
             }
         }
     }

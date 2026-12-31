@@ -113,6 +113,7 @@ fn alert_policy_suppresses_disabled_categories() {
         is_bot: false,
         source: "hook".to_string(),
         workspace: None,
+        remote_host: None,
     }];
     let mut policy = AlertPolicy::all_enabled(30);
     policy.notify_on_reset = false;
@@ -154,6 +155,7 @@ fn agent_cooldown_and_budget_suppression_work() {
         is_bot: false,
         source: "hook".to_string(),
         workspace: None,
+        remote_host: None,
     }];
     assert_eq!(
         ev.evaluate_view_state(&s, AlertPolicy::all_enabled(30), t0)

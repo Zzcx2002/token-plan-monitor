@@ -302,9 +302,20 @@ pub(crate) fn drain_settings_async(
     renderer: &SharedRenderer,
 ) {
     let mut dirty = false;
-    if let Some((gen, map)) = mailbox.take_probe() {
+    if let Some((gen, snap, map)) = mailbox.take_probe() {
+        if gen == main_win.settings.probe_gen {
+            if let Some(s) = snap {
+                main_win.settings.agents_r12b.apply_scan_snapshot(s);
+            }
+        }
         main_win.settings.apply_probe_results(gen, map);
         dirty = true;
+    }
+    if let Some((gen, report)) = mailbox.take_updates() {
+        dirty |= main_win
+            .settings
+            .agents_r12b
+            .apply_update_report(gen, report);
     }
     if let Some((gen, res)) = mailbox.take_models() {
         dirty |= crate::main_window::settings::async_ops::apply_models_results(
@@ -340,7 +351,7 @@ pub(crate) fn handle_main_window_action(
     now: Instant,
 ) -> bool {
     use crate::main_window::settings::async_ops::{
-        spawn_agent_probe_async, spawn_fetch_models_async,
+        spawn_agent_probe_async, spawn_agent_update_check_async, spawn_fetch_models_async,
     };
     use crate::main_window::MainWindowAction;
 
@@ -406,6 +417,21 @@ pub(crate) fn handle_main_window_action(
         }
         MainWindowAction::ProbeAgentsAsync { gen } => {
             spawn_agent_probe_async(gen, wake_hwnd_key, Arc::clone(settings_mailbox));
+            false
+        }
+        MainWindowAction::CheckAgentUpdatesAsync {
+            gen,
+            installed_versions,
+            force_refresh,
+        } => {
+            spawn_agent_update_check_async(
+                gen,
+                installed_versions,
+                force_refresh,
+                data_dir.to_path_buf(),
+                wake_hwnd_key,
+                Arc::clone(settings_mailbox),
+            );
             false
         }
         MainWindowAction::ToggleCardStyle => {

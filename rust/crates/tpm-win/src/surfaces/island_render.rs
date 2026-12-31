@@ -62,6 +62,7 @@ pub(super) fn render_island_frame(
     state: &ViewState,
     renderer: &SharedRenderer,
 ) -> Result<(), String> {
+    let mut dummy_tips = Vec::new();
     render_island_frame_morphed(
         win,
         backing,
@@ -78,6 +79,8 @@ pub(super) fn render_island_frame(
         tick_delta_secs,
         collapsed,
         row_hits,
+        &mut dummy_tips,
+        None,
         pin_hit,
         footer_hit,
         w_dp,
@@ -110,6 +113,8 @@ pub(super) fn render_island_frame_morphed(
     tick_delta_secs: u64,
     collapsed: &BTreeSet<String>,
     row_hits: &mut Vec<(f64, f64, String)>,
+    tooltip_hits: &mut Vec<([f32; 4], String)>,
+    hover_pos_dp: Option<(f32, f32)>,
     pin_hit: &mut (f64, f64, f64, f64),
     footer_hit: &mut Option<(f64, f64)>,
     w_dp: f64,
@@ -225,6 +230,7 @@ pub(super) fn render_island_frame_morphed(
             let hf = h_dp as f32;
             let mid_y = hf * 0.5;
             row_hits.clear();
+            tooltip_hits.clear();
             *footer_hit = None;
 
             let fade_alpha = match morph_stage {
@@ -274,6 +280,7 @@ pub(super) fn render_island_frame_morphed(
                     snapshot_mode,
                     phase_slots_out,
                     [w, h],
+                    tooltip_hits,
                 );
             } else {
                 if fade_alpha < 0.995 {
@@ -285,6 +292,7 @@ pub(super) fn render_island_frame_morphed(
                     &mut text_items,
                     &mut centered_mask,
                     row_hits,
+                    tooltip_hits,
                     pin_hit,
                     footer_hit,
                     state,
@@ -309,6 +317,24 @@ pub(super) fn render_island_frame_morphed(
                 );
             }
 
+            if let Some((hx, hy)) = hover_pos_dp {
+                if let Some((_, line)) = tooltip_hits.iter().rev().find(|(r, _)| {
+                    hx >= r[0] && hx <= r[0] + r[2] && hy >= r[1] && hy <= r[1] + r[3]
+                }) {
+                    super::card_tooltip::paint_surface_hover_tooltip(
+                        &mut view,
+                        &mut text_items,
+                        line,
+                        hx,
+                        hy,
+                        wf,
+                        hf,
+                        pad_dp,
+                        s,
+                        true,
+                    );
+                }
+            }
             for item in &mut text_items {
                 item.1 += pad_dp;
                 item.2 += pad_dp;

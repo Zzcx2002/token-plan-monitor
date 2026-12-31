@@ -2,6 +2,10 @@
 //! Every `unsafe` block carries an explicit `// SAFETY:` justification.
 
 #[cfg(windows)]
+pub mod app_version;
+#[cfg(windows)]
+pub mod cli_exec;
+#[cfg(windows)]
 pub mod dir_watch;
 #[cfg(windows)]
 pub mod instance;

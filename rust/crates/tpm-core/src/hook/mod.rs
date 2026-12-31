@@ -1,7 +1,12 @@
 #![forbid(unsafe_code)]
 
 pub mod compact;
+pub mod install;
+mod install_rollback;
 pub mod parsers;
+
+#[cfg(test)]
+mod install_tests;
 
 use std::fs;
 use std::io::{self, IsTerminal, Write};
@@ -17,7 +22,10 @@ use crate::error::CoreResult;
 use crate::paths::{data_directory, sha256_prefix12};
 
 pub use compact::{compact_or_bound_str, read_bounded_stdin_from, MAX_HOOK_STDIN_BYTES};
-pub use parsers::{parse_antigravity_hook, parse_claude_hook, parse_codex_hook, ParsedHookEvent};
+pub use parsers::{
+    parse_antigravity_hook, parse_claude_hook, parse_codex_hook, parse_copilot_hook,
+    parse_gemini_hook, parse_qwen_hook, ParsedHookEvent,
+};
 
 pub const HOOK_SCHEMA_VERSION: u32 = 1;
 pub const MAX_STATE_FILE_BYTES: u64 = 4096;
@@ -50,9 +58,9 @@ struct HookStateDoc<'a> {
 /// Guarantees: when `--agent antigravity` is specified, stdout ALWAYS receives `{}\n`
 /// and the process exits `0` regardless of I/O or parse errors.
 pub fn run_hook_cli(args: &[String], stdin_override: Option<&str>) -> i32 {
-    let mut is_antigravity = argv_is_antigravity(args);
-    let _ = run_hook_cli_inner(args, stdin_override, &mut is_antigravity);
-    if is_antigravity {
+    let mut needs_json_stdout = argv_needs_json_stdout(args);
+    let _ = run_hook_cli_inner(args, stdin_override, &mut needs_json_stdout);
+    if needs_json_stdout {
         let mut out = io::stdout();
         let _ = out.write_all(b"{}\n");
         let _ = out.flush();
@@ -63,7 +71,7 @@ pub fn run_hook_cli(args: &[String], stdin_override: Option<&str>) -> i32 {
 fn run_hook_cli_inner(
     args: &[String],
     stdin_override: Option<&str>,
-    is_antigravity: &mut bool,
+    needs_json_stdout: &mut bool,
 ) -> CoreResult<()> {
     let mut agent_raw = String::from("claude_code");
     let mut event_override = String::new();
@@ -149,8 +157,11 @@ fn run_hook_cli_inner(
     if agent_id.is_empty() || safe_filename_part(&agent_id, "").is_empty() {
         agent_id = "claude_code".to_string();
     }
-    if agent_id.eq_ignore_ascii_case("antigravity") {
-        *is_antigravity = true;
+    if agent_id.eq_ignore_ascii_case("antigravity")
+        || agent_id.eq_ignore_ascii_case("gemini_cli")
+        || agent_id.eq_ignore_ascii_case("gemini")
+    {
+        *needs_json_stdout = true;
     }
 
     let target_dir = if data_dir_override.trim().is_empty() {
@@ -199,8 +210,20 @@ fn run_hook_cli_inner(
         let parsed = if agent_id == "codex" {
             let arg_json = extra.last().map(String::as_str).unwrap_or(&raw_stdin);
             parse_codex_hook(arg_json, ev_override)
-        } else if *is_antigravity {
+        } else if agent_id.eq_ignore_ascii_case("antigravity") {
             parse_antigravity_hook(&raw_stdin, ev_override)
+        } else if matches!(
+            agent_id.to_ascii_lowercase().as_str(),
+            "gemini_cli" | "gemini"
+        ) {
+            parse_gemini_hook(&raw_stdin, ev_override)
+        } else if matches!(agent_id.to_ascii_lowercase().as_str(), "qwen_code" | "qwen") {
+            parse_qwen_hook(&raw_stdin, ev_override)
+        } else if matches!(
+            agent_id.to_ascii_lowercase().as_str(),
+            "copilot_cli" | "copilot"
+        ) {
+            parse_copilot_hook(&raw_stdin, ev_override)
         } else {
             parse_claude_hook(&raw_stdin, ev_override)
         };
@@ -460,15 +483,21 @@ fn read_bounded_stdin() -> (String, bool) {
     read_bounded_stdin_from(stdin.lock())
 }
 
-fn argv_is_antigravity(args: &[String]) -> bool {
+fn argv_needs_json_stdout(args: &[String]) -> bool {
+    let matches_agent = |raw: &str| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "antigravity" | "gemini_cli" | "gemini"
+        )
+    };
     for (idx, arg) in args.iter().enumerate() {
         if arg == "--agent" {
             if let Some(next) = args.get(idx + 1) {
-                return next.trim().eq_ignore_ascii_case("antigravity");
+                return matches_agent(next);
             }
         }
         if let Some(val) = arg.strip_prefix("--agent=") {
-            return val.trim().eq_ignore_ascii_case("antigravity");
+            return matches_agent(val);
         }
     }
     false

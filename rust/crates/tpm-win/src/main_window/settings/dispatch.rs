@@ -40,6 +40,11 @@ pub enum SettingsEffect {
     ProbeAgentsAsync {
         gen: u64,
     },
+    CheckAgentUpdatesAsync {
+        gen: u64,
+        installed_versions: std::collections::HashMap<String, String>,
+        force_refresh: bool,
+    },
 }
 
 impl std::fmt::Debug for SettingsEffect {
@@ -67,6 +72,13 @@ impl std::fmt::Debug for SettingsEffect {
             Self::ProbeAgentsAsync { gen } => f
                 .debug_struct("ProbeAgentsAsync")
                 .field("gen", gen)
+                .finish(),
+            Self::CheckAgentUpdatesAsync {
+                gen, force_refresh, ..
+            } => f
+                .debug_struct("CheckAgentUpdatesAsync")
+                .field("gen", gen)
+                .field("force_refresh", force_refresh)
                 .finish(),
         }
     }
@@ -108,6 +120,18 @@ impl PartialEq for SettingsEffect {
                     && r1.allow_unofficial_manual == r2.allow_unofficial_manual
             }
             (Self::ProbeAgentsAsync { gen: g1 }, Self::ProbeAgentsAsync { gen: g2 }) => g1 == g2,
+            (
+                Self::CheckAgentUpdatesAsync {
+                    gen: g1,
+                    force_refresh: f1,
+                    ..
+                },
+                Self::CheckAgentUpdatesAsync {
+                    gen: g2,
+                    force_refresh: f2,
+                    ..
+                },
+            ) => g1 == g2 && f1 == f2,
             _ => false,
         }
     }
@@ -509,6 +533,37 @@ pub fn dispatch_settings_hit(
             st.probe_gen = st.probe_gen.saturating_add(1);
             st.probe_in_flight = true;
             SettingsEffect::ProbeAgentsAsync { gen: st.probe_gen }
+        }
+        HitAction::SettingsCheckAgentUpdates => {
+            st.agents_r12b.update_check_gen = st.agents_r12b.update_check_gen.saturating_add(1);
+            st.agents_r12b.update_check_in_flight = true;
+            let installed_versions = st.agents_r12b.installed_versions_map();
+            SettingsEffect::CheckAgentUpdatesAsync {
+                gen: st.agents_r12b.update_check_gen,
+                installed_versions,
+                force_refresh: false,
+            }
+        }
+        HitAction::SettingsAgentUpdateAction(agent_id) => {
+            let _ = crate::main_window::settings::agents_r12b_state::handle_agent_update_action(
+                st, agent_id, owner,
+            );
+            SettingsEffect::None
+        }
+        HitAction::SettingsOnboardInstallHooks => {
+            let _ = crate::main_window::settings::agents_r12b_state::confirm_and_install_l1_hooks(
+                st, data_dir, owner,
+            );
+            SettingsEffect::None
+        }
+        HitAction::SettingsBringDetectedToHookup => {
+            if crate::main_window::settings::agents_r12b_state::bring_detected_clis_to_hookup(
+                st, None,
+            ) {
+                SettingsEffect::OpenHookup
+            } else {
+                SettingsEffect::None
+            }
         }
         HitAction::SettingsSaveAgents => {
             let ok = if let Some(dir) = data_dir {

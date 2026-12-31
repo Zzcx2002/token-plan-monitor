@@ -3,7 +3,7 @@
 //! Shared pure `island_display_title()` logic, collapsed sizing/layout SSOT (`0px` drift),
 //! and neutral slate-gray Dynamic Island waiting capsule tokens (`D-60d` / `D-62`).
 
-use tpm_core::agent::{agent_display_label, AGENT_CATALOG};
+use tpm_core::agent::{agent_display_label, catalog::all_catalog_entries};
 use tpm_core::presentation::brand::{brand_display_name, canonical_brand_icon_id};
 use tpm_core::presentation::labels::sanitize_display_label;
 use tpm_core::presentation::{ISLAND_COLLAPSED_MAX_WIDTH_DP, ISLAND_COLLAPSED_TOKEN_MAX_WIDTH_DP};
@@ -67,7 +67,7 @@ pub(crate) fn dynamic_brand_prefixes(brand_id: &str) -> Vec<String> {
     push_unique_prefix(&mut out, brand_display_name(brand_id));
     if let Some(canon) = canonical_brand_icon_id(brand_id) {
         push_unique_prefix(&mut out, brand_display_name(canon));
-        for entry in AGENT_CATALOG {
+        for entry in all_catalog_entries() {
             if entry.brand_icon.eq_ignore_ascii_case(canon)
                 || entry.agent_id.eq_ignore_ascii_case(canon)
                 || entry.agent_id.eq_ignore_ascii_case(brand_id)
@@ -243,6 +243,7 @@ mod tests {
             is_bot: false,
             source: "hook".to_string(),
             workspace: None,
+            remote_host: None,
         }
     }
 

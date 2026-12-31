@@ -136,6 +136,8 @@ pub struct OrcaOrchestrationSnapshot {
     pub bot_requests: Vec<OrcaBotRequestMeta>,
     pub by_assignee_session: BTreeMap<String, OrcaDispatchRecord>,
     pub children_by_creator_session: BTreeMap<String, Vec<OrcaDispatchRecord>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_dispatches: Vec<crate::agent::orca_remote::OrcaRemoteDispatchRecord>,
 }
 
 impl OrcaOrchestrationSnapshot {
@@ -169,7 +171,20 @@ impl OrcaOrchestrationSnapshot {
             bot_requests,
             by_assignee_session: by_assignee,
             children_by_creator_session: children_map,
+            remote_dispatches: Vec::new(),
         }
+    }
+
+    pub fn with_remote_dispatches(
+        mut self,
+        remote_dispatches: Vec<crate::agent::orca_remote::OrcaRemoteDispatchRecord>,
+    ) -> Self {
+        self.remote_dispatches = remote_dispatches;
+        self
+    }
+
+    pub fn remote_creator_session_ids(&self) -> Vec<String> {
+        crate::agent::orca_remote::remote_creator_session_ids(&self.remote_dispatches)
     }
 
     pub fn parent_for_session(&self, orca_session_id: &str) -> Option<&OrcaDispatchRecord> {
@@ -194,18 +209,19 @@ impl OrcaOrchestrationSnapshot {
         now_utc: DateTime<Utc>,
         grace_seconds: f64,
     ) -> bool {
-        let children = self.children_for_creator(creator_orca_session_id);
-        if children.is_empty() {
-            return false;
-        }
+        let key = strip_orca_session_prefix(creator_orca_session_id);
         let now_ms = now_utc.timestamp_millis();
         let grace_ms = (grace_seconds * 1000.0) as i64;
-        children.iter().any(|r| {
+        let local_hit = self.children_for_creator(&key).iter().any(|r| {
             r.is_active_at(now_ms)
                 || (r.completed_at_ms > 0
                     && now_ms >= r.completed_at_ms
                     && (now_ms - r.completed_at_ms) <= grace_ms)
-        })
+        });
+        local_hit
+            || self.remote_dispatches.iter().any(|r| {
+                r.creator_orca_session_id == key && r.is_within_parent_grace(now_ms, grace_seconds)
+            })
     }
 }
 
@@ -477,7 +493,7 @@ pub fn try_load_orchestration_on_conn(
                      OR (typeof(created_at) IN ('integer', 'real') AND \
                        ((created_at > 1e12 AND created_at >= ?2) OR (created_at <= 1e12 AND created_at >= ?3)))",
                     vec![
-                        SqlValue::Text(cutoff_space),
+                        SqlValue::Text(cutoff_space.clone()),
                         SqlValue::Integer(cutoff_ms),
                         SqlValue::Integer(cutoff_sec),
                     ],
@@ -509,11 +525,16 @@ pub fn try_load_orchestration_on_conn(
         }
     }
 
-    Ok(OrcaOrchestrationSnapshot::from_records(
-        dispatches,
-        delegations,
-        bot_requests,
-    ))
+    let remote_dispatches = crate::agent::orca_remote::try_load_remote_dispatches_on_conn(
+        conn,
+        &cutoff_space,
+        cutoff_ms,
+        cutoff_sec,
+    )?;
+    Ok(
+        OrcaOrchestrationSnapshot::from_records(dispatches, delegations, bot_requests)
+            .with_remote_dispatches(remote_dispatches),
+    )
 }
 
 /// Strictly read-only loader for Orca `orchestration.db` (`None` on open/query failure).
@@ -521,7 +542,7 @@ pub fn try_load_orchestration_db(
     db_path: &Path,
     now_utc: DateTime<Utc>,
 ) -> Option<OrcaOrchestrationSnapshot> {
-    let conn = open_sqlite_readonly(db_path, 1500)?;
+    let conn = open_sqlite_readonly(db_path, 250)?;
     try_load_orchestration_on_conn(&conn, now_utc).ok()
 }
 
@@ -546,7 +567,6 @@ impl OrcaOrchestrationCache {
             cached_snapshot: OrcaOrchestrationSnapshot::default(),
         }
     }
-
     pub fn clear(&mut self) {
         self.cached_key = None;
         self.cached_snapshot = OrcaOrchestrationSnapshot::default();

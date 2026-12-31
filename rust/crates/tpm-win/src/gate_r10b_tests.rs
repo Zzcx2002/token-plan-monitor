@@ -581,7 +581,7 @@ fn d51_vault_masking_auto_relock_clear_cascade_and_zcode_icons() -> CoreResult<(
     assert!(v.validate_account_for_save());
 
     let pool = BrandIconPool::global();
-    assert!(pool.len() == 42 && DARK_PAIR_IDS.len() == 16);
+    assert!(pool.len() == 48 && DARK_PAIR_IDS.len() == 19);
     assert!(pool.get("zcode", false).is_some() && pool.get("zcode", true).is_some());
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(())

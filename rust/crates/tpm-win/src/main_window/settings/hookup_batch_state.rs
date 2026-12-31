@@ -4,7 +4,7 @@
 //! honest 3-state banner state, and inline confirm scroll-well routing (`D-29`, `D-40`).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tpm_core::hookup::batch::{BatchRollbackJournal, BATCH_CLI_ORDER};
 use tpm_core::hookup::zcode_probe::probe_zcode_running;
@@ -16,14 +16,7 @@ use crate::main_window::settings::hookup_probe::{
 use crate::main_window::settings::page_hookup_confirm::HookupConfirmState;
 use crate::main_window::settings::SettingsState;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BatchCliProbe {
-    pub cli_id: &'static str,
-    pub cli_label: &'static str,
-    pub installed: bool,
-    pub resolved_path: PathBuf,
-    pub status_badge: String,
-}
+pub use tpm_core::hookup::probe::CliHookupProbe as BatchCliProbe;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatchRowOutcomeKind {

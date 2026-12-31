@@ -262,6 +262,10 @@ impl OrcaSqliteCache {
             return;
         };
         let cutoff_ms = now.timestamp_millis() - RECENT_WINDOW_SECONDS * 1000;
+        crate::agent::orca_remote::prune_stale_remote_dispatches(
+            &mut snap.remote_dispatches,
+            cutoff_ms,
+        );
         let stale = |d: &crate::agent::OrcaDispatchRecord| {
             d.completed_at_ms > 0 && d.completed_at_ms < cutoff_ms
         };

@@ -44,7 +44,9 @@ pub fn draw_badge_pill(
     palette: &SemanticPalette,
 ) -> f32 {
     let soft = SoftMainTokens::resolve(palette.name == "dark");
-    let (bg, border, fg) = match tone {
+    let is_hc = crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc;
+    let (bg, mut border, fg) = match tone {
         BadgeTone::Info => (palette.status_info_tint, None, palette.status_info_text),
         BadgeTone::Warning => (
             palette.status_warning_tint,
@@ -59,6 +61,9 @@ pub fn draw_badge_pill(
         BadgeTone::Success => (palette.status_ok_tint, None, palette.status_ok_text),
         BadgeTone::Muted => (palette.well_inset, None, palette.muted),
     };
+    if is_hc {
+        border = Some(hex_color(palette.border, 255));
+    }
     let w = badge_pill_width(label);
     let h = 22.0;
     fill_rounded_rect(
@@ -167,9 +172,51 @@ pub fn draw_collapsible_header(
     scale: f32,
     palette: &SemanticPalette,
 ) -> f32 {
-    draw_seam(pm, x, y, w, scale, palette);
+    draw_collapsible_header_with_vp(
+        pm,
+        texts,
+        hits,
+        section_key,
+        x,
+        y,
+        w,
+        title,
+        summary,
+        badge,
+        expanded,
+        f32::INFINITY,
+        scale,
+        palette,
+    )
+}
+
+/// Variant of [`draw_collapsible_header`] that atomically skips drawing and hit registration
+/// when the header bottom exceeds `viewport_bot + 1.0`, while returning full layout height.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub fn draw_collapsible_header_with_vp(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    section_key: &'static str,
+    x: f32,
+    y: f32,
+    w: f32,
+    title: &str,
+    summary: Option<&str>,
+    badge: Option<(&str, BadgeTone)>,
+    expanded: bool,
+    viewport_bot: f32,
+    scale: f32,
+    palette: &SemanticPalette,
+) -> f32 {
     let hy = y + 2.0;
     let hh = 34.0;
+    let next_y = hy + hh + 6.0;
+    if hy + hh > viewport_bot + 1.0 {
+        return next_y;
+    }
+    draw_seam(pm, x, y, w, scale, palette);
     let sec_act = HitAction::SettingsToggleSection(section_key.to_string());
     let (ht, pt) = crate::main_window::anim::frame_hover_press(&sec_act);
     let ins = crate::main_window::anim::press_inset_px(pt, scale) / scale.max(0.5);

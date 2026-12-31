@@ -555,6 +555,8 @@ impl IslandSurface {
             tick_delta_secs,
             &self.collapsed_groups,
             &mut self.row_hits,
+            &mut self.tooltip_hits,
+            self.hover_pos_dp,
             &mut self.pin_hit,
             &mut self.footer_hit,
             w_dp,

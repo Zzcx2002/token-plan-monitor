@@ -2,6 +2,7 @@
 
 //! Unified 4-subtab Settings Center (`套餐`/`按量`/`偏好`/`Agent 监控`) + `Agent 接入`.
 
+pub mod agents_r12b_state;
 pub mod apply;
 mod apply_claude_hook;
 pub mod apply_hookup;
@@ -28,6 +29,7 @@ mod hydrate;
 pub mod page_account;
 mod page_account_adv;
 pub mod page_agents;
+mod page_agents_installed;
 mod page_agents_widgets;
 pub mod page_hookup;
 pub(crate) mod page_hookup_adv;
@@ -45,6 +47,8 @@ pub mod page_metered;
 pub(crate) mod page_metered_adv;
 pub mod page_metered_crud;
 pub mod page_prefs;
+#[cfg(test)]
+mod r12b_agents_tests;
 #[cfg(test)]
 mod r7_lane_d_tests;
 #[cfg(test)]
@@ -197,6 +201,7 @@ pub struct SettingsState {
     pub probe_last_at: Option<Instant>,
     pub claude_hook_installed: bool,
     pub antigravity_hook_installed: bool,
+    pub agents_r12b: agents_r12b_state::AgentsR12bUiState,
     // Page 5 — 4-CLI Hookup
     pub hookup_cli: String,
     pub hookup_provider: String,
@@ -314,6 +319,7 @@ impl Default for SettingsState {
             probe_last_at: None,
             claude_hook_installed: false,
             antigravity_hook_installed: false,
+            agents_r12b: agents_r12b_state::AgentsR12bUiState::default(),
             hookup_cli: "claude".to_string(),
             hookup_provider: "volcengine".to_string(),
             hookup_source_kind: "manual".to_string(),

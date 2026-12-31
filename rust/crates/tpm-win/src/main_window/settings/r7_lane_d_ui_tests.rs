@@ -262,6 +262,7 @@ fn d34_d35_and_p2_checks() -> Result<(), String> {
         is_bot: true,
         source: "orca_session".to_string(),
         workspace: None,
+        remote_host: None,
     };
     let mut bot_idle = bot_active.clone();
     bot_idle.phase = AgentPhase::Idle;
