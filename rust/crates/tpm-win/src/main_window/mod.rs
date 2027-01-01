@@ -139,7 +139,7 @@ pub struct MainWindowSurface {
     pub(crate) pending_scroll_to_bottom: bool,
     pub(crate) pending_key_action: Option<controls::HitAction>,
     edit_host: EditHost,
-    edits_buf: Vec<EditFieldSpec>,
+    pub(crate) edits_buf: Vec<EditFieldSpec>,
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) hits: Vec<HitRegion>,
     texts: Vec<TextBufItem>,

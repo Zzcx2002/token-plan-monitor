@@ -318,6 +318,8 @@ pub(crate) fn render_main_window_snapshot_with_opts(
             crate::main_window::render_sync::draw_content_focus_ring(
                 &mut pmut,
                 [hr.x, hr.y, hr.w, hr.h],
+                body_y,
+                viewport_bottom,
                 scale,
                 is_dark,
                 is_hc,

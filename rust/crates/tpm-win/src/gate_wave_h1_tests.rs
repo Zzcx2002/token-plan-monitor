@@ -529,6 +529,8 @@ fn h1_2f_csv_dedup_custom_agent_ids_and_cache_caps() -> Result<(), String> {
 
     // Cache bounds fallback must not panic for huge radii/sizes/coords
     if let Some(mut pm) = tiny_skia::Pixmap::new(32, 32) {
+        let c = tiny_skia::Color::from_rgba8(10, 20, 30, 255);
+        let solid = crate::main_window::bento_heatmap_fast::TinySolid::from_color(c);
         crate::main_window::bento_heatmap_fast::fill_cached_rrect_exact(
             &mut pm.as_mut(),
             70_000.0,
@@ -536,10 +538,8 @@ fn h1_2f_csv_dedup_custom_agent_ids_and_cache_caps() -> Result<(), String> {
             200.0,
             200.0,
             16.0,
-            tiny_skia::Color::from_rgba8(10, 20, 30, 255),
-            crate::main_window::bento_heatmap_fast::TinySolid::from_color(
-                tiny_skia::Color::from_rgba8(10, 20, 30, 255),
-            ),
+            c,
+            solid,
         );
         let _ = crate::render::canvas_card_fast::try_fill_card_fast(
             &mut pm.as_mut(),
@@ -548,8 +548,11 @@ fn h1_2f_csv_dedup_custom_agent_ids_and_cache_caps() -> Result<(), String> {
             32.0,
             32.0,
             140.0,
-            tiny_skia::Color::from_rgba8(10, 20, 30, 255),
+            c,
         );
     }
     Ok(())
 }
+
+#[path = "gate_wave_h1_c4_tests.rs"]
+mod c4;

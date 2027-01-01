@@ -24,6 +24,23 @@ pub(crate) enum FocusZone {
     None,
     Sidebar,
     Content(usize),
+    Edit(usize),
+}
+
+/// Resolve the content-area `HitRegion` index to highlight with a focus ring.
+/// Strictly returns `None` when focus is in `Edit` or any native Win32 `EDIT` is focused (`P1-WIN-02`).
+pub(crate) fn active_content_focus_hit_idx(
+    focus_zone: FocusZone,
+    focused_edit_id: Option<u16>,
+    hits: &[crate::main_window::controls::HitRegion],
+) -> Option<usize> {
+    if focused_edit_id.is_some() {
+        return None;
+    }
+    match focus_zone {
+        FocusZone::Content(idx) => content_focusable_hit_indices(hits).get(idx).copied(),
+        FocusZone::None | FocusZone::Sidebar | FocusZone::Edit(_) => None,
+    }
 }
 
 /// Indices of interactive content-area hit regions (excludes chrome, sidebar, and scrollbar).
@@ -72,69 +89,74 @@ fn focus_parent_for_sidebar(mw: &mut MainWindowSurface) {
     }
 }
 
-fn try_focus_edge_edit(mw: &mut MainWindowSurface, backwards: bool) -> bool {
-    if !matches!(mw.active_tab, MainTab::Settings | MainTab::Hookup) || mw.edits_buf.is_empty() {
+fn try_focus_edit_at(mw: &mut MainWindowSurface, target_idx: usize) -> bool {
+    if !matches!(mw.active_tab, MainTab::Settings | MainTab::Hookup) {
         return false;
     }
-    let id = if backwards {
-        mw.edits_buf.last().map(|s| s.id)
-    } else {
-        mw.edits_buf.first().map(|s| s.id)
-    };
-    let Some(target) = id else {
+    let Some(target) = mw.edits_buf.get(target_idx).map(|s| (s.id, s.visible)) else {
         return false;
     };
-    if mw.edit_host.focus_field(target) {
-        mw.focus_zone = FocusZone::Content(0);
+    let (id, visible) = target;
+    if mw.edit_host.focus_field(id) {
+        mw.focus_zone = FocusZone::Edit(target_idx);
         return true;
     }
     let scale = mw.win.dpi_scale().max(0.5) as f32;
     let vp_top = mw.shell_layout().clip_top;
-    if mw.scroll_edit_into_view(target, vp_top, scale) {
-        mw.settings.pending_focus_field = Some(target);
-        mw.focus_zone = FocusZone::Content(0);
+    if mw.scroll_edit_into_view(id, vp_top, scale) || visible {
+        mw.settings.pending_focus_field = Some(id);
+        mw.focus_zone = FocusZone::Edit(target_idx);
         return true;
     }
     false
 }
 
-fn handle_tab_key(mw: &mut MainWindowSurface, backwards: bool) -> bool {
+fn try_focus_edge_edit(mw: &mut MainWindowSurface, backwards: bool) -> bool {
+    if mw.edits_buf.is_empty() {
+        return false;
+    }
+    let idx = if backwards { mw.edits_buf.len() - 1 } else { 0 };
+    try_focus_edit_at(mw, idx)
+}
+
+pub(crate) fn handle_tab_key(mw: &mut MainWindowSurface, backwards: bool) -> bool {
     let count = sidebar_slot_count(mw.sidebar.effective_collapsed());
     let last_slot = count.saturating_sub(1);
     let has_edit_tab = matches!(mw.active_tab, MainTab::Settings | MainTab::Hookup);
+    let content_hits = content_focusable_hit_indices(&mw.hits);
 
-    if has_edit_tab {
-        if let Some(cur_id) = mw.edit_host.focused_field_id() {
-            if !mw.edits_buf.is_empty() {
-                if let Some(pos) = mw.edits_buf.iter().position(|s| s.id == cur_id) {
-                    let at_edge =
-                        (backwards && pos == 0) || (!backwards && pos + 1 >= mw.edits_buf.len());
-                    if at_edge {
-                        focus_parent_for_sidebar(mw);
-                        mw.focus_zone = FocusZone::Sidebar;
-                        mw.sidebar.focus_slot = if backwards { last_slot } else { 0 };
-                        return true;
-                    }
-                    let next_pos = if backwards { pos - 1 } else { pos + 1 };
-                    let next_id = mw.edits_buf[next_pos].id;
-                    if mw.edit_host.focus_field(next_id) {
-                        mw.focus_zone = FocusZone::Content(next_pos);
-                        return true;
-                    }
-                    let scale = mw.win.dpi_scale().max(0.5) as f32;
-                    let vp_top = mw.shell_layout().clip_top;
-                    if mw.scroll_edit_into_view(next_id, vp_top, scale) {
-                        mw.settings.pending_focus_field = Some(next_id);
-                        mw.focus_zone = FocusZone::Content(next_pos);
-                        return true;
-                    }
+    if has_edit_tab && !mw.edits_buf.is_empty() {
+        let focused_id = mw.edit_host.focused_field_id();
+        let edit_pos = focused_id
+            .and_then(|id| mw.edits_buf.iter().position(|s| s.id == id))
+            .or_else(|| match mw.focus_zone {
+                FocusZone::Edit(p) => Some(p.min(mw.edits_buf.len() - 1)),
+                _ => None,
+            });
+        if let Some(pos) = edit_pos {
+            if backwards {
+                if pos > 0 && try_focus_edit_at(mw, pos - 1) {
+                    return true;
                 }
+                focus_parent_for_sidebar(mw);
+                if !content_hits.is_empty() {
+                    mw.focus_zone = FocusZone::Content(content_hits.len() - 1);
+                } else {
+                    mw.focus_zone = FocusZone::Sidebar;
+                    mw.sidebar.focus_slot = last_slot;
+                }
+                return true;
             }
-            return mw.edit_host.cycle_focus(backwards);
+            if pos + 1 < mw.edits_buf.len() && try_focus_edit_at(mw, pos + 1) {
+                return true;
+            }
+            focus_parent_for_sidebar(mw);
+            mw.focus_zone = FocusZone::Sidebar;
+            mw.sidebar.focus_slot = 0;
+            return true;
         }
     }
 
-    let content_hits = content_focusable_hit_indices(&mw.hits);
     match mw.focus_zone {
         FocusZone::None => {
             mw.focus_zone = FocusZone::Sidebar;
@@ -149,10 +171,12 @@ fn handle_tab_key(mw: &mut MainWindowSurface, backwards: bool) -> bool {
             let slot = mw.sidebar.focus_slot.min(last_slot);
             if backwards {
                 if slot == 0 {
-                    if !content_hits.is_empty() {
-                        mw.focus_zone = FocusZone::Content(content_hits.len() - 1);
-                    } else if !try_focus_edge_edit(mw, true) {
-                        mw.sidebar.focus_slot = last_slot;
+                    if !try_focus_edge_edit(mw, true) {
+                        if !content_hits.is_empty() {
+                            mw.focus_zone = FocusZone::Content(content_hits.len() - 1);
+                        } else {
+                            mw.sidebar.focus_slot = last_slot;
+                        }
                     }
                 } else {
                     mw.sidebar.focus_slot = slot - 1;
@@ -169,21 +193,27 @@ fn handle_tab_key(mw: &mut MainWindowSurface, backwards: bool) -> bool {
             true
         }
         FocusZone::Content(idx) => {
-            if !content_hits.is_empty() {
-                if backwards {
-                    if idx == 0 {
-                        mw.focus_zone = FocusZone::Sidebar;
-                        mw.sidebar.focus_slot = last_slot;
-                    } else {
-                        mw.focus_zone = FocusZone::Content((idx - 1).min(content_hits.len() - 1));
-                    }
-                } else if idx + 1 >= content_hits.len() {
-                    mw.focus_zone = FocusZone::Sidebar;
-                    mw.sidebar.focus_slot = 0;
+            if backwards {
+                if idx > 0 && !content_hits.is_empty() {
+                    mw.focus_zone = FocusZone::Content((idx - 1).min(content_hits.len() - 1));
                 } else {
-                    mw.focus_zone = FocusZone::Content(idx + 1);
+                    mw.focus_zone = FocusZone::Sidebar;
+                    mw.sidebar.focus_slot = last_slot;
                 }
-            } else if !try_focus_edge_edit(mw, backwards) {
+            } else if idx + 1 < content_hits.len() {
+                mw.focus_zone = FocusZone::Content(idx + 1);
+            } else if !try_focus_edge_edit(mw, false) {
+                mw.focus_zone = FocusZone::Sidebar;
+                mw.sidebar.focus_slot = 0;
+            }
+            true
+        }
+        FocusZone::Edit(_) => {
+            focus_parent_for_sidebar(mw);
+            if !content_hits.is_empty() {
+                mw.focus_zone =
+                    FocusZone::Content(if backwards { content_hits.len() - 1 } else { 0 });
+            } else {
                 mw.focus_zone = FocusZone::Sidebar;
                 mw.sidebar.focus_slot = active_tab_slot(mw.active_tab);
             }
@@ -284,26 +314,27 @@ pub(crate) fn handle_key_down(mw: &mut MainWindowSurface, vk: u16) -> bool {
     if mw.edit_host.focused_field_id().is_none() {
         let count = sidebar_slot_count(mw.sidebar.effective_collapsed());
         let last_slot = count.saturating_sub(1);
-        let in_content = matches!(mw.focus_zone, FocusZone::Content(_));
+        let in_content_or_edit =
+            matches!(mw.focus_zone, FocusZone::Content(_) | FocusZone::Edit(_));
         match vk {
-            VK_UP if !in_content => {
+            VK_UP if !in_content_or_edit => {
                 mw.focus_zone = FocusZone::Sidebar;
                 let cur = mw.sidebar.focus_slot.min(last_slot);
                 mw.sidebar.focus_slot = if cur == 0 { last_slot } else { cur - 1 };
                 return true;
             }
-            VK_DOWN if !in_content => {
+            VK_DOWN if !in_content_or_edit => {
                 mw.focus_zone = FocusZone::Sidebar;
                 let cur = mw.sidebar.focus_slot.min(last_slot);
                 mw.sidebar.focus_slot = if cur >= last_slot { 0 } else { cur + 1 };
                 return true;
             }
-            VK_HOME if !in_content => {
+            VK_HOME if !in_content_or_edit => {
                 mw.focus_zone = FocusZone::Sidebar;
                 mw.sidebar.focus_slot = 0;
                 return true;
             }
-            VK_END if !in_content => {
+            VK_END if !in_content_or_edit => {
                 mw.focus_zone = FocusZone::Sidebar;
                 mw.sidebar.focus_slot = last_slot;
                 return true;

@@ -232,7 +232,7 @@ pub(in crate::surfaces) fn draw_island_inline_badges(
                     15.0 * s,
                     7.5 * s,
                     1.0,
-                    tiny_skia::Color::from_rgba8(0x8E, 0x94, 0xA4, 255),
+                    tiny_skia::Color::from_rgba8(0x9A, 0xA0, 0xB0, 255),
                 );
             }
             draw_resolved_icon_dp(
