@@ -48,8 +48,10 @@ pub(crate) struct SidebarSnapshotOpts {
     pub focus_slot: Option<u8>,
     pub focus_content_idx: Option<usize>,
     pub hover_tooltip: Option<(Vec<String>, f32, f32)>,
+    pub hover_heatmap_tooltip: Option<Vec<String>>,
     pub hover_action: Option<HitAction>,
     pub hover_tooltip_match: Option<String>,
+    pub focused_edit_id: Option<u16>,
 }
 
 /// Render a Main Window tab offscreen with real production renderers + dashed `EDIT` placeholders.
@@ -209,7 +211,20 @@ pub(crate) fn render_main_window_snapshot_with_opts(
     overlay_queue.rail_tooltip = crate::main_window::overlay::layout_rail_tooltip(&shell, &sb);
     let mut overlay_layout =
         crate::main_window::overlay::layout_overlays(&overlay_queue, &shell, scale, 0.0);
-    if let Some((ref lines, hx, hy)) = opts.hover_tooltip {
+    if let Some(ref hm_lines) = opts.hover_heatmap_tooltip {
+        if let (Some((gx, gy)), Some(hm_idx)) = (
+            params.tokens.heatmap_grid_origin.get(),
+            params.tokens.hover_heatmap_idx,
+        ) {
+            let (ax, ay) = crate::main_window::bento_heatmap::heatmap_tooltip_anchor_for_cell(
+                gx,
+                gy - 14.0,
+                hm_idx,
+                hm_lines,
+            );
+            let _ = overlay_layout.push_hover_tooltip(hm_lines, ax, ay, w_dp, h_dp, scale);
+        }
+    } else if let Some((ref lines, hx, hy)) = opts.hover_tooltip {
         let _ = overlay_layout.push_hover_tooltip(lines, hx, hy, w_dp, h_dp, scale);
     } else if let Some(ref needle) = opts.hover_tooltip_match {
         if let Some(hit) = hits.iter().rev().find(|h| {
@@ -267,6 +282,15 @@ pub(crate) fn render_main_window_snapshot_with_opts(
             scale,
             palette,
         );
+        if let Some(fid) = opts.focused_edit_id {
+            crate::main_window::sidebar_layout::draw_focused_edit_outline(
+                &mut pmut,
+                &edits,
+                Some(fid),
+                scale,
+                palette,
+            );
+        }
     }
     chrome::draw_right_caption(
         &mut pmut,
@@ -419,9 +443,9 @@ pub(crate) fn draw_edit_placeholders(
         } else {
             ("[EDIT]".to_string(), palette.muted)
         };
-        let x_dp = fx / scale + 3.0;
+        let x_dp = fx / scale + 6.0;
         let y_dp = fy / scale + ((fh / scale - 14.0) * 0.5).max(0.0);
-        let mw_dp = (fw / scale - 6.0).max(8.0);
+        let mw_dp = (fw / scale - 12.0).max(8.0);
         push_text(
             texts,
             fit_dp(&label, mw_dp, 11.0),

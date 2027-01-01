@@ -442,18 +442,20 @@ impl MainWindowSurface {
                 {
                     hover_tip_lines = Some(lines);
                     let dy = self.overlay_anim.sync_hover_tip(Some(lines), instant);
-                    let (ax, ay) = if self.active_tab == MainTab::Tokens
-                        && self.tokens.hover_heatmap_idx.is_some()
-                    {
-                        self.tokens
-                            .heatmap_grid_origin
-                            .get()
-                            .map_or((hx, hy), |(gx, gy)| {
-                                crate::main_window::bento_heatmap::heatmap_tooltip_anchor_above(
-                                    gx,
-                                    gy - 14.0,
-                                )
-                            })
+                    let (ax, ay) = if self.active_tab == MainTab::Tokens {
+                        if let (Some(hm_idx), Some((gx, gy))) = (
+                            self.tokens.hover_heatmap_idx,
+                            self.tokens.heatmap_grid_origin.get(),
+                        ) {
+                            crate::main_window::bento_heatmap::heatmap_tooltip_anchor_for_cell(
+                                gx,
+                                gy - 14.0,
+                                hm_idx,
+                                lines,
+                            )
+                        } else {
+                            (hx, hy)
+                        }
                     } else {
                         (hx, hy)
                     };

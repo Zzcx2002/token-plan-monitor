@@ -117,6 +117,8 @@ mod ui_snapshot_scenes_h2;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_h3;
 #[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot_scenes_h3_strips;
+#[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r10;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r10b;

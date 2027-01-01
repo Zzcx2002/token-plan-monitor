@@ -234,12 +234,11 @@ fn scene_tokens_bento_usd_light(
         prefers_reduced_motion: true,
         ..SettingsState::default()
     };
-    let (ax, ay) =
-        crate::main_window::bento_heatmap::heatmap_tooltip_anchor_above(228.0, header_bottom);
     let opts = SidebarSnapshotOpts {
-        hover_tooltip: Some((hm_lines, ax, ay)),
+        hover_heatmap_tooltip: Some(hm_lines),
         ..SidebarSnapshotOpts::default()
     };
+    let _ = header_bottom;
     render_main_window_snapshot_with_opts(
         MainSnapshotParams {
             state: &st,

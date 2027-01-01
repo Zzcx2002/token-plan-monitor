@@ -184,3 +184,92 @@ fn d4_p2_09_explicit_empty_enabled_agents_survives_hydrate() -> Result<(), Strin
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn c_win_03b_heatmap_tooltip_anchor_zero_overlap_2_and_3_lines() -> Result<(), String> {
+    use crate::main_window::bento_heatmap::{
+        heatmap_tooltip_anchor_above, heatmap_tooltip_anchor_for_cell, HEATMAP_RIGHT_COL_OFFSET_DP,
+    };
+    use crate::main_window::chrome::layout_hover_tooltip;
+
+    let (gx, header_bottom) = (228.0_f32, 770.0_f32);
+    let two_lines = vec![
+        "2026-12-29".to_string(),
+        "Token 24.39M · 花费 ¥18.64".to_string(),
+    ];
+    let three_lines = vec![
+        "2026-12-29".to_string(),
+        "Token 24.39M".to_string(),
+        "请求数 256 次".to_string(),
+    ];
+    let check = |lines: &[String], ax: f32, ay: f32, win_w: f32, win_h: f32, hb: f32| {
+        let spec = layout_hover_tooltip(lines, ax, ay, win_w, win_h)
+            .ok_or_else(|| "tooltip layout none".to_string())?;
+        let [tx, ty, tw, th] = spec.rect;
+        // Zero overlap with attribution summary line, heatmap header [hb-34..hb], and 12x7 grid [hb+14..hb+102].
+        assert!(
+            ty >= hb + 104.0,
+            "tooltip top {ty} overlaps grid/header/summary (hb={hb}): {:?}",
+            spec.rect
+        );
+        // Inside heatmap card bottom (hb + 164.0).
+        assert!(
+            ty + th <= hb + 164.0,
+            "tooltip bottom {} overflows card (hb={hb}): {:?}",
+            ty + th,
+            spec.rect
+        );
+        // Horizontal bounds: clear of right-hand legend/summary column (rx = gx + 177.0).
+        assert!(tx >= gx, "tooltip left {tx} < gx {gx}");
+        assert!(
+            tx + tw <= gx + HEATMAP_RIGHT_COL_OFFSET_DP,
+            "tooltip right {} intrudes on right col {}: {:?}",
+            tx + tw,
+            gx + HEATMAP_RIGHT_COL_OFFSET_DP,
+            spec.rect
+        );
+        Ok::<(), String>(())
+    };
+    for lines in [&two_lines, &three_lines] {
+        let (ax0, ay0) = heatmap_tooltip_anchor_above(gx, header_bottom);
+        check(lines, ax0, ay0, 960.0, 1080.0, header_bottom)?;
+        for col in [0usize, 5, 11] {
+            let (ax, ay) = heatmap_tooltip_anchor_for_cell(gx, header_bottom, col * 7, lines);
+            check(lines, ax, ay, 960.0, 1080.0, header_bottom)?;
+        }
+    }
+    // Compatibility with r11_snapshot_tests.rs 920x760 viewport (scroll_y applied so hb = 572.0).
+    let (ax_r11, ay_r11) = heatmap_tooltip_anchor_above(88.0, 572.0);
+    let r11_spec = layout_hover_tooltip(&two_lines, ax_r11, ay_r11, 920.0, 760.0)
+        .ok_or_else(|| "r11 tooltip none".to_string())?;
+    assert!(r11_spec.rect[1] >= 572.0 + 104.0 && r11_spec.rect[1] + r11_spec.rect[3] <= 736.0);
+    Ok(())
+}
+
+#[test]
+fn w_h3_p3_01_ak_sk_banner_never_splits_mid_token() {
+    use crate::main_window::settings::page_hookup_banners::account_key_pool_hint;
+    use crate::main_window::settings::wrap_zh_lines_dp;
+
+    for provider in ["volcengine", "bailian"] {
+        let st = SettingsState {
+            acc_provider: provider.to_string(),
+            ..SettingsState::default()
+        };
+        let hint = account_key_pool_hint(&st);
+        assert!(hint.contains("AK/SK"));
+        for w in [480.0_f32, 560.0, 620.0, 660.0, 700.0] {
+            let lines = wrap_zh_lines_dp(&hint, w, 11.0);
+            for line in &lines {
+                assert!(
+                    !line.ends_with("AK"),
+                    "provider={provider} w={w} split AK across lines: {lines:?}"
+                );
+                assert!(
+                    !line.starts_with("/SK"),
+                    "provider={provider} w={w} orphaned /SK: {lines:?}"
+                );
+            }
+        }
+    }
+}

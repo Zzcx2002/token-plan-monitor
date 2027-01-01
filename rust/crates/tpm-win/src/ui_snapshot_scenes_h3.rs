@@ -7,7 +7,6 @@ use std::path::PathBuf;
 
 use rust_decimal::Decimal;
 
-use crate::main_window::bento_heatmap::heatmap_tooltip_anchor_above;
 use crate::main_window::chrome;
 use crate::main_window::controls::{format_tokens_compact, push_text, HitAction};
 use crate::main_window::render_ctx::RenderCtx;
@@ -33,6 +32,10 @@ use crate::state_m3::MainTab;
 use crate::surfaces::snapshot_hooks::{render_card_snapshot, RawSurfaceFrame};
 use crate::surfaces::{dib_pixmap_mut, fill_active_rect, hex_rgb, SharedRenderer, SurfaceBacking};
 use crate::ui_snapshot::{bgra_to_rgba, ensure_outside_git_repo, resolve_abs_path, write_png};
+use crate::ui_snapshot_scenes_h3_strips::{
+    render_empty_hero_strip, render_narrow_sort_and_heatmap_strip,
+    render_settings_button_states_strip, stack_frames_vertically,
+};
 use crate::ui_snapshot_scenes_r11::r11_rich_state;
 use crate::win32_sys::dwrite::TextRole;
 
@@ -104,7 +107,7 @@ fn scene_overview_plan_critical_and_status_ok_dark(
             windows: vec![WindowQuotaView {
                 label: "5h".to_string(),
                 used_percent: 24.0,
-                threshold_percent: 90.0,
+                threshold_percent: 20.0,
                 tone: "normal".to_string(),
                 reset_label: "03:15 后重置".to_string(),
                 risk: String::new(),
@@ -130,7 +133,7 @@ fn scene_overview_plan_critical_and_status_ok_dark(
             windows: vec![WindowQuotaView {
                 label: "5h".to_string(),
                 used_percent: 95.0,
-                threshold_percent: 90.0,
+                threshold_percent: 20.0,
                 tone: "warning".to_string(),
                 reset_label: "00:42 后重置".to_string(),
                 risk: "余量偏紧".to_string(),
@@ -149,6 +152,12 @@ fn scene_overview_plan_critical_and_status_ok_dark(
             plan_tier_source: None,
         },
     ];
+    if let Some(m3) = st.m3.as_mut() {
+        std::sync::Arc::make_mut(m3)
+            .dashboard
+            .hero
+            .nearest_reset_label = "00:42 后重置".to_string();
+    }
     let ov = OverviewTabState::default();
     let tk = TokensTabState::default();
     let mut hs = HistoryTabState::default();
@@ -156,7 +165,7 @@ fn scene_overview_plan_critical_and_status_ok_dark(
         prefers_reduced_motion: true,
         ..SettingsState::default()
     };
-    render_main_window_snapshot(
+    let main_frame = render_main_window_snapshot(
         MainSnapshotParams {
             state: &st,
             tab: MainTab::Overview,
@@ -170,7 +179,9 @@ fn scene_overview_plan_critical_and_status_ok_dark(
             settings: &set,
         },
         renderer,
-    )
+    )?;
+    let empty_strip = render_empty_hero_strip(dark_base, main_frame.width, renderer)?;
+    stack_frames_vertically(main_frame, empty_strip)
 }
 
 fn scene_desktop_card_unconfigured_and_hover_light(
@@ -334,29 +345,33 @@ fn scene_tokens_heatmap_tooltip_narrow_light(
     let mut st = r11_rich_state(light_base, false, PaletteId::Blue, DashboardDensity::Bento);
     st.metered.currency_symbol = "¥".to_string();
     st.metered.usd_to_cny_rate = Some(Decimal::from(7));
-    let (hm_idx, hm_lines, header_bottom) = st
+    let (hm_idx, hm_lines) = st
         .m3
         .as_ref()
         .and_then(|m| {
-            let shown = TokensTabState::default()
-                .filtered_models_for_stats(&m.token_stats)
-                .len()
-                .min(4);
-            let (i, cell) = m
+            let found = m
                 .dashboard
                 .heatmap
                 .iter()
                 .enumerate()
-                .rev()
-                .find(|(_, c)| c.total_tokens > 0 && c.ymd.0 > 0)?;
+                .find(|(_, c)| c.total_tokens > 0 && c.ymd == (2026, 12, 29))
+                .or_else(|| {
+                    m.dashboard
+                        .heatmap
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find(|(_, c)| c.total_tokens > 0 && c.ymd.0 > 0)
+                })?;
+            let (i, cell) = found;
             let lines = vec![
                 format!("{:04}-{:02}-{:02}", cell.ymd.0, cell.ymd.1, cell.ymd.2),
                 format!("Token {}", format_tokens_compact(cell.total_tokens)),
                 format!("请求数 {} 次", cell.requests),
             ];
-            Some((i, lines, 662.0 + 27.0 * shown as f32))
+            Some((i, lines))
         })
-        .unwrap_or((0, vec!["2026-12-30".to_string()], 770.0));
+        .unwrap_or((0, vec!["2026-12-29".to_string()]));
     let ov = OverviewTabState::default();
     let tk = TokensTabState {
         currency_usd: true,
@@ -369,8 +384,7 @@ fn scene_tokens_heatmap_tooltip_narrow_light(
         prefers_reduced_motion: true,
         ..SettingsState::default()
     };
-    let (ax, ay) = heatmap_tooltip_anchor_above(228.0, header_bottom);
-    render_main_window_snapshot_with_opts(
+    let main_frame = render_main_window_snapshot_with_opts(
         MainSnapshotParams {
             state: &st,
             tab: MainTab::Tokens,
@@ -384,11 +398,14 @@ fn scene_tokens_heatmap_tooltip_narrow_light(
             settings: &set,
         },
         SidebarSnapshotOpts {
-            hover_tooltip: Some((hm_lines, ax, ay)),
+            hover_heatmap_tooltip: Some(hm_lines),
             ..SidebarSnapshotOpts::default()
         },
         renderer,
-    )
+    )?;
+    let narrow_strip =
+        render_narrow_sort_and_heatmap_strip(light_base, main_frame.width, renderer)?;
+    stack_frames_vertically(main_frame, narrow_strip)
 }
 
 fn scene_settings_dpi_focus_and_fit_dark(
@@ -420,7 +437,7 @@ fn scene_settings_dpi_focus_and_fit_dark(
     };
     set.expanded_sections.insert("account:advanced".to_string());
     set.pending_focus_field = Some(EDIT_ACC_INTERVAL);
-    render_main_window_snapshot_with_opts(
+    let main_frame = render_main_window_snapshot_with_opts(
         MainSnapshotParams {
             state: &st,
             tab: MainTab::Settings,
@@ -434,12 +451,15 @@ fn scene_settings_dpi_focus_and_fit_dark(
             settings: &set,
         },
         SidebarSnapshotOpts {
-            focus_slot: Some(3),
-            focus_content_idx: Some(1),
+            focus_slot: None,
+            focus_content_idx: None,
+            focused_edit_id: Some(EDIT_ACC_INTERVAL),
             ..SidebarSnapshotOpts::default()
         },
         renderer,
-    )
+    )?;
+    let btn_strip = render_settings_button_states_strip(920.0, 150, renderer)?;
+    stack_frames_vertically(main_frame, btn_strip)
 }
 
 #[cfg(test)]

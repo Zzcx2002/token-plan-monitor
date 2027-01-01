@@ -266,7 +266,7 @@ pub fn account_key_pool_hint(st: &SettingsState) -> String {
                 .to_string()
         }
         "volcengine" => {
-            "此处 AK/SK 仅用于配额监控；Agent 接入页需另填套餐专属推理 API Key（UUID / ARK Key），勿填控制台监控 AK/SK。"
+            "此处 AK/SK 仅用于配额监控；Agent 接入需另填套餐专属推理 API Key（UUID / ARK Key），勿填控制台 AK/SK。"
                 .to_string()
         }
         "bailian" => {
