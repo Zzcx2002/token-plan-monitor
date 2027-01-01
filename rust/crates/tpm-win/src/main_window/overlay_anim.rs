@@ -47,6 +47,19 @@ fn hash_popup(p: &crate::main_window::overlay::LaidOutSelectPopup) -> u64 {
     h.max(1)
 }
 
+/// Selected dropdown row fill, text hex, and HC border flag (`HIG-23` AAA contrast).
+pub(crate) fn select_popup_selected_style(is_dark: bool) -> (tiny_skia::Color, &'static str, bool) {
+    let hc = crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc;
+    let c = |r, g, b, a| crate::render::canvas::rgb_color((r, g, b), a);
+    match (hc, is_dark) {
+        (true, true) => (c(0x13, 0x22, 0x38, 255), "#93D5FF", true),
+        (true, false) => (c(0xE6, 0xEE, 0xFF, 255), "#083EA0", true),
+        (false, true) => (c(64, 156, 255, 41), "#70BEFF", false),
+        (false, false) => (c(0, 122, 255, 26), "#0055C4", false),
+    }
+}
+
 /// Pure anchor-direction opaque clip-reveal rectangle (`alpha == 255`).
 pub(crate) fn select_reveal_rect(full: [f32; 4], opens_up: bool, progress: f32) -> [f32; 4] {
     let t = progress.clamp(0.0, 1.0);

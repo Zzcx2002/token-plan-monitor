@@ -353,9 +353,9 @@ pub(super) fn draw_installed_agents_header_and_card(
                 );
                 hits.push(HitRegion {
                     x: upd_bx,
-                    y: ry + 9.0,
-                    w: UPDATE_BADGE_W_DP,
-                    h: 18.0,
+                    y: ry + 6.0,
+                    w: UPDATE_BADGE_W_DP.max(24.0),
+                    h: 24.0,
                     action: if clickable {
                         HitAction::SettingsAgentUpdateAction(entry.agent_id.to_string())
                     } else {

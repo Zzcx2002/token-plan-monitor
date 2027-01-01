@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 #[path = "overview_offline.rs"]
-pub(super) mod overview_offline;
+pub(crate) mod overview_offline;
 #[path = "overview_overlays.rs"]
 mod overview_overlays;
 #[path = "overview_rings.rs"]

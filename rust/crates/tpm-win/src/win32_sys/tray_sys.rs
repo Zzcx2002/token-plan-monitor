@@ -357,6 +357,11 @@ pub fn read_system_taskbar_uses_light_theme() -> Option<bool> {
     read_personalize_dword("SystemUsesLightTheme")
 }
 
+/// Detect Windows transparency setting via lazy `advapi32.dll` (`EnableTransparency`).
+pub fn read_system_transparency_enabled() -> Option<bool> {
+    read_personalize_dword("EnableTransparency")
+}
+
 /// Outcome of a zero-polling `MsgWaitForMultipleObjectsEx` wait.
 #[cfg(any(test, feature = "bench-harness"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

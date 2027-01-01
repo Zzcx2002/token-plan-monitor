@@ -494,6 +494,7 @@ pub fn render_hookup_page(
             masked_hint: st.vault_status.hookup_key.masked_hint.as_deref(),
             clear_slot_kind: hook_saved.then_some(2),
             clear_armed: hook_armed,
+            vault_error_zh: st.vault_status.hookup_key.error_zh.as_deref(),
         };
         fy += draw_vault_edit_field(
             pm,

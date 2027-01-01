@@ -79,7 +79,7 @@ const SIDEBAR_LIGHT_PRESETS: [SidebarSurfaceTokens; 6] = [
         bg: [0xE0, 0xE0, 0xE6, 255],
         hover_bg: [0xD2, 0xD4, 0xDC, 255],
         active_bg: [0xFF, 0xFF, 0xFF, 255],
-        active_border: Some([0, 0, 0, 71]),
+        active_border: Some([0x5E, 0x62, 0x6E, 255]),
         active_fg: [0x00, 0x00, 0x00, 255],
         active_fg_hex: "#000000",
         active_icon: [0x08, 0x3E, 0xA0, 255],
@@ -89,7 +89,7 @@ const SIDEBAR_LIGHT_PRESETS: [SidebarSurfaceTokens; 6] = [
         muted: [0x35, 0x38, 0x40, 255],
         muted_hex: "#353840",
         focus: [0x08, 0x3E, 0xA0, 255],
-        divider: [0, 0, 0, 46],
+        divider: [0x5E, 0x62, 0x6E, 255],
     },
 ];
 
@@ -163,7 +163,7 @@ const SIDEBAR_DARK_PRESETS: [SidebarSurfaceTokens; 6] = [
         bg: [0x0E, 0x0E, 0x10, 255],
         hover_bg: [0x22, 0x24, 0x2B, 255],
         active_bg: [0x1E, 0x1F, 0x24, 255],
-        active_border: Some([255, 255, 255, 71]),
+        active_border: Some([0x8E, 0x94, 0xA4, 255]),
         active_fg: [0xFF, 0xFF, 0xFF, 255],
         active_fg_hex: "#FFFFFF",
         active_icon: [0x8C, 0xD0, 0xFF, 255],
@@ -173,7 +173,7 @@ const SIDEBAR_DARK_PRESETS: [SidebarSurfaceTokens; 6] = [
         muted: [0xCB, 0xD2, 0xDF, 255],
         muted_hex: "#CBD2DF",
         focus: [0x78, 0xC8, 0xFF, 255],
-        divider: [255, 255, 255, 46],
+        divider: [0x8E, 0x94, 0xA4, 255],
     },
 ];
 
@@ -222,6 +222,8 @@ const SOFT_LIGHT_PRESETS: [SoftMainTokens; 6] = [
     },
     SoftMainTokens {
         field_outline: [0x5E, 0x62, 0x6E, 255],
+        warning_border: [0x7C, 0x2D, 0x12, 255],
+        error_border: [0x7F, 0x1D, 0x1D, 255],
         border: [0x5E, 0x62, 0x6E, 255],
         sec_btn_border: [0x5E, 0x62, 0x6E, 255],
         hairline_section: [0x5E, 0x62, 0x6E, 255],
@@ -229,7 +231,10 @@ const SOFT_LIGHT_PRESETS: [SoftMainTokens; 6] = [
         card_well_bg: [0xED, 0xEE, 0xF3, 255],
         selected_acc_bg: [0xE3, 0xEC, 0xFC, 255],
         selected_acc_border: [8, 62, 160, 220],
+        toggle_off_track: [0x5E, 0x62, 0x6E, 255],
+        headroom_tick: [0x5E, 0x62, 0x6E, 255],
         focus_ring: [0x08, 0x3E, 0xA0, 255],
+        seg_thumb_border: [0x5E, 0x62, 0x6E, 255],
         card_border_top: [0x5E, 0x62, 0x6E, 255],
         card_border_bottom: [0x5E, 0x62, 0x6E, 255],
         ..SOFT_MAIN_LIGHT
@@ -267,6 +272,8 @@ const SOFT_DARK_PRESETS: [SoftMainTokens; 6] = [
     },
     SoftMainTokens {
         field_outline: [0x8E, 0x94, 0xA4, 255],
+        warning_border: [0xFC, 0xD3, 0x4D, 255],
+        error_border: [0xFC, 0xA5, 0xA5, 255],
         border: [0x8E, 0x94, 0xA4, 255],
         sec_btn_border: [0x8E, 0x94, 0xA4, 255],
         hairline_section: [0x8E, 0x94, 0xA4, 255],
@@ -274,7 +281,10 @@ const SOFT_DARK_PRESETS: [SoftMainTokens; 6] = [
         card_well_bg: [0x15, 0x16, 0x1B, 255],
         selected_acc_bg: [0x16, 0x2C, 0x47, 255],
         selected_acc_border: [124, 201, 255, 220],
+        toggle_off_track: [0x8E, 0x94, 0xA4, 255],
+        headroom_tick: [0x8E, 0x94, 0xA4, 255],
         focus_ring: [0x7C, 0xC9, 0xFF, 255],
+        seg_thumb_border: [0x8E, 0x94, 0xA4, 255],
         card_border_top: [0x8E, 0x94, 0xA4, 255],
         card_border_bottom: [0x8E, 0x94, 0xA4, 255],
         ..SOFT_MAIN_DARK
@@ -438,6 +448,19 @@ pub const fn resolve_soft_tint(is_dark: bool, id: PaletteId) -> [u8; 4] {
 }
 
 /// Exact §3.2 `Standard` tonal pill `(badgeBg, badgeFg, optional_hc_border)`.
+/// Disabled primary button `(bg_hex, fg_hex)` meeting WCAG AA / HC AAA (`HIG-23`).
+pub const fn resolve_disabled_primary_btn_colors(
+    is_dark: bool,
+    id: PaletteId,
+) -> (&'static str, &'static str) {
+    match (is_dark, matches!(id, PaletteId::Hc)) {
+        (false, false) => ("#E2E8F0", "#475569"),
+        (true, false) => ("#2A2E38", "#9AA3B5"),
+        (false, true) => ("#E2E4EB", "#1E2026"),
+        (true, true) => ("#282A33", "#CFD6E4"),
+    }
+}
+
 pub const fn resolve_tier_badge_colors(
     is_dark: bool,
     id: PaletteId,

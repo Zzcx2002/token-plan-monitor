@@ -52,6 +52,7 @@ pub(super) const BLUE_DARK: SemanticPalette = SemanticPalette {
     headroom_critical_start: "#F87171",
     headroom_critical: "#F87171",
     headroom_threshold: "#FFC46B",
+    button_disabled: "#2A2E38",
     ..DARK_PALETTE
 };
 
@@ -102,6 +103,7 @@ pub(super) const GRAPHITE_DARK: SemanticPalette = SemanticPalette {
     headroom_critical_start: "#F87171",
     headroom_critical: "#F87171",
     headroom_threshold: "#FFC46B",
+    button_disabled: "#2A2E38",
     ..DARK_PALETTE
 };
 
@@ -152,6 +154,7 @@ pub(super) const INDIGO_DARK: SemanticPalette = SemanticPalette {
     headroom_critical_start: "#F87171",
     headroom_critical: "#F87171",
     headroom_threshold: "#FFC46B",
+    button_disabled: "#2A2E38",
     ..DARK_PALETTE
 };
 
@@ -202,6 +205,7 @@ pub(super) const TEAL_DARK: SemanticPalette = SemanticPalette {
     headroom_critical_start: "#F87171",
     headroom_critical: "#F87171",
     headroom_threshold: "#FFC46B",
+    button_disabled: "#2A2E38",
     ..DARK_PALETTE
 };
 
@@ -252,6 +256,7 @@ pub(super) const WARM_DARK: SemanticPalette = SemanticPalette {
     headroom_critical_start: "#F87171",
     headroom_critical: "#F87171",
     headroom_threshold: "#FFC46B",
+    button_disabled: "#2A2E38",
     ..DARK_PALETTE
 };
 
@@ -315,5 +320,11 @@ pub(super) const HC_DARK: SemanticPalette = SemanticPalette {
     headroom_critical_start: "#FF8A93",
     headroom_critical: "#FF8A93",
     headroom_threshold: "#FFE08A",
+    success: "#86EFAC",
+    sec_btn_disabled_fg: "#CFD6E4",
+    sec_btn_border: "#8E94A4",
+    danger_border: "#FCA5A5",
+    warning_border: "#FCD34D",
+    button_disabled: "#282A33",
     ..DARK_PALETTE
 };

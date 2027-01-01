@@ -337,8 +337,8 @@ pub(super) fn draw_stacked_plans_body(
         let oy = (body_top + vis as f32 * (row_h + gap) - if vis > 0 { 3.0 } else { 0.0 })
             .min(body_top + body_h - 15.0);
         row_hits.push((
-            oy as f64,
-            (oy + 16.0) as f64,
+            (oy - 4.0) as f64,
+            (oy + 20.0) as f64,
             CardHitAction::PlanRow(0),
             CardControlId::PlanOverflow,
         ));
@@ -569,8 +569,8 @@ pub(super) fn draw_metered_card_body(
             draw_inset_hairline(v, pad_dp, oy, card_w, 8.0, s, cx.is_dark);
         }
         row_hits.push((
-            oy as f64,
-            (oy + ov_h) as f64,
+            (oy - 4.0) as f64,
+            (oy + ov_h.max(20.0) + 4.0) as f64,
             CardHitAction::MeteredRow(0),
             CardControlId::MeteredOverflow,
         ));

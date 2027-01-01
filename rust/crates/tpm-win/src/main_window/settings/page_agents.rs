@@ -67,7 +67,7 @@ pub fn render_agents_page(
                 HitAction::SettingsToggleAgentMaster,
             ),
             (
-                "显示桌面灵动岛",
+                "显示桌面悬浮胶囊",
                 st.agent_show_island,
                 HitAction::SettingsToggleAgentIsland,
             ),
@@ -77,7 +77,7 @@ pub fn render_agents_page(
                 HitAction::SettingsToggleAgentOnCard,
             ),
             (
-                "待机时保持显示灵动岛",
+                "待机时保持显示悬浮胶囊",
                 st.agent_island_show_idle,
                 HitAction::SettingsToggleAgentIdleIsland,
             ),

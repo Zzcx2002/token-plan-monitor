@@ -151,7 +151,12 @@ pub(super) fn hookup_zone1_picker_height(st: &SettingsState) -> f32 {
     let has_accounts = st.hookup_source_kind == "plan" && !eligible.is_empty();
     let has_scope = st.hookup_source_kind == "plan"
         && matches!(st.hookup_provider.as_str(), "volcengine" | "bailian");
-    (if has_accounts { 28.0 } else { 0.0 }) + (if has_scope { 30.0 } else { 0.0 })
+    let has_bailian_ep = st.hookup_source_kind == "plan"
+        && crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind(st)
+            == Some(tpm_core::hookup::matrix::PlanScopeKind::BailianCoding);
+    (if has_accounts { 28.0 } else { 0.0 })
+        + (if has_scope { 30.0 } else { 0.0 })
+        + (if has_bailian_ep { 48.0 } else { 0.0 })
 }
 
 /// Cardless account/scope/OpenClaw picker rows embedded directly inside Zone 1 or drawer.
@@ -408,6 +413,72 @@ pub(super) fn render_hookup_context_pickers_inner(
             );
         }
         fy += 30.0;
+    }
+    if st.hookup_source_kind == "plan"
+        && crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind(st)
+            == Some(tpm_core::hookup::matrix::PlanScopeKind::BailianCoding)
+    {
+        let norm_ep = tpm_core::hookup::matrix::normalize_bailian_coding_endpoint(
+            &st.hookup_bailian_coding_endpoint,
+        )
+        .unwrap_or(tpm_core::hookup::matrix::BAILIAN_CODING_ENDPOINT_CN);
+        let ep_idx = usize::from(norm_ep == tpm_core::hookup::matrix::BAILIAN_CODING_ENDPOINT_INTL);
+        push_text(
+            texts,
+            "接入节点",
+            ix,
+            fy + 4.0,
+            60.0,
+            16.0,
+            TextRole::Body,
+            11.0,
+            palette.muted,
+        );
+        draw_segmented_bar(
+            pm,
+            texts,
+            hits,
+            ix + 64.0,
+            fy,
+            (iw - 64.0).clamp(160.0, 220.0),
+            24.0,
+            12.0,
+            scale,
+            &[
+                (
+                    "国内站",
+                    HitAction::SettingsSelectBailianCodingEndpoint(
+                        tpm_core::hookup::matrix::BAILIAN_CODING_ENDPOINT_CN.to_string(),
+                    ),
+                ),
+                (
+                    "国际站",
+                    HitAction::SettingsSelectBailianCodingEndpoint(
+                        tpm_core::hookup::matrix::BAILIAN_CODING_ENDPOINT_INTL.to_string(),
+                    ),
+                ),
+            ],
+            ep_idx,
+            None,
+            None,
+            palette,
+        );
+        push_text(
+            texts,
+            fit_dp(
+                tpm_core::hookup::matrix::BAILIAN_CODING_QUOTA_BEIJING_ONLY_HINT,
+                (iw - 64.0).max(120.0),
+                10.0,
+            ),
+            ix + 64.0,
+            fy + 27.0,
+            (iw - 64.0).max(120.0),
+            15.0,
+            TextRole::Body,
+            10.0,
+            palette.muted,
+        );
+        fy += 48.0;
     }
     if has_openclaw {
         push_text(

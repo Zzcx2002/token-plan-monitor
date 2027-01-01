@@ -216,6 +216,7 @@ pub struct SettingsState {
     pub hookup_auth_style: String,
     pub hookup_reasoning_effort: String,
     pub hookup_region_override: String,
+    pub hookup_bailian_coding_endpoint: String,
     pub hookup_subagent_model: String,
     pub hookup_auto_mode_model: String,
     pub hookup_env_key: String,
@@ -230,6 +231,7 @@ pub struct SettingsState {
     pub hookup_prefs_claude: serde_json::Map<String, serde_json::Value>,
     pub hookup_prefs_codex: serde_json::Map<String, serde_json::Value>,
     pub hookup_prefs_generic: serde_json::Map<String, serde_json::Value>,
+    pub hookup_prefs_warning_zh: Option<String>,
     pub hookup_status_badge: String,
     pub hookup_feedback: Option<(String, bool)>,
     pub hookup_catalog_models: Vec<tpm_core::hookup::catalog_parse::CatalogModelEntry>,
@@ -337,6 +339,8 @@ impl Default for SettingsState {
             hookup_auth_style: "api_key".to_string(),
             hookup_reasoning_effort: String::new(),
             hookup_region_override: String::new(),
+            hookup_bailian_coding_endpoint: tpm_core::hookup::matrix::BAILIAN_CODING_ENDPOINT_CN
+                .to_string(),
             hookup_subagent_model: String::new(),
             hookup_auto_mode_model: String::new(),
             hookup_env_key: String::new(),
@@ -352,6 +356,7 @@ impl Default for SettingsState {
             hookup_prefs_claude: serde_json::Map::new(),
             hookup_prefs_codex: serde_json::Map::new(),
             hookup_prefs_generic: serde_json::Map::new(),
+            hookup_prefs_warning_zh: None,
             hookup_status_badge: crate::main_window::settings::hookup_probe::probe_cli_hookup_badge(
                 "claude",
             ),

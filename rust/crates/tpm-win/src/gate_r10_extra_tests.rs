@@ -94,8 +94,10 @@ fn gate_r10_3_layout_thresholds() -> Result<(), String> {
             0.0,
         );
         let first_h = ov_h.first().ok_or("missing overview toolbar hit")?;
-        assert!((first_h.y - (body_y + 8.0 + 3.0)).abs() < 0.01);
-        assert_eq!(first_h.h, exp_tb - 6.0);
+        let exp_hit_h = (exp_tb - 6.0).max(24.0);
+        let exp_hit_y = body_y + 8.0 + 3.0 - (exp_hit_h - (exp_tb - 6.0)) * 0.5;
+        assert!((first_h.y - exp_hit_y).abs() < 0.01);
+        assert_eq!(first_h.h, exp_hit_h);
         if cw == 704.0 {
             let card_y = body_y + 8.0 + exp_tb + 6.0;
             let seam_y = card_y + 36.0;
@@ -128,7 +130,7 @@ fn gate_r10_3_layout_thresholds() -> Result<(), String> {
             std::time::Instant::now(),
             0.0,
         );
-        assert_eq!(tk_h.first().map(|r| r.h), Some(exp_tb - 6.0));
+        assert_eq!(tk_h.first().map(|r| r.h), Some((exp_tb - 6.0).max(24.0)));
     }
 
     let (mut kt, _) = (Vec::new(), Vec::<HitRegion>::new());
@@ -213,8 +215,10 @@ fn gate_r10_3_layout_thresholds() -> Result<(), String> {
             &DARK_PALETTE,
         );
         let h0 = ht_h.first().ok_or("missing history toolbar hit")?;
-        assert!((h0.y - (body_y + 8.0 + 3.0)).abs() < 0.01);
-        assert_eq!(h0.h, exp_tb - 6.0);
+        let exp_hit_h = (exp_tb - 6.0).max(24.0);
+        let exp_hit_y = body_y + 8.0 + 3.0 - (exp_hit_h - (exp_tb - 6.0)) * 0.5;
+        assert!((h0.y - exp_hit_y).abs() < 0.01);
+        assert_eq!(h0.h, exp_hit_h);
         if cw == 704.0 {
             let y100 = ht_t.iter().find(|t| t.text == "100%").ok_or("no 100%")?.y;
             let y0 = ht_t.iter().find(|t| t.text == "0%").ok_or("no 0%")?.y;

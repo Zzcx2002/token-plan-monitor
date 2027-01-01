@@ -130,13 +130,28 @@ pub const BOT_BADGE_LIGHT: BotBadgeTokens = BotBadgeTokens {
     fg_hex: "#0D5C56",
 };
 
+pub const BOT_BADGE_HC_DARK: BotBadgeTokens = BotBadgeTokens {
+    bg: [0x0F, 0x2A, 0x2E, 255],
+    fg: [0x7C, 0xF4, 0xFF, 255],
+    fg_hex: "#7CF4FF",
+};
+
+pub const BOT_BADGE_HC_LIGHT: BotBadgeTokens = BotBadgeTokens {
+    bg: [0xDD, 0xF3, 0xF1, 255],
+    fg: [0x06, 0x4E, 0x49, 255],
+    fg_hex: "#064E49",
+};
+
 impl BotBadgeTokens {
     #[inline]
-    pub const fn resolve(is_dark: bool) -> &'static Self {
-        if is_dark {
-            &BOT_BADGE_DARK
-        } else {
-            &BOT_BADGE_LIGHT
+    pub fn resolve(is_dark: bool) -> &'static Self {
+        let hc = crate::render::palette_presets::active_frame_palette()
+            == crate::state_dashboard::PaletteId::Hc;
+        match (is_dark, hc) {
+            (true, true) => &BOT_BADGE_HC_DARK,
+            (false, true) => &BOT_BADGE_HC_LIGHT,
+            (true, false) => &BOT_BADGE_DARK,
+            (false, false) => &BOT_BADGE_LIGHT,
         }
     }
 }
@@ -206,7 +221,7 @@ pub const SOFT_MAIN_LIGHT: SoftMainTokens = SoftMainTokens {
     card_well_bg: [0xEA, 0xEC, 0xEF, 255],
     selected_acc_bg: [0xEF, 0xF5, 0xFF, 255],
     selected_acc_border: [0, 122, 255, 115],
-    toggle_off_track: [0xC6, 0xCC, 0xD8, 255],
+    toggle_off_track: [0x8A, 0x92, 0xA3, 255],
     headroom_tick: [15, 23, 42, 31],
     focus_ring: [0x00, 0x7A, 0xFF, 255],
     seg_track_bg: [15, 23, 42, 15],

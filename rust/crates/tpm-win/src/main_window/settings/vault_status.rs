@@ -66,6 +66,7 @@ pub enum ClearSecretTarget {
 pub struct SlotPresence {
     pub saved: bool,
     pub masked_hint: Option<String>,
+    pub error_zh: Option<String>,
 }
 
 impl SlotPresence {
@@ -80,10 +81,58 @@ impl SlotPresence {
                 Self {
                     saved: true,
                     masked_hint: hint,
+                    error_zh: None,
                 }
             }
             None => Self::default(),
         }
+    }
+
+    fn from_error(err: &impl std::fmt::Display) -> Self {
+        Self {
+            saved: false,
+            masked_hint: None,
+            error_zh: Some(format!("凭据读取失败：{err}")),
+        }
+    }
+}
+
+/// Colors `(bg_rgba, fg_hex, optional_hc_border_rgba)` for `"已保存"` / `"凭据读取失败"` badge.
+pub(super) fn vault_badge_style(
+    is_dark: bool,
+    is_err: bool,
+) -> ([u8; 4], &'static str, Option<[u8; 4]>) {
+    let hc = crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc;
+    if is_err {
+        return match (is_dark, hc) {
+            (true, true) => (
+                [0x2A, 0x12, 0x14, 255],
+                "#FECACA",
+                Some([0xFE, 0xCA, 0xCA, 255]),
+            ),
+            (false, true) => (
+                [0xFE, 0xF2, 0xF2, 255],
+                "#7F1D1D",
+                Some([0x7F, 0x1D, 0x1D, 255]),
+            ),
+            (true, false) => ([0x2D, 0x17, 0x19, 255], "#FCA5A5", None),
+            (false, false) => ([0xFE, 0xF2, 0xF2, 255], "#B91C1C", None),
+        };
+    }
+    match (is_dark, hc) {
+        (true, true) => (
+            [0x16, 0x2E, 0x20, 255],
+            "#86EFAC",
+            Some([0x86, 0xEF, 0xAC, 255]),
+        ),
+        (false, true) => (
+            [0xE3, 0xF4, 0xE9, 255],
+            "#0D4F26",
+            Some([0x0D, 0x4F, 0x26, 255]),
+        ),
+        (true, false) => ([48, 209, 88, 41], "#6EE79C", None),
+        (false, false) => ([22, 163, 74, 31], "#166534", None),
     }
 }
 
@@ -127,8 +176,12 @@ impl SecretPresenceCache {
                 };
                 self.plan_account = SlotPresence::from_secret(Some(creds.secret_access_key));
             }
-            _ => {
+            Ok(None) => {
                 self.plan_account = SlotPresence::default();
+                self.plan_ak_hint = None;
+            }
+            Err(e) => {
+                self.plan_account = SlotPresence::from_error(&e);
                 self.plan_ak_hint = None;
             }
         }
@@ -143,7 +196,7 @@ impl SecretPresenceCache {
         let cv = CredentialVault::new(vault);
         self.metered_account = match cv.load_metered_secret(id, "api_key") {
             Ok(opt) => SlotPresence::from_secret(opt),
-            Err(_) => SlotPresence::default(),
+            Err(e) => SlotPresence::from_error(&e),
         };
     }
 
@@ -164,7 +217,7 @@ impl SecretPresenceCache {
             account_plan_scope,
         ) {
             Ok(opt) => SlotPresence::from_secret(opt),
-            Err(_) => SlotPresence::default(),
+            Err(e) => SlotPresence::from_error(&e),
         };
     }
 
@@ -178,7 +231,7 @@ impl SecretPresenceCache {
         let cv = CredentialVault::new(vault);
         self.hookup_key = match cv.load_manual_hookup_key(provider, custom_url) {
             Ok(opt) => SlotPresence::from_secret(opt),
-            Err(_) => SlotPresence::default(),
+            Err(e) => SlotPresence::from_error(&e),
         };
     }
 
@@ -332,6 +385,7 @@ pub(crate) fn metered_vault_meta(
         masked_hint: st.vault_status.metered_account.masked_hint.as_deref(),
         clear_slot_kind: saved.then_some(1),
         clear_armed,
+        vault_error_zh: st.vault_status.metered_account.error_zh.as_deref(),
     };
     (extra_h, meta)
 }

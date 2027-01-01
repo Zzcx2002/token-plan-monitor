@@ -54,6 +54,7 @@ fn cue_banner_width_thresholds_and_gate9_chinese_copy() {
     let p = SlotPresence {
         saved: true,
         masked_hint: Some("sk-a•••f2c".to_string()),
+        error_zh: None,
     };
     assert_eq!(masked_hint_if_wide(&p, 180.0), Some("sk-a•••f2c"));
     assert_eq!(masked_hint_if_wide(&p, 179.9), None);

@@ -258,6 +258,14 @@ pub(super) fn render_parent_row(
                 hex_color(palette.well_inset, a),
             );
         }
+        hits.push(HitRegion {
+            x: origin_x + 8.0,
+            y: ay + 2.0,
+            w: (content_w - 16.0).max(24.0),
+            h: 28.0,
+            action: grp_act.clone(),
+            tooltip: None,
+        });
         draw_chevron(
             pm,
             (origin_x + 17.0) * scale,
@@ -267,9 +275,9 @@ pub(super) fn render_parent_row(
             hex_color(palette.muted, 255),
         );
         hits.push(HitRegion {
-            x: origin_x + 10.0,
+            x: origin_x + 6.0,
             y: ay + 4.0,
-            w: 18.0,
+            w: 24.0,
             h: 24.0,
             action: grp_act,
             tooltip: None,

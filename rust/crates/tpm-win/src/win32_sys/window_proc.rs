@@ -233,9 +233,11 @@ pub(crate) unsafe extern "system" fn wnd_proc(
             return unsafe { handle_wm_dpichanged(hwnd, wparam, lparam, u, state_ptr) };
         }
         WM_SETTINGCHANGE => {
-            // `SPI_SETCLIENTAREAANIMATION` = 0x1043 (may send `lparam == 0`).
+            // `SPI_SETCLIENTAREAANIMATION` = 0x1043, `SPI_SETHIGHCONTRAST` = 0x0043 (may send `lparam == 0`).
             if wparam == 0x1043 {
                 push_window_event(hwnd as usize, WindowEvent::MotionSettingChanged);
+            } else if wparam == 0x0043 {
+                push_window_event(hwnd as usize, WindowEvent::ThemeChanged);
             } else if lparam != 0 {
                 // SAFETY: `lparam` points to a NUL-terminated UTF-16 setting name when non-null.
                 let name = unsafe {
@@ -246,7 +248,7 @@ pub(crate) unsafe extern "system" fn wnd_proc(
                     }
                     String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
                 };
-                if name == "ImmersiveColorSet" {
+                if name == "ImmersiveColorSet" || name == "HighContrast" || name == "Personalize" {
                     push_window_event(hwnd as usize, WindowEvent::ThemeChanged);
                 } else if name == "WindowsEffects" || name == "ClientAreaAnimation" {
                     push_window_event(hwnd as usize, WindowEvent::MotionSettingChanged);

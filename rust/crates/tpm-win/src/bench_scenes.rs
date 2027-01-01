@@ -394,7 +394,7 @@ fn render_island_frame(
             slot.pm.data_mut(),
             pw,
             ph,
-            "Agent 灵动岛 · Grayscale AA",
+            "Agent 悬浮胶囊 · Grayscale AA",
             36.0,
             24.0,
             280.0,

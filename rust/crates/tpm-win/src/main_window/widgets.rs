@@ -318,11 +318,12 @@ pub fn draw_segmented_bar(
             font_dp,
             color_hex,
         );
+        let hit_h = inner_h.max(24.0);
         hits.push(HitRegion {
             x: sx,
-            y: sy,
-            w: seg_w,
-            h: inner_h,
+            y: sy - (hit_h - inner_h) * 0.5,
+            w: seg_w.max(24.0),
+            h: hit_h,
             action: action.clone(),
             tooltip: None,
         });
@@ -482,10 +483,10 @@ pub fn draw_fluent_scrollbar(
         rgb_color(thumb_rgb, 255),
     );
     hits.push(HitRegion {
-        x: x - 4.0,
+        x: x - 12.0,
         y,
-        w: 14.0,
-        h: track_h,
+        w: 24.0,
+        h: track_h.max(24.0),
         action: HitAction::ScrollbarTrack,
         tooltip: None,
     });

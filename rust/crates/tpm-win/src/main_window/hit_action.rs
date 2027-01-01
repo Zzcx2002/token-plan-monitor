@@ -134,6 +134,7 @@ pub enum HitAction {
     SettingsToggleHookupModelDropdown,
     SettingsToggleHookupMixedModels,
     SettingsSelectHookupPlanScope(String),
+    SettingsSelectBailianCodingEndpoint(String),
     SettingsToggleHookupTeamPlan,
     SettingsToggleHookupSaveInferenceKey,
     SettingsToggleConfirmInteractive,

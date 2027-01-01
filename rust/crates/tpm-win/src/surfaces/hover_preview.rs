@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use tpm_core::presentation::{resolve_palette, EaseKind, Tween1D};
+use tpm_core::presentation::{EaseKind, Tween1D};
 
 use super::layered_shadow::{
     pad_px as shadow_pad_px, window_pos_from_content, POPUP_SHADOW_PAD_DP,
@@ -89,7 +89,10 @@ pub struct HoverPreviewSurface {
 impl HoverPreviewSurface {
     #[inline(never)]
     pub fn new(is_dark: bool) -> Result<Self, String> {
-        let pal = resolve_palette(is_dark);
+        let pal = crate::render::palette_presets::resolve_palette_preset(
+            is_dark,
+            crate::render::palette_presets::active_frame_palette(),
+        );
         let win = Win32Window::create(&WindowSpec {
             title: "TPM Hover Preview",
             x: 0,

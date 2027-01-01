@@ -243,17 +243,6 @@ pub fn draw_collapsible_header_with_vp(
         open_t * 90.0,
         hex_color(palette.muted, 255),
     );
-    push_text(
-        texts,
-        title,
-        x + 26.0,
-        hy + 8.0,
-        w * 0.55,
-        18.0,
-        TextRole::BodyBold,
-        13.0,
-        palette.text,
-    );
     let mut right_edge = x + w - 8.0;
     if let Some((b_label, b_tone)) = badge {
         let est_w = badge_pill_width(b_label);
@@ -261,22 +250,41 @@ pub fn draw_collapsible_header_with_vp(
         draw_badge_pill(pm, texts, bx, hy + 7.0, b_label, b_tone, scale, palette);
         right_edge = bx - 8.0;
     }
+    let mut title_right = right_edge;
     if !expanded {
         if let Some(sum) = summary.filter(|s| !s.is_empty()) {
-            let sw = (right_edge - (x + w * 0.45)).max(40.0);
-            push_text(
-                texts,
-                fit_dp(sum, sw, 11.0),
-                right_edge - sw,
-                hy + 10.0,
-                sw,
-                16.0,
-                TextRole::Body,
-                11.0,
-                palette.muted,
-            );
+            let max_sw = (w * 0.38).min((right_edge - (x + 26.0 + 68.0)).max(0.0));
+            if max_sw >= 36.0 {
+                let sum_fit = fit_dp(sum, max_sw, 11.0);
+                let sw = estimate_text_width_dp(&sum_fit, 11.0).min(max_sw);
+                let sum_x = right_edge - sw;
+                push_text(
+                    texts,
+                    sum_fit,
+                    sum_x,
+                    hy + 10.0,
+                    sw,
+                    16.0,
+                    TextRole::Body,
+                    11.0,
+                    palette.muted,
+                );
+                title_right = sum_x - 8.0;
+            }
         }
     }
+    let title_w = (title_right - (x + 26.0)).max(60.0);
+    push_text(
+        texts,
+        fit_dp(title, title_w, 13.0),
+        x + 26.0,
+        hy + 8.0,
+        title_w,
+        18.0,
+        TextRole::BodyBold,
+        13.0,
+        palette.text,
+    );
     hits.push(HitRegion {
         x,
         y: hy,

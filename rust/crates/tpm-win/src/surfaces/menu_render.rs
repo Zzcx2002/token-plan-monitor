@@ -3,7 +3,7 @@
 //! Rendering helpers for `FluentMenuSurface` (split to keep every file `<= 600 LOC`).
 
 use tiny_skia::{Color, PixmapMut};
-use tpm_core::presentation::{resolve_palette, SemanticPalette};
+use tpm_core::presentation::SemanticPalette;
 
 use super::layered_shadow::{
     draw_layered_shadow, pad_px as shadow_pad_px, popup_shadow_spec, window_pos_from_content,
@@ -166,7 +166,9 @@ pub(super) fn render_menu_frame_opacity(
     renderer: &SharedRenderer,
 ) -> Result<(), String> {
     let is_dark = state.effective_is_dark();
-    let pal = resolve_palette(is_dark);
+    let pid = crate::render::palette_presets::palette_id_for_state(state);
+    let _palette_guard = crate::render::palette_presets::PaletteFrameGuard::enter(pid);
+    let pal = crate::render::palette_presets::resolve_palette_preset(is_dark, pid);
     let (cw, ch) = (dpi_w.max(1) as u32, dpi_h.max(1) as u32);
     let s = scale as f32;
     let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, scale);

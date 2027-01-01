@@ -3,7 +3,7 @@
 //! Agent footer row helper & tests extracted from `hover_preview.rs` (`<= 600 LOC`).
 
 use tiny_skia::PixmapMut;
-use tpm_core::presentation::{resolve_palette, SemanticPalette};
+use tpm_core::presentation::SemanticPalette;
 
 use super::hover_sections::{draw_hover_agent_row, draw_hover_metered_section};
 use super::layered_shadow::{
@@ -60,7 +60,9 @@ pub(super) fn render_hover_frame_opacity(
     renderer: &SharedRenderer,
 ) -> Result<(), String> {
     let is_dark = state.effective_is_dark();
-    let pal = resolve_palette(is_dark);
+    let pid = crate::render::palette_presets::palette_id_for_state(state);
+    let _palette_guard = crate::render::palette_presets::PaletteFrameGuard::enter(pid);
+    let pal = crate::render::palette_presets::resolve_palette_preset(is_dark, pid);
     let s = scale as f32;
     let w_dp = width_dp as f32;
     let cw = dp_to_px(width_dp, scale) as u32;

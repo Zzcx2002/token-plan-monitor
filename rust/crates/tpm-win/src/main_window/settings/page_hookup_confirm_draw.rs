@@ -289,6 +289,10 @@ pub(super) fn draw_disabled_confirm_btn(
     scale: f32,
     palette: &SemanticPalette,
 ) {
+    let (bg_hex, fg) = crate::render::palette_presets::resolve_disabled_primary_btn_colors(
+        palette.name == "dark",
+        crate::render::palette_presets::active_frame_palette(),
+    );
     fill_rounded_rect(
         pm,
         x * scale,
@@ -296,13 +300,22 @@ pub(super) fn draw_disabled_confirm_btn(
         w * scale,
         h * scale,
         8.0 * scale,
-        hex_color(palette.button_disabled, 255),
+        hex_color(bg_hex, 255),
     );
-    let fg = if palette.name == "dark" {
-        palette.text_tertiary
-    } else {
-        palette.text_secondary
-    };
+    if crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc
+    {
+        stroke_rounded_rect(
+            pm,
+            x * scale,
+            y * scale,
+            w * scale,
+            h * scale,
+            8.0 * scale,
+            1.0,
+            hex_color(palette.border, 255),
+        );
+    }
     push_text_centered(
         texts,
         label,

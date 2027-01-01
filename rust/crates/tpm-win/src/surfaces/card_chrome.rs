@@ -46,14 +46,20 @@ pub(crate) struct CardChromeLayout {
 
 pub(crate) fn card_chrome_layout(w_dp: f64, h_dp: f64, _scale: f64) -> CardChromeLayout {
     let m = chrome_button_size(w_dp);
-    let pill_w = if w_dp <= 336.0 { 70.0 } else { 82.0 };
+    let pill_w = if w_dp < 292.0 {
+        58.0
+    } else if w_dp <= 336.0 {
+        70.0
+    } else {
+        82.0
+    };
     let (pill_x, style_w) = (50.0, 24.0);
     let style_x = pill_x + pill_w + 6.0;
     let pager_x = style_x + style_w + 6.0;
     let theme_right = w_dp - 4.0;
     let theme_left = theme_right - m.theme_width_dp as f64;
     let pager_w = if w_dp < 292.0 || pager_x + 56.0 >= theme_left - 4.0 {
-        36.0
+        48.0
     } else {
         56.0
     };

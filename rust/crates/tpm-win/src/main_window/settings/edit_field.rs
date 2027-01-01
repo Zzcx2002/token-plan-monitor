@@ -10,9 +10,10 @@ use crate::main_window::controls::{
     TextBufItem,
 };
 use crate::main_window::settings::vault_status::{
-    masked_hint_if_wide, saved_secret_cue_banner, CLEAR_CONFIRM_CANCEL_LABEL, CLEAR_CONFIRM_PROMPT,
-    CLEAR_CONFIRM_YES_LABEL, CLEAR_SECRET_BUTTON_LABEL, SAVED_BADGE_LABEL,
+    masked_hint_if_wide, saved_secret_cue_banner, CLEAR_SECRET_BUTTON_LABEL, SAVED_BADGE_LABEL,
 };
+#[path = "edit_field_clear.rs"]
+mod clear_bar;
 use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
 use crate::render::surface_tokens::{rgba_color, SoftMainTokens};
 use crate::win32_sys::dwrite::TextRole;
@@ -26,12 +27,52 @@ pub struct VaultEditMeta<'a> {
     pub masked_hint: Option<&'a str>,
     pub clear_slot_kind: Option<u8>,
     pub clear_armed: bool,
+    pub vault_error_zh: Option<&'a str>,
 }
 
 /// Extra vertical height required by `draw_vault_edit_field` beyond `draw_edit_field`.
 /// Strictly `0.0` when `!saved && !clear_armed` so unsaved rows preserve exact height.
 pub const fn vault_edit_extra_h(saved: bool, clear_armed: bool) -> f32 {
     (if saved { 10.0 } else { 0.0 }) + (if clear_armed { 50.0 } else { 0.0 })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_vault_pill(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    x: f32,
+    y: f32,
+    w: f32,
+    label: &str,
+    bg: [u8; 4],
+    fg: &'static str,
+    bd: Option<[u8; 4]>,
+    s: f32,
+) {
+    fill_rounded_rect(pm, x * s, y * s, w * s, 22.0 * s, 11.0 * s, rgba_color(bg));
+    if let Some(c) = bd {
+        stroke_rounded_rect(
+            pm,
+            x * s,
+            y * s,
+            w * s,
+            22.0 * s,
+            11.0 * s,
+            1.0,
+            rgba_color(c),
+        );
+    }
+    push_text_centered(
+        texts,
+        label,
+        x,
+        y + 3.0,
+        w,
+        16.0,
+        TextRole::BodyBold,
+        11.0,
+        fg,
+    );
 }
 
 /// Draw a `7dp` `1px` `field_outline`/`focus`/`error` rounded frame for a native borderless `EDIT`
@@ -301,8 +342,11 @@ pub fn draw_vault_edit_field(
     palette: &SemanticPalette,
 ) -> f32 {
     let show_saved = meta.saved && value.is_empty();
+    let show_err = !show_saved && meta.vault_error_zh.is_some();
     let placeholder = if show_saved {
         saved_secret_cue_banner(w)
+    } else if let Some(err) = meta.vault_error_zh.filter(|_| show_err) {
+        err
     } else {
         default_placeholder
     };
@@ -330,14 +374,15 @@ pub fn draw_vault_edit_field(
     let lbl_used_w = estimate_text_width_dp(&lbl_fit, 11.0).min(lbl_max_w);
 
     // Place 22dp label/pill/button row at y..y+22 and input top border at y+28 (6dp clean gap, H-4).
-    let y_field = if show_saved { y + 10.0 } else { y };
+    let y_field = if show_saved || show_err { y + 10.0 } else { y };
+    let eff_err = error_msg.or(if show_err { meta.vault_error_zh } else { None });
     let base_h = draw_edit_field(
         pm,
         texts,
         hits,
         edits,
         id,
-        if show_saved { "" } else { label },
+        if show_saved || show_err { "" } else { label },
         value,
         placeholder,
         x,
@@ -345,14 +390,34 @@ pub fn draw_vault_edit_field(
         w,
         true,
         !value.is_empty() && revealed,
-        error_msg,
+        eff_err,
         shake_dx_dp,
         viewport_top_dp,
         viewport_bot_dp,
         scale,
         palette,
     );
-    let total_base_h = base_h + if show_saved { 10.0 } else { 0.0 };
+    let total_base_h = base_h + if show_saved || show_err { 10.0 } else { 0.0 };
+    if show_err && y >= viewport_top_dp - 2.0 && y + 22.0 <= viewport_bot_dp + 2.0 {
+        let epw = (estimate_text_width_dp("凭据读取失败", 11.0) + 16.0).max(76.0);
+        let elw = (w - epw - 8.0).max(60.0);
+        let elf = fit_dp(label, elw, 11.0);
+        let epx = sx + estimate_text_width_dp(&elf, 11.0).min(elw) + 8.0;
+        let (ebg, efg, ebd) =
+            crate::main_window::settings::vault_status::vault_badge_style(is_dark, true);
+        push_text(
+            texts,
+            &elf,
+            sx,
+            y + 3.0,
+            elw,
+            16.0,
+            TextRole::Body,
+            11.0,
+            palette.muted,
+        );
+        draw_vault_pill(pm, texts, epx, y, epw, "凭据读取失败", ebg, efg, ebd, scale);
+    }
 
     if show_saved {
         let py = y;
@@ -371,31 +436,19 @@ pub fn draw_vault_edit_field(
                 palette.muted,
             );
             let px = sx + lbl_used_w + 8.0;
-            let pill_bg = if is_dark {
-                [48, 209, 88, 41]
-            } else {
-                [22, 163, 74, 31]
-            };
-            let pill_fg = if is_dark { "#6EE79C" } else { "#166534" };
-            fill_rounded_rect(
+            let (pill_bg, pill_fg, pill_bd) =
+                crate::main_window::settings::vault_status::vault_badge_style(is_dark, false);
+            draw_vault_pill(
                 pm,
-                px * scale,
-                py * scale,
-                pill_w * scale,
-                22.0 * scale,
-                11.0 * scale,
-                rgba_color(pill_bg),
-            );
-            push_text_centered(
                 texts,
-                SAVED_BADGE_LABEL,
                 px,
-                py + 3.0,
+                py,
                 pill_w,
-                16.0,
-                TextRole::BodyBold,
-                11.0,
+                SAVED_BADGE_LABEL,
+                pill_bg,
                 pill_fg,
+                pill_bd,
+                scale,
             );
 
             let clear_x = sx + w - clear_w;
@@ -403,6 +456,7 @@ pub fn draw_vault_edit_field(
             let hint_slot = crate::main_window::settings::vault_status::SlotPresence {
                 saved: true,
                 masked_hint: meta.masked_hint.map(ToString::to_string),
+                error_zh: None,
             };
             if let Some(hint) = masked_hint_if_wide(&hint_slot, rem_w) {
                 push_text(
@@ -472,113 +526,10 @@ pub fn draw_vault_edit_field(
 
     // Pure-software inline 2-step confirmation bar (`+0 HWND`, `+0 GDI`).
     let bar_y = y + total_base_h;
-    let bar_h = 44.0;
-    if bar_y >= viewport_top_dp - 2.0 && bar_y + bar_h <= viewport_bot_dp + 2.0 {
-        let soft = SoftMainTokens::resolve(is_dark);
-        fill_rounded_rect(
-            pm,
-            sx * scale,
-            bar_y * scale,
-            w * scale,
-            bar_h * scale,
-            8.0 * scale,
-            hex_color(palette.status_warning_tint, 255),
+    if bar_y >= viewport_top_dp - 2.0 && bar_y + 44.0 <= viewport_bot_dp + 2.0 {
+        clear_bar::draw_vault_clear_confirm_bar(
+            pm, texts, hits, sx, bar_y, w, scale, is_dark, palette,
         );
-        stroke_rounded_rect(
-            pm,
-            sx * scale,
-            bar_y * scale,
-            w * scale,
-            bar_h * scale,
-            8.0 * scale,
-            1.0,
-            rgba_color(soft.warning_border),
-        );
-        let btn_y = bar_y + 11.0;
-        let yes_w = 64.0;
-        let cancel_w = 46.0;
-        let yes_x = sx + w - yes_w - 8.0;
-        let cancel_x = yes_x - cancel_w - 6.0;
-        let prompt_w = (cancel_x - (sx + 10.0) - 8.0).max(80.0);
-        let wrapped = crate::main_window::settings::page_hookup_confirm_draw::wrap_zh_lines_dp(
-            CLEAR_CONFIRM_PROMPT,
-            prompt_w,
-            11.0,
-        );
-        let p_y = if wrapped.len() <= 1 {
-            bar_y + 14.0
-        } else {
-            bar_y + 7.0
-        };
-        for (i, line) in wrapped.iter().take(2).enumerate() {
-            push_text(
-                texts,
-                line.as_str(),
-                sx + 10.0,
-                p_y + i as f32 * 15.0,
-                prompt_w,
-                15.0,
-                TextRole::Body,
-                11.0,
-                palette.text,
-            );
-        }
-        fill_rounded_rect(
-            pm,
-            cancel_x * scale,
-            btn_y * scale,
-            cancel_w * scale,
-            22.0 * scale,
-            6.0 * scale,
-            hex_color(palette.well_inset, 255),
-        );
-        push_text_centered(
-            texts,
-            CLEAR_CONFIRM_CANCEL_LABEL,
-            cancel_x,
-            btn_y + 3.0,
-            cancel_w,
-            16.0,
-            TextRole::Body,
-            11.0,
-            palette.text,
-        );
-        hits.push(HitRegion {
-            x: cancel_x,
-            y: btn_y,
-            w: cancel_w,
-            h: 22.0,
-            action: HitAction::SettingsCancelClearSecret,
-            tooltip: None,
-        });
-        fill_rounded_rect(
-            pm,
-            yes_x * scale,
-            btn_y * scale,
-            yes_w * scale,
-            22.0 * scale,
-            6.0 * scale,
-            hex_color(palette.danger_bg, 255),
-        );
-        push_text_centered(
-            texts,
-            CLEAR_CONFIRM_YES_LABEL,
-            yes_x,
-            btn_y + 3.0,
-            yes_w,
-            16.0,
-            TextRole::BodyBold,
-            11.0,
-            palette.danger_text,
-        );
-        hits.push(HitRegion {
-            x: yes_x,
-            y: btn_y,
-            w: yes_w,
-            h: 22.0,
-            action: HitAction::SettingsConfirmClearSecret,
-            tooltip: None,
-        });
     }
     total_base_h + 50.0
 }

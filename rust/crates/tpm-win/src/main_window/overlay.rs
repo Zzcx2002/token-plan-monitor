@@ -318,12 +318,8 @@ fn paint_select_popup(
     let (rx, rw) = (x + pad, (w - pad * 2.0 - gutter).max(20.0));
     let tx = if has_icons { x + 32.0 } else { x + 12.0 };
     let tw = (w - (tx - x) - 24.0 - gutter).max(20.0);
-    let sel_fill = if is_dark {
-        rgb_color((64, 156, 255), 41)
-    } else {
-        rgb_color((0, 122, 255), 26)
-    };
-    let sel_hex = if is_dark { "#70BEFF" } else { "#0055C4" };
+    let (sel_fill, sel_hex, is_hc) =
+        crate::main_window::overlay_anim::select_popup_selected_style(is_dark);
     let iter = p
         .spec
         .items
@@ -354,6 +350,19 @@ fn paint_select_popup(
                 scale,
                 sel_fill,
             );
+            if is_hc {
+                let r = [rx + ins, ry + ins, rw - ins * 2.0, rh - ins * 2.0];
+                stroke_rounded_rect(
+                    pm,
+                    r[0] * scale,
+                    r[1] * scale,
+                    r[2] * scale,
+                    r[3] * scale,
+                    6.0 * scale,
+                    1.0,
+                    hex_color(sel_hex, 255),
+                );
+            }
             let cx = (x + w - 16.0 - gutter) * scale;
             draw_checkmark(
                 pm,

@@ -307,6 +307,9 @@ pub(super) fn draw_hookup_top_banners(
     if let Some((msg, is_err)) = st.hookup_feedback.as_ref() {
         y += draw_feedback_banner(pm, texts, x, y, w, msg, *is_err, scale, palette) + 10.0;
     }
+    if let Some(warn) = st.hookup_prefs_warning_zh.as_deref() {
+        y += draw_alert_strip(pm, texts, x, y, w, warn, false, scale, palette) + 10.0;
+    }
     if st.hookup_plan_agreement_required {
         y += draw_alert_strip(
             pm,

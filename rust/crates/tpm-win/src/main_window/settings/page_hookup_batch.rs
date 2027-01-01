@@ -303,6 +303,10 @@ pub(crate) fn render_hookup_batch_card(
         draw_inset_hairline(pm, origin_x, ry + 2.0, content_w, 14.0, scale, palette);
         if selected_n == 0 {
             let bw = 156.0;
+            let (bg_hex, fg) = crate::render::palette_presets::resolve_disabled_primary_btn_colors(
+                is_dark,
+                crate::render::palette_presets::active_frame_palette(),
+            );
             fill_rounded_rect(
                 pm,
                 ix * scale,
@@ -310,13 +314,22 @@ pub(crate) fn render_hookup_batch_card(
                 bw * scale,
                 30.0 * scale,
                 8.0 * scale,
-                hex_color(palette.button_disabled, 255),
+                hex_color(bg_hex, 255),
             );
-            let fg = if is_dark {
-                palette.text_tertiary
-            } else {
-                palette.text_secondary
-            };
+            if crate::render::palette_presets::active_frame_palette()
+                == crate::state_dashboard::PaletteId::Hc
+            {
+                stroke_rounded_rect(
+                    pm,
+                    ix * scale,
+                    btn_y * scale,
+                    bw * scale,
+                    30.0 * scale,
+                    8.0 * scale,
+                    1.0,
+                    hex_color(palette.border, 255),
+                );
+            }
             push_text_centered(
                 texts,
                 "批量应用已选 (0)",

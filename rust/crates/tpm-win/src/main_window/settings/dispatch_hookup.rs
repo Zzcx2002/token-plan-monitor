@@ -257,6 +257,15 @@ pub(super) fn dispatch_hookup_hit(
             st.refresh_hookup_vault_status_prod();
             SettingsEffect::None
         }
+        HitAction::SettingsSelectBailianCodingEndpoint(ep) => {
+            crate::main_window::settings::hookup_prefs_io::select_bailian_coding_endpoint(
+                st, ep, data_dir,
+            );
+            st.invalidate_hookup_models_fetch(data_dir);
+            st.reset_hookup_dd_scroll();
+            st.hookup_batch.clear_journal_and_banner();
+            SettingsEffect::None
+        }
         HitAction::SettingsToggleHookupTeamPlan => {
             st.revealed_fields.clear();
             st.vault_status.cancel_clear();
