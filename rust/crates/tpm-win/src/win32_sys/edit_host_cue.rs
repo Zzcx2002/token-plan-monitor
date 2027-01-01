@@ -299,9 +299,16 @@ pub(crate) fn test_capture_print_window(
 ) -> Result<(), String> {
     use super::super::dynload::{load_lib, load_sym, Bool};
     let user32_mod = load_lib("user32.dll").ok_or("user32.dll unavailable")?;
+    let gdi32_mod = load_lib("gdi32.dll").ok_or("gdi32.dll unavailable")?;
     // SAFETY: Exact Win32 `PrintWindow` signature (`PW_RENDERFULLCONTENT = 2`).
     let print_window: unsafe extern "system" fn(Hwnd, Hdc, u32) -> Bool =
         unsafe { load_sym(user32_mod, b"PrintWindow\0").ok_or("PrintWindow unavailable")? };
+    // SAFETY: Exact Win32 `UpdateWindow` signature.
+    let update_window: unsafe extern "system" fn(Hwnd) -> Bool =
+        unsafe { load_sym(user32_mod, b"UpdateWindow\0").ok_or("UpdateWindow unavailable")? };
+    // SAFETY: Exact Win32 `GdiFlush` signature.
+    let gdi_flush: unsafe extern "system" fn() -> Bool =
+        unsafe { load_sym(gdi32_mod, b"GdiFlush\0").ok_or("GdiFlush unavailable")? };
     if invalidate {
         let eu = edit_user32().ok_or("edit_user32 unavailable")?;
         // SAFETY: Valid owned `hwnd` invalidated before pumping paint messages.
@@ -309,6 +316,14 @@ pub(crate) fn test_capture_print_window(
             let _ = (eu.invalidate_rect)(hwnd, ptr::null(), 1);
         }
         super::super::window::pump_messages();
+        // SAFETY: Synchronously flushes any pending `WM_PAINT` on valid owned `hwnd`.
+        unsafe {
+            let _ = update_window(hwnd);
+        }
+    }
+    // SAFETY: Flushes thread-local GDI batch before `PrintWindow` captures the surface.
+    unsafe {
+        let _ = gdi_flush();
     }
     // SAFETY: Valid owned `hwnd` and live memory `hdc`.
     let ok = unsafe { print_window(hwnd, hdc, 2) };

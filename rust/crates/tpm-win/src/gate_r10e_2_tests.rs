@@ -469,6 +469,7 @@ fn r10e2_m11_flick_card_tail_and_plan_crossfade() {
 
 #[test]
 fn r10e2_m11_ulw_indirect_clamp_fallback_and_dib_null_guard() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::lock_gui_metrics_test();
     assert!(clamp_dirty_rect([10, 10, 10, 20], 100, 100).is_none());
     assert!(clamp_dirty_rect([50, 50, 20, 80], 100, 100).is_none());
     assert!(clamp_dirty_rect([-10, -10, 0, 0], 100, 100).is_none());

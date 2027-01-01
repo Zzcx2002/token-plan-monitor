@@ -30,6 +30,7 @@ fn swizzle_in_place_sse2_matches_copy_for_all_tails() {
 
 #[test]
 fn swizzle_rect_in_place_matches_full_and_preserves_outside_and_involution() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::lock_gui_metrics_test();
     let (w, h) = (37u32, 23u32);
     let mut dib = DibSurface::new(w, h)?;
     assert_eq!(dib.capacity(), (64, 64));

@@ -21,6 +21,7 @@ fn pixel_bgra(dib: &DibSurface, x: u32, y: u32) -> [u8; 4] {
 
 #[test]
 fn two_pass_dib_blocks_base_text_bleed_and_preserves_outside_rb() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::lock_gui_metrics_test();
     let (w, h, scale) = (320u32, 240u32, 1.0_f32);
     let dwrite = DWriteEngine::try_new().ok();
     let icons = BrandIconPool::global();

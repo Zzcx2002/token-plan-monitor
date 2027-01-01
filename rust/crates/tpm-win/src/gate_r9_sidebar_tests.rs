@@ -534,6 +534,7 @@ fn gate_r9_6_sidebar_persistence_roundtrip_and_motion10_wiring() -> Result<(), S
     assert!(!rs.contains("render_overview_tab(") && !rs.contains("render_tokens_tab("));
     assert!(!rd("tab_overview.rs")?.contains("Wired post-1B merge"));
     assert!(!rd("tab_tokens.rs")?.contains("Wired post-1B merge"));
+    let _guard = crate::win32_sys::metrics::lock_gui_metrics_test();
     let (renderer, state) = (SharedRenderer::new(), fixture_m3_view_state(true));
     let pal = resolve_palette(true);
     let (ov, ts) = (OverviewTabState::default(), TokensTabState::default());

@@ -300,6 +300,7 @@ fn gate_r10_3_layout_thresholds() -> Result<(), String> {
     );
 
     // Real stacked plans renderer (3 accounts at 384x244) + stacked_plan_row_geom contract.
+    let _g = crate::win32_sys::metrics::lock_gui_metrics_test();
     let renderer = SharedRenderer::new();
     let mut st_no_ag = st.clone();
     st_no_ag.agents.clear();
@@ -351,9 +352,6 @@ fn gate_r10_3_layout_thresholds() -> Result<(), String> {
 
     // Real HoverPreview top/bottom inner padding symmetry <= 2.0dp.
     {
-        let _g = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         let mut hover = HoverPreviewSurface::new(true)?;
         let (hw, hh, hbgra) = hover.test_render_bgra(&st, 1.0, &renderer)?;
         let px_at = |x: u32, y: u32| -> [u8; 4] {

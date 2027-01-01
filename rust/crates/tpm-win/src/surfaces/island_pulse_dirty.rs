@@ -259,6 +259,7 @@ mod tests {
 
     #[test]
     fn blend_interior_fades_header_and_preserves_rounded_border() -> Result<(), String> {
+        let _guard = crate::win32_sys::metrics::lock_gui_metrics_test();
         let (pad, cw, ch) = (12u32, 120u32, 60u32);
         let mut dib = DibSurface::new(cw + pad * 2, ch + pad * 2)?;
         for px in dib.pixels_mut().as_chunks_mut::<4>().0 {

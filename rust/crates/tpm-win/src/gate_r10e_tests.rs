@@ -283,6 +283,7 @@ fn g_r10e_2_vector_geometry_silent_sonar_clamps_and_grayscale_distinction() -> R
 
 #[test]
 fn g_r10e_3_shared_micro_buffer_budget_clamps_and_overlay_skip() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::lock_gui_metrics_test();
     assert_eq!(MICRO_BUF_BYTES, 9216);
     assert!(size_of::<PhaseIconSlot>() <= 48);
     let total_extra = MICRO_BUF_BYTES
