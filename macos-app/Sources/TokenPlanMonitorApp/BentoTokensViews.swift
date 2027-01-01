@@ -95,6 +95,9 @@ struct BentoTokensSection: View {
                 }
                 .buttonStyle(.plain)
                 .tpmLinkPointer()
+                .accessibilityLabel("统计区间 \(rangeLabels[idx])")
+                .accessibilityValue(selected ? "已选中" : "未选中")
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Spacer(minLength: 8)
             if let tokS = snapshot.metered?.liveTokS, tokS > 0 {
@@ -231,6 +234,9 @@ struct BentoTokensSection: View {
                         }
                         .buttonStyle(.plain)
                         .tpmLinkPointer()
+                        .accessibilityLabel(row.displayName)
+                        .accessibilityValue(selected ? "已筛选" : "\(row.sourceLabel)，合计 \(TokenFormat.compact(row.dims.total)) Token")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
             }
@@ -293,11 +299,16 @@ struct BentoTokensSection: View {
                     .frame(
                         minWidth: fixedW == nil ? (colCount == 9 ? 170 : 150) : nil,
                         maxWidth: fixedW == nil ? .infinity : fixedW,
+                        minHeight: 24,
                         alignment: cid <= 1 ? .leading : .trailing
                     )
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .tpmLinkPointer()
+                .accessibilityLabel("按\(title)排序")
+                .accessibilityValue(sortColumn == cid ? (sortAscending ? "升序" : "降序") : "未排序")
+                .accessibilityAddTraits(sortColumn == cid ? .isSelected : [])
             }
         }
     }

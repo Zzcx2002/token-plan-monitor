@@ -123,6 +123,9 @@ final class NotchWindowController: NSWindowController {
     private var cancellables: Set<AnyCancellable> = []
     private var lastVisualState: IslandVisualState
     private weak var screenOverride: NSScreen?
+    private var localClickMonitor: Any?
+    private var globalClickMonitor: Any?
+    private var pendingShrinkWorkItem: DispatchWorkItem?
 
     var notchMetrics: ScreenNotchMetrics { stateMachine.notchMetrics }
     var visualState: IslandVisualState { stateMachine.visualState }
@@ -232,12 +235,51 @@ final class NotchWindowController: NSWindowController {
         fatalError("init(coder:) is not supported")
     }
 
+    deinit {
+        pendingShrinkWorkItem?.cancel()
+        if let m = localClickMonitor { NSEvent.removeMonitor(m) }
+        if let m = globalClickMonitor { NSEvent.removeMonitor(m) }
+    }
+
+    private func setOutsideClickMonitors(active: Bool) {
+        if !active {
+            if let m = localClickMonitor { NSEvent.removeMonitor(m); localClickMonitor = nil }
+            if let m = globalClickMonitor { NSEvent.removeMonitor(m); globalClickMonitor = nil }
+            return
+        }
+        guard localClickMonitor == nil && globalClickMonitor == nil else { return }
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, let panel = self.window else { return event }
+            let screenPoint = event.window.map { $0.convertPoint(toScreen: event.locationInWindow) } ?? NSEvent.mouseLocation
+            if !panel.frame.contains(screenPoint) {
+                self.stateMachine.collapseImmediately()
+            }
+            return event
+        }
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let panel = self.window else { return }
+                if !panel.frame.contains(NSEvent.mouseLocation) {
+                    self.stateMachine.collapseImmediately()
+                }
+            }
+        }
+    }
+
     private func bindObservers(store: RuntimeStore) {
         store.$snapshot
             .sink { [weak self] next in
                 guard let self else { return }
                 self.stateMachine.updateSnapshot(next)
-                self.syncPanelGeometryAndVisibility(snapshot: next)
+                if self.pendingShrinkWorkItem == nil {
+                    self.syncPanelGeometryAndVisibility(snapshot: next)
+                }
+            }
+            .store(in: &cancellables)
+
+        stateMachine.$isPinnedExpanded
+            .sink { [weak self] pinned in
+                self?.setOutsideClickMonitors(active: pinned)
             }
             .store(in: &cancellables)
 
@@ -246,9 +288,28 @@ final class NotchWindowController: NSWindowController {
                 guard let self else { return }
                 let prev = self.lastVisualState
                 self.lastVisualState = nextState
-                self.syncPanelGeometryAndVisibility(snapshot: self.stateMachine.snapshot)
-                if prev != nextState && (prev == .expanded || nextState == .expanded) {
-                    self.applyIslandTransition(expanding: nextState == .expanded)
+                self.pendingShrinkWorkItem?.cancel()
+                self.pendingShrinkWorkItem = nil
+                if prev == .expanded && nextState != .expanded {
+                    if MotionMetrics.reduceMotionEnabled() {
+                        self.applyIslandTransition(expanding: false)
+                        self.syncPanelGeometryAndVisibility(snapshot: self.stateMachine.snapshot)
+                    } else {
+                        self.applyIslandTransition(expanding: false)
+                        let item = DispatchWorkItem { [weak self] in
+                            guard let self else { return }
+                            self.pendingShrinkWorkItem = nil
+                            guard self.stateMachine.visualState != .expanded else { return }
+                            self.syncPanelGeometryAndVisibility(snapshot: self.stateMachine.snapshot)
+                        }
+                        self.pendingShrinkWorkItem = item
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: item)
+                    }
+                } else {
+                    self.syncPanelGeometryAndVisibility(snapshot: self.stateMachine.snapshot)
+                    if prev != nextState && nextState == .expanded {
+                        self.applyIslandTransition(expanding: true)
+                    }
                 }
             }
             .store(in: &cancellables)

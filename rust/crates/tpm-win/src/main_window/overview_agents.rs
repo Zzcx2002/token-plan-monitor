@@ -494,6 +494,20 @@ pub(super) fn draw_bot_pill(
         8.0 * scale,
         crate::render::surface_tokens::rgba_color(tok.bg),
     );
+    if crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc
+    {
+        crate::render::canvas::stroke_rounded_rect(
+            pm,
+            x * scale,
+            y * scale,
+            BOT_W * scale,
+            16.0 * scale,
+            8.0 * scale,
+            1.0,
+            crate::render::surface_tokens::rgba_color(tok.fg),
+        );
+    }
     crate::render::icons::draw_bot_glyph(
         pm,
         (x + 7.5) * scale,

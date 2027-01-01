@@ -348,13 +348,12 @@ final class IslandStateMachine: ObservableObject {
     func handleMouseExited() {
         cancelExpandTimer()
         isHovered = false
-        guard visualState == .expanded else { return }
+        guard visualState == .expanded, !isPinnedExpanded else { return }
         cancelCollapseTimer()
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.collapseWorkItem = nil
-            guard !self.isHovered else { return }
-            self.isPinnedExpanded = false
+            guard !self.isHovered, !self.isPinnedExpanded else { return }
             self.visualState = Self.baseState(
                 for: self.snapshot,
                 hasNotch: self.notchMetrics.hasNotch

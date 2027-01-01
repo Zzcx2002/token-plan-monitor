@@ -289,9 +289,9 @@ pub(crate) fn footer_theme_rect(layout: &ShellLayout) -> [f32; 4] {
 pub(crate) fn footer_version_rect(layout: &ShellLayout) -> Option<[f32; 4]> {
     layout.show_expanded_labels().then_some([
         SIDE_NAV_SPEC.pad_x,
-        layout.win_h - 26.0,
+        layout.win_h - 28.0,
         (layout.sidebar_w - 16.0).max(24.0),
-        14.0,
+        24.0,
     ])
 }
 

@@ -3,8 +3,10 @@
 //! Validated Plan route URL interpolation, proxy blacklist checks, and URL canonicalization.
 
 use crate::error::{CoreError, CoreResult};
-use crate::hookup::matrix::PlanCliRouteSpec;
-use crate::hookup::matrix_table::lookup_plan_cli_route;
+use crate::hookup::matrix::{PlanCliRouteSpec, PlanScopeKind};
+use crate::hookup::matrix_table::{
+    bailian_coding_host_for_endpoint, lookup_plan_cli_route, normalize_bailian_coding_endpoint,
+};
 use crate::hookup::targets::{get_hookup_target, CliTarget};
 use crate::hookup::url_util::{
     normalize_single_trailing_dot, split_url, BAILIAN_CODING_HOSTS, BAILIAN_TOKEN_INTL_EXACT_HOST,
@@ -14,6 +16,13 @@ use crate::metered::proxy::router::double_percent_decode;
 use crate::providers::models::validate_region;
 
 pub fn resolve_route_base_url(spec: &PlanCliRouteSpec, region: &str) -> CoreResult<String> {
+    if spec.plan_scope == PlanScopeKind::BailianCoding {
+        let ep = normalize_bailian_coding_endpoint(region)?;
+        let host = bailian_coding_host_for_endpoint(ep);
+        return Ok(spec
+            .official_base_url_tpl
+            .replace("{bailian_coding_host}", host));
+    }
     let candidate = if region.trim().is_empty() {
         spec.plan_scope.default_region()
     } else {

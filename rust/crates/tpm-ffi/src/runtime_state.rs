@@ -154,6 +154,22 @@ impl TpmRuntime {
         } else {
             default_secret_backend_arc()
         };
+        Self::with_vault(data_dir, vault, uses_mock_vault)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test(
+        data_dir: PathBuf,
+        vault: Arc<dyn SecretBackend + Send + Sync>,
+    ) -> Self {
+        Self::with_vault(data_dir, vault, true)
+    }
+
+    fn with_vault(
+        data_dir: PathBuf,
+        vault: Arc<dyn SecretBackend + Send + Sync>,
+        uses_mock_vault: bool,
+    ) -> Self {
         Self {
             data_dir,
             revision: Arc::new(AtomicU64::new(1)),

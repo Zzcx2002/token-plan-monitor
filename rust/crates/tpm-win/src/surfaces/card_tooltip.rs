@@ -58,7 +58,15 @@ pub(crate) fn paint_surface_hover_tooltip(
         return;
     };
     let [tx, ty, tw, th] = spec.rect;
-    let (bg_hex, bd_hex, fg_hex) = if is_dark {
+    let (bg_hex, bd_hex, fg_hex) = if crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc
+    {
+        if is_dark {
+            ("#1D1E24", "#8E94A4", "#FFFFFF")
+        } else {
+            ("#FFFFFF", "#5E626E", "#000000")
+        }
+    } else if is_dark {
         (
             DARK_PALETTE.card_elevated,
             DARK_PALETTE.border,

@@ -109,6 +109,7 @@ pub(crate) fn heatmap_cell_rect(col: usize, row: usize, gx: f32, gy: f32) -> [f3
     ]
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_bento_heatmap(
     pm: &mut PixmapMut<'_>,
@@ -124,6 +125,45 @@ pub(crate) fn render_bento_heatmap(
     is_dark: bool,
     scale: f32,
     palette: &SemanticPalette,
+) -> f32 {
+    render_bento_heatmap_with_currency(
+        pm,
+        texts,
+        hits,
+        dash,
+        expanded,
+        hover_idx,
+        grid_origin_out,
+        origin_x,
+        y,
+        content_w,
+        is_dark,
+        scale,
+        palette,
+        "¥",
+        false,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_bento_heatmap_with_currency(
+    pm: &mut PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    hits: &mut Vec<HitRegion>,
+    dash: &DashboardViewData,
+    expanded: bool,
+    hover_idx: Option<usize>,
+    grid_origin_out: Option<&Cell<Option<(f32, f32)>>>,
+    origin_x: f32,
+    y: f32,
+    content_w: f32,
+    is_dark: bool,
+    scale: f32,
+    palette: &SemanticPalette,
+    currency_symbol: &str,
+    currency_usd: bool,
+    usd_to_cny_rate: Option<rust_decimal::Decimal>,
 ) -> f32 {
     push_text(
         texts,
@@ -220,6 +260,9 @@ pub(crate) fn render_bento_heatmap(
             radius_px,
             scale,
             palette,
+            currency_symbol,
+            currency_usd,
+            usd_to_cny_rate,
         );
     }
 
@@ -375,6 +418,9 @@ fn draw_heatmap_cell(
     radius_px: f32,
     scale: f32,
     palette: &SemanticPalette,
+    currency_symbol: &str,
+    currency_usd: bool,
+    usd_to_cny_rate: Option<rust_decimal::Decimal>,
 ) {
     let (y0, m0, d0) = cell.ymd;
     let date_lbl = format_ymd(y0, m0, d0);
@@ -401,12 +447,18 @@ fn draw_heatmap_cell(
         } else {
             0.0
         };
+        let cost_lbl = crate::main_window::tab_tokens::chart_axis::format_display_cost_with_rate(
+            rust_decimal::Decimal::from_f64_retain(cost_v).unwrap_or_default(),
+            currency_symbol,
+            currency_usd,
+            false,
+            usd_to_cny_rate,
+        );
         vec![
             date_lbl,
             format!(
-                "Token {} · 花费 ¥{:.2}",
-                format_tokens_compact(cell.total_tokens),
-                cost_v
+                "Token {} · 花费 {cost_lbl}",
+                format_tokens_compact(cell.total_tokens)
             ),
             format_requests(cell.requests),
         ]

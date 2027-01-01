@@ -211,8 +211,12 @@ fn island_strictly_14161b_and_byte_identical_across_palettes() -> Result<(), Str
         f0.bgra, f_warm.bgra,
         "island pixels changed under Warm palette"
     );
-    assert_eq!(f0.bgra, f_hc.bgra, "island pixels changed under Hc palette");
-    assert!(count_rgb_bgra(&f0.bgra, (20, 22, 27)) > 1000);
+    assert_ne!(
+        f0.bgra, f_hc.bgra,
+        "HIG-21 requires solid #9AA0B0 border on dark island under Hc palette"
+    );
+    assert!(count_rgb_bgra(&f_hc.bgra, (0x9A, 0xA0, 0xB0)) > 100);
+    assert!(count_rgb_bgra(&f_hc.bgra, (20, 22, 27)) > 1000);
     Ok(())
 }
 

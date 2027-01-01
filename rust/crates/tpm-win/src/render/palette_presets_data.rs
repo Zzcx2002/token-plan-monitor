@@ -56,6 +56,7 @@ pub(super) const BLUE_LIGHT: SemanticPalette = SemanticPalette {
     headroom_critical_start: "#C92A39",
     headroom_critical: "#C92A39",
     headroom_threshold: "#9A4600",
+    button_disabled: "#E2E8F0",
     ..LIGHT_PALETTE
 };
 
@@ -106,6 +107,7 @@ pub(super) const GRAPHITE_LIGHT: SemanticPalette = SemanticPalette {
     headroom_critical_start: "#C92A39",
     headroom_critical: "#C92A39",
     headroom_threshold: "#9A4600",
+    button_disabled: "#E2E8F0",
     ..LIGHT_PALETTE
 };
 
@@ -156,6 +158,7 @@ pub(super) const INDIGO_LIGHT: SemanticPalette = SemanticPalette {
     headroom_critical_start: "#C92A39",
     headroom_critical: "#C92A39",
     headroom_threshold: "#9A4600",
+    button_disabled: "#E2E8F0",
     ..LIGHT_PALETTE
 };
 
@@ -206,6 +209,7 @@ pub(super) const TEAL_LIGHT: SemanticPalette = SemanticPalette {
     headroom_critical_start: "#C92A39",
     headroom_critical: "#C92A39",
     headroom_threshold: "#9A4600",
+    button_disabled: "#E2E8F0",
     ..LIGHT_PALETTE
 };
 
@@ -256,6 +260,7 @@ pub(super) const WARM_LIGHT: SemanticPalette = SemanticPalette {
     headroom_critical_start: "#C22736",
     headroom_critical: "#C22736",
     headroom_threshold: "#8F4200",
+    button_disabled: "#E2E8F0",
     ..LIGHT_PALETTE
 };
 
@@ -319,5 +324,11 @@ pub(super) const HC_LIGHT: SemanticPalette = SemanticPalette {
     headroom_critical_start: "#A61B29",
     headroom_critical: "#A61B29",
     headroom_threshold: "#783500",
+    success: "#094A22",
+    sec_btn_disabled_fg: "#353840",
+    sec_btn_border: "#5E626E",
+    danger_border: "#7F1D1D",
+    warning_border: "#7C2D12",
+    button_disabled: "#E2E4EB",
     ..LIGHT_PALETTE
 };

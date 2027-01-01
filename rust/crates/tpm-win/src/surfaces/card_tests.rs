@@ -45,7 +45,7 @@ fn card_chrome_alignment_no_ghost_footer_and_hover_reset() -> Result<(), String>
     assert_eq!(h(card.width_dp - 2.0, 12.0), CardHitAction::None);
     assert_eq!(h(card.width_dp - 8.0, 12.0), CardHitAction::ThemeToggle);
     assert!(card.set_hover(px(g.dot_cx), px(14.0)) && card.clear_hover());
-    assert_eq!(card_chrome_layout(280.0, 148.0, 1.0).pager_w, 36.0);
+    assert_eq!(card_chrome_layout(280.0, 148.0, 1.0).pager_w, 48.0);
     let g320 = card_chrome_layout(320.0, 148.0, 1.0);
     assert_eq!(g320.theme_left - (g320.pager_x + g320.pager_w), 76.0);
     card.on_size(px(280.0), px(140.0), &state, &renderer);

@@ -280,7 +280,7 @@ import Testing
         #expect(menu.items[2].title == "设置…")
         #expect(menu.items[2].keyEquivalent == ",")
         #expect(menu.items[3].isSeparatorItem)
-        #expect(menu.items[4].title == "退出 Token Plan Monitor")
+        #expect(menu.items[4].title == "退出")
         #expect(menu.items[4].keyEquivalent == "q")
     }
 }

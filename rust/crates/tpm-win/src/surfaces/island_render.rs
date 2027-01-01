@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use tiny_skia::Color;
-use tpm_core::presentation::{mix_rgb, DARK_PALETTE};
+use tpm_core::presentation::mix_rgb;
 
 use super::island::draw_expanded_header;
 use super::island_geom::{
@@ -129,7 +129,9 @@ pub(super) fn render_island_frame_morphed(
     renderer: &SharedRenderer,
 ) -> Result<(), String> {
     let is_dark = true;
-    let pal = &DARK_PALETTE;
+    let pid = crate::render::palette_presets::palette_id_for_state(state);
+    let _palette_guard = crate::render::palette_presets::PaletteFrameGuard::enter(pid);
+    let pal = crate::render::palette_presets::resolve_palette_preset(true, pid);
     let s = scale as f32;
     let cw = dp_to_px(w_dp, scale) as u32;
     let ch = dp_to_px(h_dp, scale) as u32;
@@ -174,11 +176,15 @@ pub(super) fn render_island_frame_morphed(
             };
             let bg_col = rgb_color(bg_rgb, 255);
             let border_col = if sa <= 0.01 {
-                let mut b = ISLAND_SOFT.outer_border;
-                if pressed {
-                    b[3] = b[3].saturating_add(36);
+                if pid == crate::state_dashboard::PaletteId::Hc {
+                    Color::from_rgba8(0x9A, 0xA0, 0xB0, 255)
+                } else {
+                    let mut b = ISLAND_SOFT.outer_border;
+                    if pressed {
+                        b[3] = b[3].saturating_add(36);
+                    }
+                    rgba_color(b)
                 }
-                rgba_color(b)
             } else {
                 let b_rgb = mix_rgb((255, 255, 255), hex_rgb(pal.accent), sa);
                 let ba = (f32::from(ISLAND_SOFT.outer_border[3]) + 200.0 * sa)

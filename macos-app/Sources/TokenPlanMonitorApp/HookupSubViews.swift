@@ -63,8 +63,6 @@ struct HookupDiffPreviewPanel: View {
             Group {
                 if previewRendering {
                     lineStack
-                        .frame(maxHeight: 180, alignment: .top)
-                        .clipped()
                 } else {
                     ScrollView {
                         lineStack
@@ -120,9 +118,27 @@ struct HookupSourceSelectorsView: View {
     @ObservedObject var store: HookupStore
     let theme: ResolvedTheme
 
+    static func accountPickerOptions(
+        configuredAccounts: [PlanAccountConfigModel],
+        selectedAccountId: String
+    ) -> [(id: String, label: String)] {
+        var options: [(id: String, label: String)] = configuredAccounts.map { acc in
+            let label = acc.label.isEmpty ? acc.accountId : "\(acc.label) (\(acc.accountId))"
+            return (id: acc.accountId, label: label)
+        }
+        if !configuredAccounts.contains(where: { $0.accountId == selectedAccountId }) {
+            options.append((id: selectedAccountId, label: "未配置（默认模板）"))
+        }
+        return options
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !store.configuredAccounts.isEmpty {
+                let options = Self.accountPickerOptions(
+                    configuredAccounts: store.configuredAccounts,
+                    selectedAccountId: store.accountId
+                )
                 HStack(spacing: 8) {
                     Text("当前账号")
                         .font(.system(size: 12, weight: .medium))
@@ -136,9 +152,8 @@ struct HookupSourceSelectorsView: View {
                             }
                         }
                     )) {
-                        ForEach(store.configuredAccounts, id: \.accountId) { acc in
-                            let label = acc.label.isEmpty ? acc.accountId : "\(acc.label) (\(acc.accountId))"
-                            Text(label).tag(acc.accountId)
+                        ForEach(options, id: \.id) { opt in
+                            Text(opt.label).tag(opt.id)
                         }
                     }
                     .labelsHidden()
@@ -167,6 +182,9 @@ struct HookupSourceSelectorsView: View {
                 }
             }
             .accessibilityIdentifier("hookup_plan_scope_selector")
+            if store.provider == "bailian" && store.planScope == "coding_plan" {
+                BailianCodingEndpointSelectorView(store: store, theme: theme)
+            }
         }
     }
 
@@ -188,13 +206,17 @@ struct HookupSourceSelectorsView: View {
                         .foregroundStyle(selected ? theme.tokens.buttonText.color : theme.tokens.text.color)
                         .lineLimit(1)
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
+                        .frame(minHeight: 24)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(selected ? theme.tokens.buttonFill.color : theme.tokens.well.color)
                         )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("套餐范围 \(item.title)")
+                .accessibilityValue(selected ? "已选中" : "未选中")
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
     }
@@ -209,13 +231,17 @@ struct HookupSourceSelectorsView: View {
                 .foregroundStyle(selected ? theme.tokens.buttonText.color : theme.tokens.text.color)
                 .lineLimit(1)
                 .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .frame(minHeight: 24)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(selected ? theme.tokens.buttonFill.color : theme.tokens.well.color)
                 )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("套餐来源 \(title)")
+        .accessibilityValue(selected ? "已选中" : "未选中")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

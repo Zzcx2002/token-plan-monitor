@@ -199,3 +199,45 @@ fn all_12_presets_pass_dashboard_v2_wcag_aa_and_hc_aaa() -> Result<(), &'static 
     }
     Ok(())
 }
+
+#[test]
+fn hig23_hc_overrides_and_disabled_primary_buttons_meet_wcag() -> Result<(), &'static str> {
+    let std_l_off = SOFT_MAIN_LIGHT.toggle_off_track;
+    assert!(wcag_contrast_rgb((std_l_off[0], std_l_off[1], std_l_off[2]), (255, 255, 255)) >= 3.0);
+    for (is_dark, card_hex) in [(false, "#FFFFFF"), (true, "#1D1E24")] {
+        let p = resolve_palette_preset(is_dark, PaletteId::Hc);
+        let card = parse_hex_rgb(card_hex).ok_or("card")?;
+        for (lbl, fg) in [
+            ("success", p.success),
+            ("sec_btn_disabled_fg", p.sec_btn_disabled_fg),
+        ] {
+            let r = wcag_contrast_rgb(parse_hex_rgb(fg).ok_or(lbl)?, card);
+            assert!(r >= 7.0, "hc {is_dark} {lbl} {fg}: {r:.2} < 7.0");
+        }
+        for (lbl, bd) in [
+            ("danger_border", p.danger_border),
+            ("warning_border", p.warning_border),
+            ("sec_btn_border", p.sec_btn_border),
+        ] {
+            let r = wcag_contrast_rgb(parse_hex_rgb(bd).ok_or(lbl)?, card);
+            assert!(r >= 4.5, "hc {is_dark} {lbl} {bd}: {r:.2} < 4.5");
+        }
+        let sb = resolve_sidebar_tokens(is_dark, PaletteId::Hc);
+        let sm = resolve_soft_main_tokens(is_dark, PaletteId::Hc);
+        assert!(wcag_contrast_rgb(rgb_tuple(sm.toggle_off_track), card) >= 4.5);
+        assert!(wcag_contrast_rgb(rgb_tuple(sb.divider), card) >= 4.5);
+        let (dbg, dfg) = resolve_disabled_primary_btn_colors(is_dark, PaletteId::Hc);
+        assert!(wcag_contrast_hex(dfg, dbg).ok_or("hc dis")? >= 7.0);
+        let (sbg, sfg) = resolve_disabled_primary_btn_colors(is_dark, PaletteId::Blue);
+        assert!(wcag_contrast_hex(sfg, sbg).ok_or("std dis")? >= 4.5);
+    }
+    assert!(wcag_contrast_hex("#064E49", "#DDF3F1").ok_or("botL")? >= 7.0);
+    assert!(wcag_contrast_hex("#7CF4FF", "#0F2A2E").ok_or("botD")? >= 7.0);
+    assert!(wcag_contrast_hex("#6B2F04", "#FEF3C7").ok_or("ambL")? >= 7.0);
+    assert!(wcag_contrast_hex("#FFD27D", "#2A1E08").ok_or("ambD")? >= 7.0);
+    assert!(wcag_contrast_hex("#083EA0", "#E6EEFF").ok_or("ddL")? >= 7.0);
+    assert!(wcag_contrast_hex("#93D5FF", "#132238").ok_or("ddD")? >= 7.0);
+    assert!(wcag_contrast_hex("#0D4F26", "#E3F4E9").ok_or("savL")? >= 7.0);
+    assert!(wcag_contrast_hex("#86EFAC", "#162E20").ok_or("savD")? >= 7.0);
+    Ok(())
+}

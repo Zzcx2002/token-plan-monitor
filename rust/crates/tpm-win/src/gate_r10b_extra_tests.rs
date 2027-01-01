@@ -318,6 +318,7 @@ fn h4_vault_saved_row_clears_input_top_border_by_at_least_4dp() {
             masked_hint: Some("sk-a•••f2c"),
             clear_slot_kind: Some(2),
             clear_armed: false,
+            vault_error_zh: None,
         };
         let _ = draw_vault_edit_field(
             &mut pm.as_mut(),

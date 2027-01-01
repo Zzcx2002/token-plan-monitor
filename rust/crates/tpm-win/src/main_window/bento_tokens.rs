@@ -8,7 +8,7 @@ use rust_decimal::Decimal;
 use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
-use crate::main_window::bento_heatmap::render_bento_heatmap;
+use crate::main_window::bento_heatmap::render_bento_heatmap_with_currency;
 use crate::main_window::bento_tokens_kpi::render_kpi_grid;
 use crate::main_window::bento_tokens_share::{display_label_for_key, render_bento_share_card};
 use crate::main_window::bento_tokens_table::render_attribution_card;
@@ -104,6 +104,7 @@ pub(crate) struct KpiTileData {
     pub delta: String,
     pub has_delta: bool,
     pub sub: String,
+    pub sub_compact: Option<String>,
     pub spark: MiniSparkline,
 }
 
@@ -224,6 +225,15 @@ pub(crate) fn build_kpi_tiles(
     };
 
     let sym = state.metered.currency_symbol.as_str();
+    let fmt_cost = |val: Decimal| {
+        crate::main_window::tab_tokens::chart_axis::format_display_cost_with_rate(
+            val,
+            sym,
+            ts.currency_usd,
+            false,
+            state.metered.usd_to_cny_rate,
+        )
+    };
     let cost_sub = if filtered_active {
         if let Some(b) = dash
             .hero
@@ -243,7 +253,7 @@ pub(crate) fn build_kpi_tiles(
         format!("日预算已用 {p:.1}%")
     } else if win.is_some_and(|w| w.daily_avg_cost > Decimal::ZERO) {
         let avg = win.map(|w| w.daily_avg_cost).unwrap_or_default();
-        format!("日均 {}", crate::surfaces::format_cost(sym, avg, true))
+        format!("日均 {}", fmt_cost(avg))
     } else {
         "日预算未设置".to_string()
     };
@@ -275,14 +285,16 @@ pub(crate) fn build_kpi_tiles(
             delta: format_delta_label(d_tok),
             has_delta: d_tok.is_some(),
             sub: avg_tok_sub,
+            sub_compact: None,
             spark: spark_of(win.map(|w| w.spark_tokens), &trend_spark),
         },
         KpiTileData {
             title: "估算花费",
-            value: crate::surfaces::format_cost(sym, cost, true),
+            value: fmt_cost(cost),
             delta: format_delta_label(d_cost),
             has_delta: d_cost.is_some(),
             sub: cost_sub,
+            sub_compact: None,
             spark: spark_of(win.map(|w| w.spark_cost), &cost_spark_fallback),
         },
         KpiTileData {
@@ -293,8 +305,13 @@ pub(crate) fn build_kpi_tiles(
             sub: format!(
                 "缓存读 {} · 节省 {}",
                 format_tokens_compact(dims_for_hit.cache_read),
-                crate::surfaces::format_cost(sym, saved_cost, true)
+                fmt_cost(saved_cost)
             ),
+            sub_compact: Some(format!(
+                "读 {} · 省 {}",
+                format_tokens_compact(dims_for_hit.cache_read),
+                fmt_cost(saved_cost)
+            )),
             spark: spark_of(win.map(|w| w.spark_cache_hit), &cache_spark_fallback),
         },
         KpiTileData {
@@ -303,6 +320,7 @@ pub(crate) fn build_kpi_tiles(
             delta: format_delta_label(d_mod),
             has_delta: d_mod.is_some(),
             sub: active_sub,
+            sub_compact: None,
             spark: spark_of(win.map(|w| w.spark_activity), &trend_spark),
         },
     ]
@@ -452,7 +470,7 @@ pub(crate) fn render_bento_tokens(
         pm, texts, hits, state, ts, origin_x, y, content_w, scale, is_dark, pid, palette,
     );
 
-    render_bento_heatmap(
+    render_bento_heatmap_with_currency(
         pm,
         texts,
         hits,
@@ -466,5 +484,8 @@ pub(crate) fn render_bento_tokens(
         is_dark,
         scale,
         palette,
+        &state.metered.currency_symbol,
+        ts.currency_usd,
+        state.metered.usd_to_cny_rate,
     )
 }

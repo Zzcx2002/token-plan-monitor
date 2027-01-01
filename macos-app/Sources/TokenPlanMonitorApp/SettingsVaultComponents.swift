@@ -37,6 +37,10 @@ final class VaultKeyFieldModel: ObservableObject {
     @Published private(set) var contextKey: String = ""
 
     var autoLockInterval: TimeInterval = 30
+    var relockSleeper: @MainActor (TimeInterval) async throws -> Void = { interval in
+        let nanoseconds = UInt64(max(0.0, interval) * 1_000_000_000)
+        try await Task.sleep(nanoseconds: nanoseconds)
+    }
     private var relockTask: Task<Void, Never>?
     private(set) var clearConfirmCount = 0
     private(set) var clearCancelCount = 0
@@ -153,9 +157,13 @@ final class VaultKeyFieldModel: ObservableObject {
     private func scheduleRelockTimer() {
         cancelRelockTimer()
         let interval = max(0.05, autoLockInterval)
+        let sleeper = relockSleeper
         relockTask = Task { @MainActor [weak self] in
-            let nanoseconds = UInt64(interval * 1_000_000_000)
-            try? await Task.sleep(nanoseconds: nanoseconds)
+            do {
+                try await sleeper(interval)
+            } catch {
+                return
+            }
             guard !Task.isCancelled else { return }
             self?.handleTimeout()
         }
@@ -190,7 +198,7 @@ struct SavedBadgeView: View {
             {
                 Text(suffix)
                     .font(.system(size: 11, weight: .medium).monospaced())
-                    .foregroundStyle(tokens.foreground.color.opacity(0.88))
+                    .foregroundStyle(tokens.foreground.color)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -204,7 +212,7 @@ struct SavedBadgeView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(
-                    tokens.hasBorder ? tokens.foreground.color.opacity(0.8) : Color.clear,
+                    tokens.hasBorder ? tokens.foreground.color : Color.clear,
                     lineWidth: 1
                 )
         )
@@ -269,7 +277,7 @@ struct ClearConfirmBar: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(
-                        tokens.hasBorder ? tokens.text.color.opacity(0.85) : Color.clear,
+                        tokens.hasBorder ? tokens.text.color : Color.clear,
                         lineWidth: 1
                     )
             )
@@ -300,7 +308,7 @@ struct ClearConfirmBar: View {
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
-                    tokens.hasBorder ? tokens.text.color.opacity(0.65) : Color.clear,
+                    tokens.hasBorder ? tokens.text.color : Color.clear,
                     lineWidth: 1
                 )
         )
@@ -333,13 +341,13 @@ struct DraftRevealToggle: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .strokeBorder(
-                            theme.tokens.wellBorder.color.opacity(model.canReveal ? 0.9 : 0.65),
+                            model.canReveal ? theme.tokens.wellBorder.color : theme.tokens.progressTrack.color,
                             lineWidth: 1
                         )
                 )
         }
         .buttonStyle(.plain)
-        .allowsHitTesting(model.canReveal)
+        .disabled(!model.canReveal)
         .accessibilityLabel(model.revealed ? VaultUXTokens.hideLabel : VaultUXTokens.revealLabel)
     }
 }
@@ -379,6 +387,9 @@ struct VaultKeyFieldView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .buttonStyle(.plain)
                     .foregroundStyle(VaultUXTokens.clearConfirm(for: theme.mode).text.color)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("清除 \(label)")
                 }
             }
             if model.saved {
@@ -430,6 +441,12 @@ struct VaultKeyFieldView: View {
                             .font(.system(size: 12))
                             .foregroundStyle(theme.tokens.text.color)
                             .padding(.horizontal, 10)
+                            .accessibilityLabel(label)
+                            .accessibilityValue(
+                                model.draft.isEmpty
+                                    ? (model.saved ? "已安全保存" : "未填写")
+                                    : (model.revealed ? "正在显示草稿" : "已输入草稿")
+                            )
                             .focused($focused)
                             .onChange(of: focused) { _, isFocused in
                                 if !isFocused {

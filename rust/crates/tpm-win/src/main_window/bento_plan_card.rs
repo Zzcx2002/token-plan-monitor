@@ -106,8 +106,17 @@ pub(crate) fn bento_plan_card_height(acc: &PlanAccountView) -> f32 {
     } else {
         acc.windows.iter().map(window_row_step).sum()
     };
+    let err_h = if acc
+        .last_error
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        24.0
+    } else {
+        0.0
+    };
     let extra_single = if acc.windows.len() == 1 { 24.0 } else { 0.0 };
-    72.0 + rows_h + extra_single
+    72.0 + err_h + rows_h + extra_single
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -209,6 +218,55 @@ pub(crate) fn render_bento_plan_card(
         );
     }
     let mut wy = y + 42.0;
+    if let Some(err_msg) = acc
+        .last_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let ew = (w - 24.0).max(40.0);
+        fill_rounded_rect(
+            pm,
+            (x + 12.0) * scale,
+            wy * scale,
+            ew * scale,
+            20.0 * scale,
+            6.0 * scale,
+            hex_color(palette.status_error_tint, 255),
+        );
+        if pid == PaletteId::Hc {
+            crate::render::canvas::stroke_rounded_rect(
+                pm,
+                (x + 12.0) * scale,
+                wy * scale,
+                ew * scale,
+                20.0 * scale,
+                6.0 * scale,
+                1.0,
+                hex_color(palette.danger_border, 255),
+            );
+        }
+        push_text(
+            texts,
+            fit_dp(err_msg, (ew - 16.0).max(24.0), 10.0),
+            x + 20.0,
+            wy + 3.0,
+            (ew - 16.0).max(24.0),
+            14.0,
+            TextRole::BodyMedium,
+            10.0,
+            palette.status_error_text,
+        );
+        hits.push(HitRegion {
+            x: x + 12.0,
+            y: wy,
+            w: ew,
+            h: 20.0,
+            action: HitAction::None,
+            tooltip: Some(vec![err_msg.to_string()]),
+        });
+        wy += 24.0;
+    }
     for (wi, win) in acc.windows.iter().enumerate() {
         let step = window_row_step(win);
         let rem = (100.0 - win.used_percent).clamp(0.0, 100.0);
@@ -299,6 +357,7 @@ pub(crate) fn render_bento_plan_card(
     // Single-window summary footer avoids empty gap when paired beside multi-window cards.
     if acc.windows.len() == 1 {
         let win = &acc.windows[0];
+        let rem = (100.0 - win.used_percent).clamp(0.0, 100.0);
         let sy = y + h - 54.0;
         fill_rounded_rect(
             pm,
@@ -313,8 +372,14 @@ pub(crate) fn render_bento_plan_card(
             format!("单窗口摘要 · {proj}")
         } else if !win.reset_label.trim().is_empty() && win.reset_label.trim() != "—" {
             format!("单窗口摘要 · 周期重置 {}", win.reset_label.trim())
+        } else if rem <= 0.5 || win.tone == "error" {
+            "单窗口摘要 · 已耗尽".to_string()
+        } else if rem < 15.0 || win.tone == "warning" {
+            "单窗口摘要 · 余量偏紧".to_string()
+        } else if rem < 30.0 {
+            "单窗口摘要 · 需关注余量".to_string()
         } else {
-            "单窗口摘要 · 当前余量健康".to_string()
+            "单窗口摘要 · 余量充沛".to_string()
         };
         push_text(
             texts,

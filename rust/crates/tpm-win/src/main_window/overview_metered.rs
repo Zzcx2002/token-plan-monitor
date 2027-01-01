@@ -180,7 +180,14 @@ pub(super) fn render_metered_overview_card(
             (y + 21.0) * scale,
             9.0 * scale,
             ov.metered_expanded,
-            hex_color(palette.text_secondary, 255),
+            hex_color(
+                if ov.metered_expanded {
+                    palette.button_text
+                } else {
+                    palette.text_secondary
+                },
+                255,
+            ),
         );
     }
     if ov.metered_expanded && model_n > 0 {

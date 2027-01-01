@@ -11,8 +11,12 @@ use crate::hookup::batch::BATCH_CLI_ORDER;
 use crate::hookup::catalog_cache::load_models_cache;
 use crate::hookup::catalog_parse::static_fallback_models;
 use crate::hookup::diff_preview::mask_secret_for_display;
-use crate::hookup::matrix::{lookup_plan_cli_route, resolve_route_base_url, PlanScopeKind};
+use crate::hookup::matrix::{
+    lookup_plan_cli_route, normalize_bailian_coding_endpoint, resolve_route_base_url,
+    PlanScopeKind, BAILIAN_CODING_ENDPOINT_CN, BAILIAN_CODING_QUOTA_BEIJING_ONLY_HINT,
+};
 use crate::hookup::openclaw_cli::DEFAULT_OPENCLAW_AGENT_ID;
+use crate::hookup::prefs::{load_hookup_prefs_file, read_bailian_coding_endpoint_pref};
 use crate::hookup::probe::{resolve_home, HookupEnv};
 use crate::hookup::probe_auth::zeroize_string;
 use crate::hookup::targets::get_hookup_target;
@@ -63,6 +67,7 @@ pub struct HookupResolveContextRequest {
     pub cli_targets: Vec<String>,
     pub openclaw_agent_id: Option<String>,
     pub home_override: Option<String>,
+    pub bailian_coding_endpoint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +93,9 @@ pub struct HookupResolveContext {
     pub default_model: String,
     pub known_allowlist: Vec<String>,
     pub resolved_targets: Vec<ResolvedHookupTarget>,
+    pub bailian_coding_endpoint: Option<String>,
+    pub quota_region_hint_zh: Option<String>,
+    pub prefs_warning_zh: Option<String>,
 }
 
 fn env_override_used_for(cli: &str, env: &HookupEnv) -> Option<String> {
@@ -176,12 +184,52 @@ pub fn resolve_hookup_context_with_env<B: SecretBackend + ?Sized>(
 ) -> CoreResult<HookupResolveContext> {
     let kind = resolve_plan_scope_kind(&req.provider, &req.plan_scope, req.is_team)?;
     let slug = kind.canonical_scope_slug();
-    let eff_region = req
-        .region
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| kind.default_region());
+    let mut prefs_warning_zh: Option<String> = None;
+    let (eff_region, bailian_coding_endpoint, quota_region_hint_zh) =
+        if kind == PlanScopeKind::BailianCoding {
+            let ep = if let Some(raw) = req
+                .bailian_coding_endpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                normalize_bailian_coding_endpoint(raw)?.to_string()
+            } else if let Some(raw) = req
+                .region
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                normalize_bailian_coding_endpoint(raw)?.to_string()
+            } else if let Some(dir) = data_dir {
+                match load_hookup_prefs_file(dir) {
+                    Ok(pf) => read_bailian_coding_endpoint_pref(&pf).to_string(),
+                    Err(err) => {
+                        prefs_warning_zh = Some(format!(
+                            "读取 hookup_prefs.json 失败（已回退国内默认节点）：{}",
+                            err.to_user_zh()
+                        ));
+                        BAILIAN_CODING_ENDPOINT_CN.to_string()
+                    }
+                }
+            } else {
+                BAILIAN_CODING_ENDPOINT_CN.to_string()
+            };
+            (
+                ep.clone(),
+                Some(ep),
+                Some(BAILIAN_CODING_QUOTA_BEIJING_ONLY_HINT.to_string()),
+            )
+        } else {
+            let r = req
+                .region
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| kind.default_region())
+                .to_string();
+            (r, None, None)
+        };
     let oc_agent = req
         .openclaw_agent_id
         .as_deref()
@@ -220,7 +268,7 @@ pub fn resolve_hookup_context_with_env<B: SecretBackend + ?Sized>(
         .ok_or_else(|| CoreError::Validation("未找到对应的套餐路由规则".to_string()))?;
     let default_model = claude_spec.default_model.to_string();
     let key_pool_hint = claude_spec.key_pool_hint.to_string();
-    let cache_url_key = resolve_route_base_url(claude_spec, eff_region).unwrap_or_default();
+    let cache_url_key = resolve_route_base_url(claude_spec, &eff_region).unwrap_or_default();
     let known_allowlist = load_allowlist(kind.provider(), &default_model, &cache_url_key, data_dir);
 
     let mut resolved_targets = Vec::with_capacity(targets_list.len());
@@ -228,7 +276,7 @@ pub fn resolve_hookup_context_with_env<B: SecretBackend + ?Sized>(
         let target_spec = get_hookup_target(cli_id)?;
         let route_spec = lookup_plan_cli_route(kind, cli_id)
             .ok_or_else(|| CoreError::Validation(format!("未找到 {cli_id} 的套餐路由规则")))?;
-        let base_url = resolve_route_base_url(route_spec, eff_region)?;
+        let base_url = resolve_route_base_url(route_spec, &eff_region)?;
         let (cfg_path, oc_paths) = env
             .resolve_target_path(cli_id, home, oc_agent)
             .map_err(CoreError::Validation)?;
@@ -266,6 +314,9 @@ pub fn resolve_hookup_context_with_env<B: SecretBackend + ?Sized>(
         default_model,
         known_allowlist,
         resolved_targets,
+        bailian_coding_endpoint,
+        quota_region_hint_zh,
+        prefs_warning_zh,
     })
 }
 

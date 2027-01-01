@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "default_wave_scope": "dual-h2",
+  "max_release_win_bytes": 6134169,
+  "loc": {
+    "soft_limit": 600,
+    "max_over_600": 3,
+    "hard_limit": 2000,
+    "scan_roots": [
+      { "dir": "rust/crates", "glob": "*.rs", "label": "rust" },
+      { "dir": "macos-app/Sources", "glob": "*.swift", "label": "swift" },
+      { "dir": "macos-app/Tests", "glob": "*.swift", "label": "swift" }
+    ]
+  },
+  "permanent_blacklist": [
+    "rust/Cargo.toml",
+    "rust/Cargo.lock",
+    "rust/.cargo/config.toml",
+    "rust/crates/tpm-core/Cargo.toml",
+    "rust/crates/tpm-win/Cargo.toml",
+    "rust/crates/tpm-ffi/Cargo.toml",
+    "rust/crates/tpm-core/src/schema/config.rs",
+    "rust/crates/tpm-core/src/vault/slots.rs",
+    "rust/crates/tpm-core/src/ledger/ddl.rs",
+    "rust/crates/tpm-core/src/agent/grouping_format.rs",
+    "rust/crates/tpm-core/src/agent/grouping.rs",
+    "rust/crates/tpm-core/src/presentation/agent_labels.rs",
+    "rust/crates/tpm-oracle/**",
+    "rust/scripts/verify_release_gates.ps1",
+    "site/**",
+    "README*.md",
+    "docs/**",
+    "src/token_plan_monitor/**",
+    "src/**",
+    "assets/brand_icons/**",
+    "assets/design-tokens.json",
+    ".github/workflows/pages.yml",
+    ".github/workflows/release.yml"
+  ],
+  "wave_scopes": {
+    "dual-h2": [],
+    "dual-h1": [
+      "assets/**"
+    ],
+    "win-only": [
+      "assets/app.*",
+      "rust/crates/tpm-core/src/vault/slots_hookup.rs",
+      "macos-app/**"
+    ],
+    "macos-only": [
+      "assets/app.*",
+      "rust/crates/tpm-core/src/vault/slots_hookup.rs",
+      "rust/crates/tpm-win/**"
+    ],
+    "macos-m2": [
+      "assets/app.*",
+      "rust/crates/tpm-core/src/vault/slots_hookup.rs",
+      "rust/crates/tpm-win/**"
+    ],
+    "strict": [
+      "assets/**",
+      "rust/crates/tpm-core/src/vault/slots_hookup.rs",
+      "macos-app/**",
+      "rust/crates/tpm-win/**"
+    ]
+  },
+  "scope_aliases": {
+    "win": "win-only"
+  },
+  "authorized_ignores": [
+    {
+      "path": "rust/crates/tpm-win/src/main_window/r11_bento_render_tests.rs",
+      "attribute": "#[ignore = \"bench-harness: D1-P2-04 wall-clock timing gate\"]"
+    }
+  ],
+  "ffi_abi": {
+    "header_path": "rust/crates/tpm-ffi/include/tpm_ffi.h",
+    "abi_version": 2,
+    "prod_symbols": [
+      "tpm_ffi_abi_version",
+      "tpm_runtime_new",
+      "tpm_runtime_free",
+      "tpm_runtime_scope_hash",
+      "tpm_runtime_snapshot_json",
+      "tpm_runtime_register_callback",
+      "tpm_runtime_refresh",
+      "tpm_str_free",
+      "tpm_runtime_start",
+      "tpm_runtime_stop",
+      "tpm_runtime_dispatch_json",
+      "tpm_runtime_vault_write_json",
+      "tpm_runtime_cli_agent_hook",
+      "tpm_runtime_self_check_json"
+    ],
+    "probe_symbols": [
+      "tpm_ffi_catch_unwind_probe",
+      "tpm_runtime_inject_panic",
+      "tpm_ffi_active_allocations"
+    ],
+    "runtime_no_serialize_dir": "rust/crates/tpm-core/src/runtime",
+    "glass_effect_allowed_path": "macos-app/Sources/TokenPlanMonitorApp/GlassSurfaceHelper.swift"
+  }
+}

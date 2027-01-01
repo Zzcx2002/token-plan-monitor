@@ -29,6 +29,7 @@ fn target_font_px_rounds_12dp_scale() {
 
 #[test]
 fn clip_left_px_hides_overlapping_fields_and_preserves_defaults() {
+    let _guard = crate::win32_sys::metrics::lock_gui_metrics_test();
     let mut host = EditHost::new();
     assert_eq!(host.clip_left_px, None);
     host.set_clip_left_px(Some(56));
@@ -73,6 +74,7 @@ fn clip_left_px_hides_overlapping_fields_and_preserves_defaults() {
 
 #[test]
 fn overlay_occlusion_hides_intersecting_specs_and_tracks_focus() {
+    let _guard = crate::win32_sys::metrics::lock_gui_metrics_test();
     let mut s_hit = sample_spec(100, 120, 24, true);
     s_hit.id = 10;
     let mut s_miss = sample_spec(300, 120, 24, true);
@@ -101,6 +103,7 @@ fn overlay_occlusion_hides_intersecting_specs_and_tracks_focus() {
 
 #[test]
 fn take_restored_overlay_focus_clears_when_scrolled_off() {
+    let _guard = crate::win32_sys::metrics::lock_gui_metrics_test();
     let mut s = sample_spec(100, 120, 24, true);
     s.id = 10;
     let overlay = [[150, 45, 80, 30]];

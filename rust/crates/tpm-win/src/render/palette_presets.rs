@@ -4,6 +4,7 @@
 //! `SemanticPalette.name` stays strictly `"light"` or `"dark"` across all 12 entries.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tpm_core::presentation::SemanticPalette;
 
@@ -18,10 +19,27 @@ mod data_dark;
 mod tokens;
 
 pub use self::tokens::{
-    resolve_card_outer_border_rgb, resolve_chart_colors, resolve_heatmap_colors, resolve_l0_bottom,
-    resolve_quota_window_color, resolve_sidebar_tokens, resolve_soft_main_tokens,
-    resolve_soft_tint, resolve_tier_badge_colors,
+    resolve_card_outer_border_rgb, resolve_chart_colors, resolve_disabled_primary_btn_colors,
+    resolve_heatmap_colors, resolve_l0_bottom, resolve_quota_window_color, resolve_sidebar_tokens,
+    resolve_soft_main_tokens, resolve_soft_tint, resolve_tier_badge_colors,
 };
+
+static OS_HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
+static OS_REDUCE_TRANSPARENCY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_os_accessibility(high_contrast: bool, reduce_transparency: bool) {
+    OS_HIGH_CONTRAST.store(high_contrast, Ordering::Relaxed);
+    OS_REDUCE_TRANSPARENCY.store(reduce_transparency, Ordering::Relaxed);
+}
+
+pub fn os_high_contrast() -> bool {
+    OS_HIGH_CONTRAST.load(Ordering::Relaxed)
+}
+
+#[allow(dead_code)]
+pub fn os_reduce_transparency() -> bool {
+    OS_REDUCE_TRANSPARENCY.load(Ordering::Relaxed)
+}
 
 thread_local! {
     static ACTIVE_PALETTE_ID: Cell<PaletteId> = const { Cell::new(PaletteId::Blue) };
@@ -40,10 +58,16 @@ impl Drop for PaletteFrameGuard {
 }
 
 pub(crate) fn active_frame_palette() -> PaletteId {
+    if os_high_contrast() {
+        return PaletteId::Hc;
+    }
     ACTIVE_PALETTE_ID.with(Cell::get)
 }
 
 pub fn palette_id_for_state(state: &ViewState) -> PaletteId {
+    if os_high_contrast() {
+        return PaletteId::Hc;
+    }
     state
         .m3
         .as_ref()

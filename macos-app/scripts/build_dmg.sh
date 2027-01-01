@@ -141,6 +141,7 @@ codesign --verify --deep --strict "$STAGING_APP"
 echo "CODESIGN_STRICT=OK"
 
 # 7) Stage /Applications symlink and build compressed UDZO DMG atomically.
+# D1-P2-02: capability-probe diskutil image (macOS 26/27) and fall back to hdiutil (macos-15).
 ln -s /Applications "$STAGING_DIR/Applications"
 mkdir -p "$OUT_DIR"
 DMG_TMP="$OUT_DIR/TokenPlanMonitor-arm64.tmp.dmg"
@@ -149,7 +150,22 @@ SHA_TMP="$OUT_DIR/TokenPlanMonitor-arm64.dmg.sha256.tmp"
 SHA_OUT="$OUT_DIR/TokenPlanMonitor-arm64.dmg.sha256"
 
 rm -f "$DMG_TMP" "$SHA_TMP"
-hdiutil create -volname "Token Plan Monitor" -srcfolder "$STAGING_DIR" -ov -format UDZO "$DMG_TMP"
+DMG_BUILT=0
+if diskutil image create --help >/dev/null 2>&1; then
+  if diskutil image create from --format UDZO --volumeName "Token Plan Monitor" "$STAGING_DIR" "$DMG_TMP" >/dev/null 2>&1; then
+    echo "DMG_TOOL=diskutil-image"
+    DMG_BUILT=1
+  elif diskutil image create from "$STAGING_DIR" --format UDZO "$DMG_TMP" >/dev/null 2>&1; then
+    echo "DMG_TOOL=diskutil-image"
+    DMG_BUILT=1
+  else
+    rm -f "$DMG_TMP"
+  fi
+fi
+if [ "$DMG_BUILT" -ne 1 ]; then
+  echo "DMG_TOOL=hdiutil"
+  hdiutil create -volname "Token Plan Monitor" -srcfolder "$STAGING_DIR" -ov -format UDZO "$DMG_TMP"
+fi
 mv -f "$DMG_TMP" "$DMG_OUT"
 (cd "$OUT_DIR" && shasum -a 256 "TokenPlanMonitor-arm64.dmg" > "TokenPlanMonitor-arm64.dmg.sha256.tmp" && mv -f "TokenPlanMonitor-arm64.dmg.sha256.tmp" "TokenPlanMonitor-arm64.dmg.sha256")
 

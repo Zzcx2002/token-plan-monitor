@@ -5,13 +5,74 @@
 
 use serde_json::Value;
 
-use crate::hookup::catalog::CATALOG_MAX_BODY_BYTES;
+use crate::hookup::catalog::{CatalogFetchOutcome, CATALOG_MAX_BODY_BYTES};
 use crate::hookup::catalog_parse::{
     extract_payload_error, extract_volc_openapi_error, is_agreement_required_marker,
-    looks_like_html,
+    is_valid_model_id, looks_like_html, static_fallback_models, CatalogModelEntry,
+    CatalogParseError, ModelListSource,
 };
+use crate::hookup::matrix::PLAN_AGREEMENT_REQUIRED_NOTICE;
 use crate::http::{HttpError, HttpResponse};
 use crate::providers::signing::rfc3986_encode;
+
+pub(crate) fn outcome_from_fallback(
+    provider: &str,
+    cached_ids: &[String],
+    resolved_url_key: String,
+    notice: String,
+    is_error: bool,
+    plan_agreement_required: bool,
+) -> CatalogFetchOutcome {
+    let (models, source) = if !cached_ids.is_empty() {
+        let m = cached_ids
+            .iter()
+            .filter(|id| is_valid_model_id(id))
+            .map(|id| CatalogModelEntry {
+                id: id.clone(),
+                label: id.clone(),
+                lightweight: false,
+                multiplier: None,
+            })
+            .collect();
+        (m, ModelListSource::LocalCache)
+    } else {
+        let fb = static_fallback_models(provider);
+        let s = if fb.is_empty() {
+            ModelListSource::Empty
+        } else {
+            ModelListSource::StaticFallback
+        };
+        (fb, s)
+    };
+    let source_badge = source.badge_label();
+    CatalogFetchOutcome {
+        models,
+        source,
+        source_badge,
+        resolved_url_key,
+        notice,
+        is_error,
+        plan_agreement_required,
+    }
+}
+
+pub(crate) fn map_non_200(resp: &HttpResponse, is_volc: bool) -> (String, bool) {
+    let (reason, agree) = extract_http_error_snippet(resp, is_volc);
+    if agree {
+        (PLAN_AGREEMENT_REQUIRED_NOTICE.to_string(), true)
+    } else {
+        (classify_http_status(resp.status, reason), false)
+    }
+}
+
+pub(crate) fn map_parse_err(err: CatalogParseError) -> (String, bool) {
+    match err {
+        CatalogParseError::PlanAgreementRequired => {
+            (PLAN_AGREEMENT_REQUIRED_NOTICE.to_string(), true)
+        }
+        CatalogParseError::Auth(m) | CatalogParseError::Invalid(m) => (m, false),
+    }
+}
 
 pub(crate) fn map_upstream_error_reason(raw: &str) -> Option<&'static str> {
     let lower = raw.trim().to_ascii_lowercase();
@@ -100,9 +161,20 @@ pub(crate) fn classify_http_status(status: u16, reason: Option<&'static str>) ->
     }
 }
 
-pub(crate) fn map_transport_err(err: &HttpError) -> String {
+pub(crate) fn map_transport_err(err: &HttpError, max_body_bytes: usize) -> String {
     match err {
-        HttpError::ResponseTooLarge { .. } => "模型列表响应体超过 2 MiB 上限".to_string(),
+        HttpError::ResponseTooLarge { .. } => {
+            if max_body_bytes <= crate::hookup::catalog_pinned::CUSTOM_CATALOG_MAX_BODY_BYTES {
+                "模型列表响应体超过 64 KiB 上限".to_string()
+            } else {
+                "模型列表响应体超过 2 MiB 上限".to_string()
+            }
+        }
+        HttpError::InvalidUrl(msg)
+            if msg.contains("已拦截") || msg.contains("内网") || msg.contains("本机") =>
+        {
+            msg.clone()
+        }
         HttpError::Timeout(_) => "获取模型列表超时，请检查网络设置".to_string(),
         HttpError::Tls(_) => "TLS 证书校验失败，请检查网络或代理设置".to_string(),
         _ => "无法连接模型列表接口".to_string(),

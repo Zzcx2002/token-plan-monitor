@@ -159,6 +159,7 @@ struct AccountSnapshot: Decodable, Equatable, Identifiable {
     let vaultSaved: Bool
     let vaultMaskedSuffix: String?
     let vaultAkMaskedSuffix: String?
+    let vaultErrorZh: String?
     let planName: String?
     let planTier: String?
     let planTierSource: String?
@@ -171,6 +172,7 @@ struct AccountSnapshot: Decodable, Equatable, Identifiable {
         case vaultSaved = "vault_saved"
         case vaultMaskedSuffix = "vault_masked_suffix"
         case vaultAkMaskedSuffix = "vault_ak_masked_suffix"
+        case vaultErrorZh = "vault_error_zh"
         case planName = "plan_name"
         case planTier = "plan_tier"
         case planTierSource = "plan_tier_source"
@@ -189,6 +191,7 @@ struct AccountSnapshot: Decodable, Equatable, Identifiable {
         vaultSaved: Bool = false,
         vaultMaskedSuffix: String? = nil,
         vaultAkMaskedSuffix: String? = nil,
+        vaultErrorZh: String? = nil,
         planName: String? = nil,
         planTier: String? = nil,
         planTierSource: String? = nil
@@ -205,6 +208,7 @@ struct AccountSnapshot: Decodable, Equatable, Identifiable {
         self.vaultSaved = vaultSaved
         self.vaultMaskedSuffix = vaultMaskedSuffix
         self.vaultAkMaskedSuffix = vaultAkMaskedSuffix
+        self.vaultErrorZh = vaultErrorZh
         self.planName = planName
         self.planTier = planTier
         self.planTierSource = planTierSource
@@ -230,6 +234,7 @@ struct MeteredVaultStatusModel: Equatable, Identifiable {
     let enabled: Bool
     let vaultSaved: Bool
     let vaultMaskedSuffix: String?
+    let vaultErrorZh: String?
 
     var id: String { accountId }
 }
@@ -281,6 +286,8 @@ struct DashboardSnapshot: Decodable, Equatable {
     var widgetVisible: Bool
     var widgetRawData: Data?
     var revision: UInt64
+    var vaultErrorZh: String?
+    var prefsWarningZh: String?
 
     enum CodingKeys: String, CodingKey {
         case planName = "plan_name"
@@ -300,6 +307,8 @@ struct DashboardSnapshot: Decodable, Equatable {
         case metered
         case appearanceTheme = "appearance_theme"
         case abiVersion = "abi_version"
+        case vaultErrorZh = "vault_error_zh"
+        case prefsWarningZh = "prefs_warning_zh"
     }
 
     init(from decoder: Decoder) throws {
@@ -337,6 +346,8 @@ struct DashboardSnapshot: Decodable, Equatable {
         widgetVisible = true
         widgetRawData = nil
         revision = 0
+        vaultErrorZh = try c.decodeIfPresent(String.self, forKey: .vaultErrorZh)
+        prefsWarningZh = try c.decodeIfPresent(String.self, forKey: .prefsWarningZh)
     }
 
     init(
@@ -372,7 +383,9 @@ struct DashboardSnapshot: Decodable, Equatable {
         tokenModelsByRange: [[TokenModelRowModel]] = [],
         widgetVisible: Bool = true,
         widgetRawData: Data? = nil,
-        revision: UInt64 = 0
+        revision: UInt64 = 0,
+        vaultErrorZh: String? = nil,
+        prefsWarningZh: String? = nil
     ) {
         self.planName = planName
         self.provider = provider
@@ -407,6 +420,13 @@ struct DashboardSnapshot: Decodable, Equatable {
         self.widgetVisible = widgetVisible
         self.widgetRawData = widgetRawData
         self.revision = revision
+        self.vaultErrorZh = vaultErrorZh
+        self.prefsWarningZh = prefsWarningZh
+    }
+
+    var hasCachedQuotaData: Bool {
+        let hasTimestamp = !updatedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasTimestamp && (quotaTotal > 0 || !accounts.isEmpty || tokens.total > 0 || !history.isEmpty)
     }
 
     var quotaFraction: Double {
@@ -438,6 +458,7 @@ struct DashboardSnapshot: Decodable, Equatable {
     var staleDetail: String {
         if let hint = staleHint, !hint.isEmpty { return hint }
         if let accountHint = primaryAccount?.staleHint, !accountHint.isEmpty { return accountHint }
+        if offline && !hasCachedQuotaData { return "当前处于离线状态且暂无可用缓存数据" }
         return "当前显示为最近一次成功查询的缓存数据"
     }
 
@@ -447,10 +468,14 @@ struct DashboardSnapshot: Decodable, Equatable {
     }
 
     var desktopCacheLabel: String {
-        "缓存 · \(DateLabelFormat.hhmm(updatedAt))"
+        if offline && !hasCachedQuotaData { return "离线（无缓存）" }
+        return "缓存 · \(DateLabelFormat.hhmm(updatedAt))"
     }
 
-    var cachePillLabel: String { "缓存" }
+    var cachePillLabel: String {
+        if offline && !hasCachedQuotaData { return "离线（无缓存）" }
+        return "缓存"
+    }
     var resetPendingLabel: String { "重置待确认" }
 
     func quotaWindows() -> [QuotaWindowModel] {

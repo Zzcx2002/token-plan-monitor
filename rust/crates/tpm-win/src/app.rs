@@ -55,6 +55,10 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
 
     let system_is_dark = !read_system_apps_use_light_theme().unwrap_or(true);
     let reduce_motion = !client_area_animations_enabled();
+    crate::render::palette_presets::set_os_accessibility(
+        crate::win32_sys::dwm::os_high_contrast_enabled(),
+        !crate::win32_sys::dwm::os_transparency_enabled(),
+    );
     let mut persistence = AppPersistence::load(data_dir);
     let (renderer, mailbox, settings_mailbox) = (
         SharedRenderer::new(),

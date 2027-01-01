@@ -157,7 +157,7 @@ private struct PrimaryButtonBody: View {
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(fg)
             .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .frame(minHeight: 28)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(bg)
@@ -165,11 +165,11 @@ private struct PrimaryButtonBody: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(
-                        isEnabled ? Color.clear : theme.tokens.wellBorder.color,
+                        isEnabled ? Color.clear : theme.tokens.progressTrack.color,
                         lineWidth: 1
                     )
             )
-            .opacity(isEnabled ? 1.0 : 0.68)
+            .contentShape(Rectangle())
     }
 }
 
@@ -252,43 +252,115 @@ struct QuotaRing: View {
 struct HistoryChart: View {
     let points: [HistoryPoint]
     let theme: ResolvedTheme
+    var palette: SchemeAPalette? = nil
+
+    private var activePalette: SchemeAPalette {
+        palette ?? SchemeAPalette.resolve(selected: theme.isHighContrast ? .hc : .blue, theme: theme)
+    }
+
+    private var seriesColors: [Color] {
+        let c = activePalette.chartColors
+        return [c[0].color, c[1].color, c[2].color]
+    }
+
+    private var accessibilitySummary: String {
+        guard !points.isEmpty else { return "暂无历史 Token 数据" }
+        let totalIn = points.reduce(0) { $0 + $1.input }
+        let totalOut = points.reduce(0) { $0 + $1.output }
+        let totalCache = points.reduce(0) { $0 + $1.cacheRead }
+        let peak = points.map(\.total).max() ?? 0
+        return "共 \(points.count) 天记录，输入 \(TokenFormat.compact(totalIn))，输出 \(TokenFormat.compact(totalOut))，缓存读 \(TokenFormat.compact(totalCache))，单日峰值 \(TokenFormat.compact(peak))"
+    }
+
+    private func seriesValue(_ p: HistoryPoint, series: Int) -> Int {
+        switch series {
+        case 0: return p.input
+        case 1: return p.output
+        default: return p.cacheRead
+        }
+    }
 
     var body: some View {
-        Canvas { context, size in
-            guard !points.isEmpty else { return }
-            let maxTotal = max(1, points.map { $0.total }.max() ?? 1)
-            let inset: CGFloat = 8
-            let chartRect = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
-            var gridPath = Path()
-            for step in 0...3 {
-                let y = chartRect.minY + chartRect.height * CGFloat(step) / 3.0
-                gridPath.move(to: CGPoint(x: chartRect.minX, y: y))
-                gridPath.addLine(to: CGPoint(x: chartRect.maxX, y: y))
-            }
-            context.stroke(
-                gridPath,
-                with: .color(theme.tokens.wellBorder.color.opacity(0.35)),
-                lineWidth: 1
-            )
-            var line = Path()
-            let stepX = chartRect.width / CGFloat(max(1, points.count - 1))
-            for (index, point) in points.enumerated() {
-                let x = chartRect.minX + stepX * CGFloat(index)
-                let y = chartRect.maxY - chartRect.height * CGFloat(point.total) / CGFloat(maxTotal)
-                if index == 0 {
-                    line.move(to: CGPoint(x: x, y: y))
-                } else {
-                    line.addLine(to: CGPoint(x: x, y: y))
+        Group {
+            if points.isEmpty {
+                VStack(spacing: 4) {
+                    Text("暂无历史用量记录")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(theme.tokens.text.color)
+                    Text("完成 API 请求或启用本地日志采集后，此处将按日绘制输入、输出与缓存读趋势。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.tokens.sub.color)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(12)
+            } else {
+                let maxVal = max(1, points.flatMap { [$0.input, $0.output, $0.cacheRead] }.max() ?? 1)
+                let midVal = maxVal / 2
+                VStack(spacing: 4) {
+                    HStack(alignment: .center, spacing: 6) {
+                        VStack(alignment: .trailing) {
+                            Text(TokenFormat.compact(maxVal))
+                            Spacer()
+                            Text(TokenFormat.compact(midVal))
+                            Spacer()
+                            Text("0")
+                        }
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(theme.tokens.sub.color)
+                        .frame(width: 42, alignment: .trailing)
+
+                        Canvas { context, size in
+                            let inset: CGFloat = 6
+                            let chartRect = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
+                            var gridPath = Path()
+                            for step in 0...2 {
+                                let y = chartRect.minY + chartRect.height * CGFloat(step) / 2.0
+                                gridPath.move(to: CGPoint(x: chartRect.minX, y: y))
+                                gridPath.addLine(to: CGPoint(x: chartRect.maxX, y: y))
+                            }
+                            context.stroke(gridPath, with: .color(theme.tokens.wellBorder.color.opacity(0.45)), lineWidth: 1)
+                            let stepX = chartRect.width / CGFloat(max(1, points.count - 1))
+                            let colors = seriesColors
+                            for s in 0..<3 {
+                                var line = Path()
+                                for (index, point) in points.enumerated() {
+                                    let x = points.count == 1 ? chartRect.midX : chartRect.minX + stepX * CGFloat(index)
+                                    let y = chartRect.maxY - chartRect.height * CGFloat(seriesValue(point, series: s)) / CGFloat(maxVal)
+                                    if index == 0 { line.move(to: CGPoint(x: x, y: y)) }
+                                    else { line.addLine(to: CGPoint(x: x, y: y)) }
+                                }
+                                if points.count >= 2 {
+                                    context.stroke(line, with: .color(colors[s]), lineWidth: s == 2 ? 2.0 : 1.75)
+                                }
+                                for (index, point) in points.enumerated() {
+                                    let x = points.count == 1 ? chartRect.midX : chartRect.minX + stepX * CGFloat(index)
+                                    let y = chartRect.maxY - chartRect.height * CGFloat(seriesValue(point, series: s)) / CGFloat(maxVal)
+                                    context.fill(Path(ellipseIn: CGRect(x: x - 2.5, y: y - 2.5, width: 5, height: 5)), with: .color(colors[s]))
+                                }
+                            }
+                        }
+                    }
+                    HStack {
+                        Text(points.first?.label ?? "")
+                        Spacer()
+                        if points.count >= 3 {
+                            Text(points[points.count / 2].label)
+                            Spacer()
+                        }
+                        if points.count >= 2 {
+                            Text(points.last?.label ?? "")
+                        }
+                    }
+                    .padding(.leading, 48)
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(theme.tokens.sub.color)
                 }
             }
-            context.stroke(line, with: .color(theme.tokens.link.color), lineWidth: 2)
-            for (index, point) in points.enumerated() {
-                let x = chartRect.minX + stepX * CGFloat(index)
-                let y = chartRect.maxY - chartRect.height * CGFloat(point.total) / CGFloat(maxTotal)
-                let dot = CGRect(x: x - 3, y: y - 3, width: 6, height: 6)
-                context.fill(Path(ellipseIn: dot), with: .color(theme.tokens.link.color))
-            }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("用量历史趋势图")
+        .accessibilityValue(accessibilitySummary)
     }
 }
 
@@ -375,7 +447,7 @@ struct QuotaBarView: View {
                 let fraction = max(0, min(1, window.remainingPercent / 100.0))
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .fill(theme.tokens.well.color)
+                        .fill(theme.tokens.progressTrack.color)
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
                         .fill(theme.tokens.accentNonText.color)
                         .frame(width: max(2, geo.size.width * CGFloat(fraction)))
@@ -406,7 +478,6 @@ struct TPMPreviewTextField: View {
                     .font(.system(size: 11))
                     .foregroundStyle(theme.tokens.text.color)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
                     .padding(.horizontal, 8)
                     .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                     .background(
@@ -424,6 +495,7 @@ struct TPMPreviewTextField: View {
                     .foregroundStyle(theme.tokens.text.color)
                     .padding(.horizontal, 8)
                     .frame(height: 28)
+                    .accessibilityLabel(title)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .fill(theme.tokens.well.color)
@@ -498,13 +570,13 @@ private struct SecondaryButtonBody: View {
             ? theme.tokens.card.color.opacity(configuration.isPressed ? 0.75 : 1.0)
             : theme.tokens.well.color
         let border = isEnabled
-            ? theme.tokens.wellBorder.color.opacity(0.8)
-            : theme.tokens.wellBorder.color.opacity(0.55)
+            ? theme.tokens.wellBorder.color
+            : theme.tokens.progressTrack.color
         configuration.label
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(fg)
             .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .frame(minHeight: 28)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(bg)
@@ -513,6 +585,6 @@ private struct SecondaryButtonBody: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(border, lineWidth: 1)
             )
-            .opacity(isEnabled ? 1.0 : 0.60)
+            .contentShape(Rectangle())
     }
 }

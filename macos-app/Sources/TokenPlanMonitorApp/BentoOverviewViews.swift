@@ -8,13 +8,13 @@ struct BentoDensitySwitcher: View {
     var onSelect: (DashboardDensityKind) -> Void = { _ in }
 
     var body: some View {
-        GlassCapsuleChrome(theme: theme) {
-            HStack(spacing: 2) {
-                segmentButton(.bento, label: "Bento")
-                segmentButton(.classic, label: "经典")
-            }
-            .padding(2)
+        HStack(spacing: 2) {
+            segmentButton(.bento, label: "Bento")
+            segmentButton(.classic, label: "经典")
         }
+        .padding(2)
+        .background(Capsule(style: .continuous).fill(palette.wellInset.color))
+        .overlay(Capsule(style: .continuous).strokeBorder(palette.border.color, lineWidth: 1))
         .tpmNoAnimationOnPaletteChange(density)
     }
 
@@ -28,13 +28,17 @@ struct BentoDensitySwitcher: View {
                 .font(.system(size: 11, weight: selected ? .semibold : .medium))
                 .foregroundStyle(selected ? palette.text.color : palette.muted.color)
                 .padding(.horizontal, 10)
-                .frame(height: 24)
+                .frame(minHeight: 24)
                 .background(
                     Capsule(style: .continuous)
                         .fill(selected ? palette.card.color : Color.clear)
                 )
+                .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(label)布局")
+        .accessibilityValue(selected ? "已选中" : "未选中")
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .tpmLinkPointer()
     }
 }
@@ -178,6 +182,9 @@ struct BentoHeroLeftCard: View {
                     .foregroundStyle(palette.muted.color)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("最低余量 \(info.title)")
+        .accessibilityValue(info.rem.map { String(format: "%.0f%%", $0) } ?? "暂无数据")
     }
 
     private func drawRadialGauge(ctx: inout GraphicsContext, size: CGSize, rem: Double?, barColor: RGBA) {
@@ -326,6 +333,8 @@ struct BentoHeroRightCard: View {
                         .font(.system(size: 11, weight: .semibold))
                         .buttonStyle(.plain)
                         .foregroundStyle(palette.accentLink.color)
+                        .frame(minWidth: 24, minHeight: 24)
+                        .contentShape(Rectangle())
                         .tpmLinkPointer()
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 10) {

@@ -44,10 +44,13 @@ pub(crate) fn bar_rows_height(windows: &[WindowQuotaView]) -> f32 {
 }
 
 pub(crate) fn amber_pill_colors(is_dark: bool) -> (tiny_skia::Color, &'static str) {
-    if is_dark {
-        (rgba_color(AMBER_PILL_BG_DARK), AMBER_PILL_FG_DARK)
-    } else {
-        (rgba_color(AMBER_PILL_BG_LIGHT), AMBER_PILL_FG_LIGHT)
+    let hc = crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc;
+    match (is_dark, hc) {
+        (true, true) => (rgba_color([0x2A, 0x1E, 0x08, 255]), "#FFD27D"),
+        (false, true) => (rgba_color([0xFE, 0xF3, 0xC7, 255]), "#6B2F04"),
+        (true, false) => (rgba_color(AMBER_PILL_BG_DARK), AMBER_PILL_FG_DARK),
+        (false, false) => (rgba_color(AMBER_PILL_BG_LIGHT), AMBER_PILL_FG_LIGHT),
     }
 }
 
@@ -159,6 +162,20 @@ pub(crate) fn draw_reset_pending_pill(
         11.0 * scale,
         bg,
     );
+    if crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc
+    {
+        crate::render::canvas::stroke_rounded_rect(
+            pm,
+            x * scale,
+            y * scale,
+            pill_w * scale,
+            pill_h * scale,
+            11.0 * scale,
+            1.0,
+            crate::render::canvas::hex_color(fg, 255),
+        );
+    }
     push_text_centered(
         texts,
         RESET_PENDING_LABEL,

@@ -211,6 +211,7 @@ fn classify_hit_action(act: &HitAction) -> &'static str {
         HitAction::SettingsSelectHookupAuthStyle(_) => "hk_auth",
         HitAction::SettingsSelectHookupEffort(_) => "hk_eff",
         HitAction::SettingsSelectHookupRegion(_) => "hk_reg",
+        HitAction::SettingsSelectBailianCodingEndpoint(_) => "set_bailian_ep",
         HitAction::SettingsSelectHookupModel(_) => "hk_mod",
         HitAction::SettingsSelectHookupPlanAccount(_) => "hk_plan",
         HitAction::SettingsSelectHookupOpenclawAgent(_) => "hk_oc",

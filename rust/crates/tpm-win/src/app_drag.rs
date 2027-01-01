@@ -255,7 +255,12 @@ pub(crate) fn handle_theme_changed(
     renderer: &crate::surfaces::SharedRenderer,
 ) {
     let next_dark = !crate::win32_sys::tray_sys::read_system_apps_use_light_theme().unwrap_or(true);
-    if next_dark != state.system_is_dark {
+    let next_hc = crate::win32_sys::dwm::os_high_contrast_enabled();
+    let next_rt = !crate::win32_sys::dwm::os_transparency_enabled();
+    let prev_hc = crate::render::palette_presets::os_high_contrast();
+    let prev_rt = crate::render::palette_presets::os_reduce_transparency();
+    crate::render::palette_presets::set_os_accessibility(next_hc, next_rt);
+    if next_dark != state.system_is_dark || next_hc != prev_hc || next_rt != prev_rt {
         let mut updated = (**state).clone();
         updated.system_is_dark = next_dark;
         *state = std::sync::Arc::new(updated);

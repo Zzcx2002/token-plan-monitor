@@ -13,7 +13,9 @@ use crate::main_window::bento_overview::draw_bento_card;
 use crate::main_window::bento_tokens::{
     kpi_cols, spark_total_segments, KpiTileData, KPI_CARD_H_DP, KPI_GAP_DP,
 };
-use crate::main_window::controls::{fit_dp, push_text, HitAction, HitRegion, TextBufItem};
+use crate::main_window::controls::{
+    estimate_text_width_dp, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
+};
 use crate::main_window::tab_tokens::TokensTabState;
 use crate::render::canvas::{fill_circle, hex_color};
 use crate::render::icons::stroke_line;
@@ -162,12 +164,17 @@ pub(crate) fn render_kpi_grid(
             22.0,
             palette.text,
         );
+        let sub_max_w = (card_w - 24.0).max(40.0);
+        let sub_src = match t.sub_compact.as_deref() {
+            Some(compact) if estimate_text_width_dp(&t.sub, 11.0) > sub_max_w => compact,
+            _ => t.sub.as_str(),
+        };
         push_text(
             texts,
-            fit_dp(&t.sub, card_w - 24.0, 11.0),
+            fit_dp(sub_src, sub_max_w, 11.0),
             cx + 12.0,
             cy + 58.0,
-            (card_w - 24.0).max(40.0),
+            sub_max_w,
             16.0,
             TextRole::BodyMedium,
             11.0,

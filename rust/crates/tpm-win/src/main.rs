@@ -68,6 +68,8 @@ mod gate_r9_sidebar_tests;
 #[cfg(all(test, windows))]
 mod gate_wave_h1_tests;
 #[cfg(all(test, windows))]
+mod gate_wave_h2_c3_tests;
+#[cfg(all(test, windows))]
 mod live_hwnd_invariants_tests;
 #[cfg(all(test, windows))]
 mod live_hwnd_tray_tests;
@@ -106,6 +108,8 @@ mod ui_snapshot_scenes_extra;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_h1;
 #[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot_scenes_h2;
+#[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r10;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r10b;
@@ -139,7 +143,7 @@ use tpm_core::paths::data_directory;
 const SELF_CHECK_REPORT: &str = "self-check-result.txt";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().collect();
+    let args: Vec<String> = tpm_core::hook::lossy_os_args(env::args_os());
     if args.get(1).map(String::as_str) == Some("agent-hook") {
         let code = run_hook_cli(&args[2..], None);
         return ExitCode::from((code & 0xFF) as u8);
@@ -236,6 +240,24 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("export-ui-snapshots failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(all(windows, feature = "ui-snapshot"))]
+    if let Some(pos) = args.iter().position(|a| a == "--export-h2-previews") {
+        let Some(out_arg) = args
+            .get(pos + 1)
+            .filter(|a| !a.starts_with('-'))
+            .map(PathBuf::from)
+        else {
+            eprintln!("export-h2-previews requires an output directory argument");
+            return ExitCode::FAILURE;
+        };
+        return match ui_snapshot_scenes_h2::run_export_h2_previews(out_arg) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("export-h2-previews failed: {err}");
                 ExitCode::FAILURE
             }
         };

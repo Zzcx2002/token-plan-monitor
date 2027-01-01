@@ -69,9 +69,9 @@ import Testing
 
     @Test func desktopCardContractAndHudSlotContrast() {
         #expect(DesktopCardMetrics.width == 384)
-        #expect(DesktopCardMetrics.height == 108)
-        #expect(DesktopCardMetrics.outerCornerRadius == 14)
-        #expect(DesktopCardMetrics.innerCornerRadius == 10)
+        #expect(DesktopCardMetrics.height == 118)
+        #expect(DesktopCardMetrics.outerCornerRadius == 16)
+        #expect(DesktopCardMetrics.innerCornerRadius == 12)
         for mode in TPMThemeMode.allCases {
             let tokens = DesignTokens.tokens(for: mode)
             let ratio = tokens.text.contrastRatio(against: tokens.well)

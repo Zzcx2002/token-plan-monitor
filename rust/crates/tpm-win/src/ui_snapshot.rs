@@ -90,7 +90,7 @@ fn scene_filename(scene: &SnapshotScene) -> String {
 /// Convert premultiplied BGRA DIB pixels into RGBA PNG pixels.
 /// Opaque surfaces force `alpha = 255` (ClearType leaves DIB alpha indeterminate);
 /// layered surfaces cleanly unpremultiply straight alpha for faithful rounded-corner AA.
-fn bgra_to_rgba(frame: &RawSurfaceFrame) -> Vec<u8> {
+pub(crate) fn bgra_to_rgba(frame: &RawSurfaceFrame) -> Vec<u8> {
     let mut out = Vec::with_capacity(frame.bgra.len());
     for chunk in frame.bgra.as_chunks::<4>().0 {
         let (b, g, r, a) = (chunk[0], chunk[1], chunk[2], chunk[3]);
@@ -109,7 +109,7 @@ fn bgra_to_rgba(frame: &RawSurfaceFrame) -> Vec<u8> {
     out
 }
 
-fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<u64, String> {
+pub(crate) fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<u64, String> {
     let file = fs::File::create(path)
         .map_err(|e| format!("failed to create PNG {}: {e}", path.display()))?;
     let writer = BufWriter::new(file);
@@ -145,7 +145,7 @@ fn resolve_short_sha() -> String {
 }
 
 /// Resolve `path` to an absolute normalized path without requiring the leaf to exist yet.
-fn resolve_abs_path(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn resolve_abs_path(path: &Path) -> Result<PathBuf, String> {
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -192,7 +192,7 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 
 /// Refuse writing snapshots inside ANY git repository directory (checks ancestors of `out_dir`
 /// plus current repo root prefix for non-existent nested subdirectories).
-fn ensure_outside_git_repo(resolved_out: &Path) -> Result<(), String> {
+pub(crate) fn ensure_outside_git_repo(resolved_out: &Path) -> Result<(), String> {
     for anc in resolved_out.ancestors() {
         if anc.join(".git").exists() {
             return Err(format!(

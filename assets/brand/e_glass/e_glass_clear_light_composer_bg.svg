@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Scheme E-Glass Clear / Light Composer BG">
+  <title>Scheme E-Glass Clear / Light Composer BG</title>
+  <defs>
+    <linearGradient id="egc_cbg" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2080C9"/>
+      <stop offset="100%" stop-color="#1577B0"/>
+    </linearGradient>
+    <linearGradient id="egc_cdome" x1="0" y1="0" x2="0" y2="510" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D4F3FF" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#D4F3FF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="egc_ccaustic" x1="0" y1="1024" x2="0" y2="690" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#88EEFF" stop-opacity="0.21"/>
+      <stop offset="100%" stop-color="#88EEFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#egc_cbg)"/>
+  <path d="M 0 0 L 1024 0 L 1024 495 C 760 442, 264 442, 0 495 Z" fill="url(#egc_cdome)"/>
+  <path d="M 0 1024 L 1024 1024 L 1024 705 C 760 762, 264 762, 0 705 Z" fill="url(#egc_ccaustic)"/>
+</svg>

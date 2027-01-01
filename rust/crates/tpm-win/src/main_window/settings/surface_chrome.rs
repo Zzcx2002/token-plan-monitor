@@ -7,7 +7,7 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{push_text_centered, HitAction, HitRegion, TextBufItem};
-use crate::render::canvas::{fill_rounded_rect, hex_color};
+use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
 use crate::render::canvas_chrome::stroke_soft_top_rim;
 use crate::render::gradients::draw_soft_card;
 use crate::render::icons::draw_bot_glyph;
@@ -119,6 +119,20 @@ pub(super) fn draw_bot_badge_pill(
         r * scale,
         bg,
     );
+    if crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc
+    {
+        stroke_rounded_rect(
+            pm,
+            x * scale,
+            y * scale,
+            w * scale,
+            h * scale,
+            r * scale,
+            1.0,
+            fg_col,
+        );
+    }
     draw_bot_glyph(
         pm,
         (x + 12.0) * scale,

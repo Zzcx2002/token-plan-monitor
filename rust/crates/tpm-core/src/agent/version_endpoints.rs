@@ -56,6 +56,9 @@ const fn inert_spec(agent_id: &'static str, class: EndpointClass) -> AgentUpdate
     }
 }
 
+pub const OPENCODE_PRIMARY_NPM_PACKAGE: &str = "@opencode/cli";
+pub const OPENCODE_LEGACY_NPM_PACKAGE: &str = "opencode-ai";
+
 /// Complete 21-agent endpoint registry: 11 VerifiedPublic, 3 Deferred, 7 LocalOnly.
 pub const UPDATE_ENDPOINTS: &[AgentUpdateEndpointSpec] = &[
     pub_spec(

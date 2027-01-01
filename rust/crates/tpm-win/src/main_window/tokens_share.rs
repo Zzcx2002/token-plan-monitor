@@ -49,7 +49,7 @@ pub(super) fn render_model_share_card(
     let mut wrap_pos: Vec<(f32, f32, f32, String)> = Vec::with_capacity(shown.len());
     let mut lx = bar_x;
     let mut ly = y + 44.0;
-    let row_h = 16.0_f32;
+    let row_h = 24.0_f32;
     for m in &shown {
         let lbl = fit_dp(&m.display_name, (bar_w * 0.48).clamp(72.0, 140.0), 10.0);
         let tw = estimate_text_width_dp(&lbl, 10.0);
@@ -148,9 +148,9 @@ pub(super) fn render_model_share_card(
         };
         hits.push(HitRegion {
             x: sx,
-            y: y + 27.0,
-            w: sw,
-            h: 14.0,
+            y: y + 22.0,
+            w: sw.max(24.0),
+            h: 24.0,
             action: HitAction::SelectTokenModel(next_filter),
             tooltip: Some(vec![
                 m.display_name.clone(),
@@ -208,7 +208,7 @@ pub(super) fn render_model_share_card(
         hits.push(HitRegion {
             x: ix,
             y: iy,
-            w: iw,
+            w: iw.max(24.0),
             h: row_h,
             action: HitAction::SelectTokenModel(next_filter),
             tooltip: None,

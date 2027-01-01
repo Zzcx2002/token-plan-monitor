@@ -168,7 +168,6 @@ struct AgentRowGridView: View {
             .font(.system(size: islandStyle ? 10 : 10.5, weight: .semibold))
             .foregroundStyle(fg.color)
             .lineLimit(1)
-            .minimumScaleFactor(0.8)
             .frame(width: width, height: R10DTokens.roleBadgeHeight)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -220,7 +219,7 @@ struct AgentRowGridView: View {
         return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 4) {
                 if island, let host = RemotePillMetrics.normalizedHost(agent.remoteHost) {
-                    RemotePillView(host: host, isDark: true, isHighContrast: false, compactSurface: true)
+                    RemotePillView(host: host, isDark: true, isHighContrast: theme.isHighContrast, compactSurface: true)
                 }
                 Text(displayTitle)
                     .font(.system(size: 11, weight: .semibold))
@@ -255,7 +254,7 @@ struct AgentRowGridView: View {
                 HStack(spacing: 0) {
                     Color.clear.frame(width: 2)
                     RoundedRectangle(cornerRadius: 1, style: .continuous)
-                        .fill(R10DTokens.islandHairline.color)
+                        .fill(R10DTokens.islandFooterHairline(highContrast: theme.isHighContrast).color)
                         .frame(width: IslandGridMetrics.nestedRailWidth, height: R10DTokens.roleBadgeHeight)
                     Spacer(minLength: 0)
                 }
@@ -267,7 +266,7 @@ struct AgentRowGridView: View {
             titleText
             Spacer(minLength: 0)
             if layout.showBotBadge, layout.botRect != nil {
-                BotBadgeView(width: R10DTokens.botBadgeWidth, darkStyle: true)
+                BotBadgeView(width: R10DTokens.botBadgeWidth, darkStyle: true, highContrast: theme.isHighContrast)
             }
         }
         .padding(.trailing, 0)
@@ -309,10 +308,10 @@ struct AgentRowGridView: View {
                 return SemanticTokens.offlinePillIsland
             case .error:
                 return PillTokens(
-                    foreground: PhaseIconSpec.errorDark,
+                    foreground: R10DTokens.islandStatusError(highContrast: theme.isHighContrast),
                     backgroundBase: SemanticTokens.islandWell,
                     backgroundTint: .clear,
-                    hasBorder: false
+                    hasBorder: theme.isHighContrast
                 )
             case .waiting:
                 return PhaseIconSpec.waitingCapsuleStyle(for: .standardDark, islandSurface: true)
@@ -373,7 +372,7 @@ struct AgentRowGridView: View {
         let inactive = !agent.phase.isTicking
         let color: Color
         if island {
-            color = (inactive ? R10DTokens.islandElapsedInactive : SemanticTokens.islandText).color
+            color = (inactive ? R10DTokens.islandElapsedInactive(highContrast: theme.isHighContrast) : SemanticTokens.islandText).color
         } else {
             color = (inactive ? theme.tokens.sub : theme.tokens.text).color
         }
@@ -394,10 +393,10 @@ struct BotBadgeView: View {
     var body: some View {
         let base = darkStyle ? SemanticTokens.botBadgeDark : SemanticTokens.botBadgeLight
         let fg: RGBA = highContrast
-            ? (darkStyle ? RGBA(hex: "#7CEFF9") : RGBA(hex: "#084D47"))
+            ? (darkStyle ? SemanticTokens.botBadgeHCDark.foreground : SemanticTokens.botBadgeHCLight.foreground)
             : base.foreground
         let bg: RGBA = highContrast
-            ? (darkStyle ? RGBA(hex: "#102B30") : RGBA(hex: "#E0F2F1"))
+            ? (darkStyle ? SemanticTokens.botBadgeHCDark.effectiveBackground : SemanticTokens.botBadgeHCLight.effectiveBackground)
             : base.effectiveBackground
         let border: RGBA? = highContrast
             ? RGBA(hex: darkStyle ? "#8E94A4" : "#5E626E")

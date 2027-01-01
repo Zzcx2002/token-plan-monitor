@@ -443,6 +443,7 @@ pub fn render_account_page(
             },
             clear_slot_kind: (!needs_ak_sk && plan_saved).then_some(0),
             clear_armed: !needs_ak_sk && plan_clear_armed,
+            vault_error_zh: st.vault_status.plan_account.error_zh.as_deref(),
         };
         fy += draw_vault_edit_field(
             pm,
@@ -474,6 +475,7 @@ pub fn render_account_page(
             masked_hint: st.vault_status.plan_account.masked_hint.as_deref(),
             clear_slot_kind: plan_saved.then_some(0),
             clear_armed: plan_clear_armed,
+            vault_error_zh: st.vault_status.plan_account.error_zh.as_deref(),
         };
         fy += draw_vault_edit_field(
             pm,

@@ -194,7 +194,8 @@ pub fn render_prefs_page(
         .as_ref()
         .map(|m| m.dashboard.ui_prefs)
         .unwrap_or_default();
-    let dash_card_h = 126.0;
+    let narrow_palette_wrap = iw < 648.0;
+    let dash_card_h = if narrow_palette_wrap { 158.0 } else { 126.0 };
     draw_settings_group_card(
         pm,
         origin_x,
@@ -271,8 +272,12 @@ pub fn render_prefs_page(
         );
         sx += 16.0;
     }
-    let grid_w = (iw - 104.0).clamp(180.0, 492.0);
-    let gx0 = ix + iw - grid_w;
+    let (grid_w, gx0, grid_y0) = if narrow_palette_wrap {
+        (iw.clamp(180.0, 492.0), ix, y + 82.0)
+    } else {
+        let gw = (iw - 104.0).clamp(180.0, 492.0);
+        (gw, ix + iw - gw, y + 50.0)
+    };
     let btn_w = ((grid_w - 16.0) / 3.0).max(56.0);
     for (i, pid) in crate::state_dashboard::PaletteId::ALL.iter().enumerate() {
         let col = (i % 3) as f32;
@@ -282,7 +287,7 @@ pub fn render_prefs_page(
             texts,
             hits,
             gx0 + col * (btn_w + 8.0),
-            y + 50.0 + row * 34.0,
+            grid_y0 + row * 34.0,
             btn_w,
             28.0,
             scale,

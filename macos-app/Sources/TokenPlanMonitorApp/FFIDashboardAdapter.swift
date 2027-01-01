@@ -331,7 +331,7 @@ enum FFIDashboardAdapter {
                 isEstimated: (item["is_estimated"] as? Bool) ?? false
             )
         }
-        let vaultStatuses: [MeteredVaultStatusModel] = (dict["vault_status"] as? [[String: Any]] ?? []).compactMap { v in
+            let vaultStatuses: [MeteredVaultStatusModel] = (dict["vault_status"] as? [[String: Any]] ?? []).compactMap { v in
             guard let id = v["account_id"] as? String else { return nil }
             return MeteredVaultStatusModel(
                 accountId: id,
@@ -339,7 +339,8 @@ enum FFIDashboardAdapter {
                 label: (v["label"] as? String) ?? "",
                 enabled: (v["enabled"] as? Bool) ?? true,
                 vaultSaved: (v["vault_saved"] as? Bool) ?? false,
-                vaultMaskedSuffix: v["vault_masked_suffix"] as? String
+                vaultMaskedSuffix: v["vault_masked_suffix"] as? String,
+                vaultErrorZh: v["vault_error_zh"] as? String
             )
         }
         return MeteredSummary(

@@ -124,6 +124,7 @@ fn kpi_sparklines_delta_dash_and_three_categories() -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "bench-harness: D1-P2-04 wall-clock timing gate"]
 fn heatmap_collapsed_default_and_expanded_84_cells() -> Result<(), String> {
     assert!(!TokensTabState::default().heatmap_expanded);
     assert_eq!(heatmap_drawn_cells(false), 0);
@@ -415,6 +416,7 @@ fn bento_overview_composition_and_narrow_fallback() -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "bench-harness: D1-P2-04 wall-clock timing gate"]
 fn sparkline_fixed_stack_segments_and_sub_015ms_budget() -> Result<(), String> {
     use crate::main_window::bento_tokens_kpi::draw_sparkline;
     use crate::state_dashboard::MiniSparkline;

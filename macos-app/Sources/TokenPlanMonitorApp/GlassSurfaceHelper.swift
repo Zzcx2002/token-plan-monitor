@@ -117,7 +117,7 @@ private struct VisualEffectBackdropView: NSViewRepresentable {
         let view = NSVisualEffectView()
         view.material = material
         view.blendingMode = .behindWindow
-        view.state = .active
+        view.state = .followsWindowActiveState
         view.isEmphasized = true
         view.wantsLayer = true
         view.layer?.cornerRadius = cornerRadius
@@ -176,21 +176,20 @@ struct GlassSurfaceBackdrop: View {
                 }
             }
         } else {
+        // Native NavigationSplitView sidebar/toolbar provide single-layer chrome on
+        // macOS 14-15 as well as Liquid Glass on macOS 26+; never double-stack tint.
+        if kind == .sidebar || kind == .toolbar {
+            Color.clear
+        } else {
             #if compiler(>=6.2)
             if #available(macOS 26.0, *) {
-                // Native NavigationSplitView sidebar/toolbar already provide single-layer
-                // Liquid Glass; avoid double-nested empty glass wrappers.
-                if kind == .sidebar || kind == .toolbar {
-                    Color.clear
-                } else {
-                    ZStack {
+                ZStack {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(theme.tokens.card.color.opacity(0.42))
+                        .tpmGlassEffect(cornerRadius: cornerRadius)
+                    if drawBorder {
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(theme.tokens.card.color.opacity(0.42))
-                            .tpmGlassEffect(cornerRadius: cornerRadius)
-                        if drawBorder {
-                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                                .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
-                        }
+                            .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
                     }
                 }
             } else {
@@ -221,6 +220,7 @@ struct GlassSurfaceBackdrop: View {
                 }
             }
             #endif
+        }
         }
     }
 }

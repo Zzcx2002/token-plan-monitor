@@ -12,6 +12,7 @@ use crate::agent::version_cmp::{
     compare_versions, normalize_version_display, parse_package_json_version,
     parse_pyproject_version, parse_version,
 };
+use crate::agent::version_endpoints::{OPENCODE_LEGACY_NPM_PACKAGE, OPENCODE_PRIMARY_NPM_PACKAGE};
 use crate::atomic_io::{is_unsafe_path, read_file_bounded};
 
 const MAX_META_FILE_BYTES: u64 = 256 * 1024;
@@ -207,8 +208,8 @@ pub(crate) fn detect_static_cli_info(
         }
         "opencode" => {
             let bin = find_binary_in_dirs(dirs, &["opencode"]);
-            let ver = npm_package_version(ctx, "opencode-ai")
-                .or_else(|| npm_package_version(ctx, "@opencode/cli"))
+            let ver = npm_package_version(ctx, OPENCODE_PRIMARY_NPM_PACKAGE)
+                .or_else(|| npm_package_version(ctx, OPENCODE_LEGACY_NPM_PACKAGE))
                 .or_else(|| bin.as_deref().and_then(|p| pe_cli_version(ctx, p)));
             (bin, ver)
         }

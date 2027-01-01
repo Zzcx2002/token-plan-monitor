@@ -164,9 +164,18 @@ pub fn derive_hookup_url_from_matrix(st: &SettingsState) -> String {
         return String::new();
     };
     let region = resolve_plan_region(st, scope);
-    resolve_route_base_url_for_mode(spec, &region, &st.hookup_api_mode)
+    let url = resolve_route_base_url_for_mode(spec, &region, &st.hookup_api_mode)
         .or_else(|_| resolve_route_base_url(spec, &region))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if scope == PlanScopeKind::BailianCoding {
+        let host = tpm_core::hookup::matrix::bailian_coding_host_for_endpoint(
+            &st.hookup_bailian_coding_endpoint,
+        );
+        return url
+            .replace(tpm_core::hookup::matrix::BAILIAN_CODING_HOST_CN, host)
+            .replace(tpm_core::hookup::matrix::BAILIAN_CODING_HOST_INTL, host);
+    }
+    url
 }
 
 #[inline(never)]

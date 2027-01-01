@@ -100,6 +100,7 @@ struct MainWindowView: View {
     var runtime: FFIBridge.Runtime? = nil
     @ObservedObject var navState: AppNavigationState
     var onOpenSettings: () -> Void = {}
+    var onOpenSettingsTab: ((SettingsTab) -> Void)? = nil
 
     @TPMTheme private var theme
     @State private var sidebarCollapsed: Bool
@@ -114,7 +115,8 @@ struct MainWindowView: View {
         previewSidebarCollapsed: Bool = false,
         runtime: FFIBridge.Runtime? = nil,
         navState: AppNavigationState? = nil,
-        onOpenSettings: @escaping () -> Void = {}
+        onOpenSettings: @escaping () -> Void = {},
+        onOpenSettingsTab: ((SettingsTab) -> Void)? = nil
     ) {
         self.snapshot = snapshot
         self.abiVersion = abiVersion
@@ -123,6 +125,7 @@ struct MainWindowView: View {
         self.previewSidebarCollapsed = previewSidebarCollapsed
         self.runtime = runtime
         self.onOpenSettings = onOpenSettings
+        self.onOpenSettingsTab = onOpenSettingsTab
         let resolvedNav = navState ?? AppNavigationState(
             selectedPage: initialPage,
             selectedPalette: snapshot.appearancePalette,
@@ -199,7 +202,8 @@ struct MainWindowView: View {
                     title: activePage.title,
                     snapshot: snapshot,
                     abiVersion: abiVersion,
-                    previewChrome: true
+                    previewChrome: true,
+                    activePage: activePage
                 )
                 .frame(height: MainWindowMetrics.toolbarHeight)
                 detailContent(contentWidth: contentWidth)
@@ -225,7 +229,8 @@ struct MainWindowView: View {
                     title: activePage.title,
                     snapshot: snapshot,
                     abiVersion: abiVersion,
-                    previewChrome: false
+                    previewChrome: false,
+                    activePage: activePage
                 )
                 .frame(height: MainWindowMetrics.toolbarHeight)
                 detailContent(contentWidth: contentWidth)
@@ -284,7 +289,13 @@ struct MainWindowView: View {
                 selectedPalette: activePalette,
                 onSelectDensity: { setDensity($0) },
                 onSwitchToTokens: { setPage(.tokens) },
-                onOpenAgents: onOpenSettings
+                onOpenAgents: {
+                    if let onOpenSettingsTab {
+                        onOpenSettingsTab(.agentMonitor)
+                    } else {
+                        onOpenSettings()
+                    }
+                }
             )
         case .tokens:
             TokensPage(
@@ -302,7 +313,8 @@ struct MainWindowView: View {
                 runtime: runtime,
                 previewMode: previewMode,
                 preselectedTargetIds: navState.preselectedHookupClis,
-                preselectionRevision: navState.preselectionRevision
+                preselectionRevision: navState.preselectionRevision,
+                contentWidth: contentWidth
             )
             .frame(maxWidth: SettingsWindowMetrics.contentColumnMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
@@ -334,7 +346,7 @@ struct SidebarView: View {
     var body: some View {
         VStack(alignment: collapsed ? .center : .leading, spacing: 6) {
             HStack(spacing: 8) {
-                BrandIconView(id: "orca", size: 22, theme: theme)
+                AppIconView(size: 22, dark: theme.isDark)
                 if !collapsed {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Token Plan")
@@ -360,9 +372,12 @@ struct SidebarView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.muted.color)
                     .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(collapsed ? "展开侧栏" : "折叠侧栏")
+            .accessibilityLabel(collapsed ? "展开侧栏" : "折叠侧栏")
+            .accessibilityValue(collapsed ? "已折叠" : "已展开")
             .padding(.bottom, 10)
         }
         .padding(.horizontal, 8)
@@ -431,6 +446,9 @@ struct SidebarView: View {
         }
         .buttonStyle(.plain)
         .help(page.title)
+        .accessibilityLabel(page.title)
+        .accessibilityValue(selected ? "当前页面" : "未选中")
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .frame(maxWidth: .infinity, alignment: collapsed ? .center : .leading)
     }
 }
@@ -440,6 +458,7 @@ struct ToolbarStripView: View {
     let snapshot: DashboardSnapshot
     let abiVersion: UInt32
     var previewChrome: Bool = false
+    var activePage: MainPage = .overview
     @TPMTheme private var theme
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
@@ -453,7 +472,7 @@ struct ToolbarStripView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(theme.tokens.sub.color)
             Text("/")
-                .foregroundStyle(theme.tokens.sub.color.opacity(0.7))
+                .foregroundStyle(SemanticTokens.toolbarSlashColor(for: theme.mode).color)
             Text(title)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(theme.tokens.text.color)
@@ -461,7 +480,7 @@ struct ToolbarStripView: View {
             if snapshot.resetPending {
                 ResetPendingPill(theme: theme, height: R10CTokens.mainResetPillHeight, fontSize: 11)
             }
-            if snapshot.showsToolbarOfflineSummary {
+            if snapshot.showsToolbarOfflineSummary || (activePage != .overview && (snapshot.isStale || snapshot.offline)) {
                 CacheStatusPill(
                     text: snapshot.cachePillLabel,
                     theme: theme,

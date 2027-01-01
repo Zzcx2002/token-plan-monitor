@@ -207,9 +207,9 @@ pub(crate) fn render_bento_share_card(
         texts,
         hits,
         origin_x + w - tog_w - 10.0,
-        y + 8.0,
+        y + 7.0,
         tog_w,
-        22.0,
+        24.0,
         7.0,
         scale,
         &[
@@ -276,9 +276,9 @@ pub(crate) fn render_bento_share_card(
             );
             hits.push(HitRegion {
                 x: sx,
-                y: bar_y - 3.0,
-                w: sw.max(4.0),
-                h: 18.0,
+                y: bar_y - 6.0,
+                w: sw.max(24.0),
+                h: 24.0,
                 action,
                 tooltip: Some(vec![
                     format!("{} · {}", e.label, format_tokens_compact(e.tokens)),

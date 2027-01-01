@@ -143,6 +143,7 @@ pub(crate) fn base_r10b_hookup_settings() -> SettingsState {
     st.vault_status.hookup_key = SlotPresence {
         saved: true,
         masked_hint: Some("sk-a•••f2c".to_string()),
+        error_zh: None,
     };
     st
 }
@@ -170,6 +171,7 @@ pub(crate) fn base_r10b_account_settings() -> SettingsState {
     st.vault_status.plan_account = SlotPresence {
         saved: true,
         masked_hint: Some("sk-v•••8a9".to_string()),
+        error_zh: None,
     };
     st.vault_status.plan_ak_hint = Some("AKLT•••4d1".to_string());
     st
@@ -363,6 +365,7 @@ pub(crate) fn push_r10b_scenes(
             st.vault_status.hookup_key = SlotPresence {
                 saved: true,
                 masked_hint: Some("tp-m•••9e2".to_string()),
+                error_zh: None,
             };
             st.vault_status
                 .arm_clear(ClearSecretTarget::HookupPlanInference {

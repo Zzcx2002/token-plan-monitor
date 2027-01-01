@@ -432,6 +432,7 @@ fn ui_s54_reset_format_tooltip_page_account_copy_and_contrast() -> TestRes {
     assert!(!format_plan_summary(&stale_acc, false).contains("· 旧"));
 
     // Overview Pass 2 tooltip carries stale_hint; zero red dot / zero "数据可能已过期" body banner.
+    let _guard = crate::win32_sys::metrics::lock_gui_metrics_test();
     let renderer = SharedRenderer::new();
     let mut pm = tiny_skia::Pixmap::new(920, 640).ok_or("pixmap")?;
     let mut st = (*fixture_view_state(true, false)).clone();

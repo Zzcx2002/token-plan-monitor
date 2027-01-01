@@ -355,7 +355,7 @@ fn gate_r9_3_design_tokens_json_static_parity() -> Result<(), String> {
             "segTrack": {"dark": {"fillRgba": smd.seg_track_bg, "borderRgba": null}, "light": {"fillRgba": sml.seg_track_bg, "borderRgba": null}},
             "segThumb": {"dark": {"bg": rhex(smd.seg_thumb_bg), "borderRgba": smd.seg_thumb_border, "shadowRgba": smd.seg_thumb_shadow}, "light": {"bg": rhex(sml.seg_thumb_bg), "borderRgba": sml.seg_thumb_border, "shadowRgba": sml.seg_thumb_shadow}},
             "botBadge": {"dark": {"bg": c::BOT_BADGE_DARK_BG, "fg": c::BOT_BADGE_DARK_FG, "border": null, "borderRgba": null}, "light": {"bg": c::BOT_BADGE_LIGHT_BG, "fg": c::BOT_BADGE_LIGHT_FG, "border": null, "borderRgba": null}},
-            "r10Soft": {"dark": {"fieldOutline": rhex(smd.field_outline), "cardElevated": DARK_PALETTE.card_elevated, "toggleOffTrack": rhex(smd.toggle_off_track), "warningBorderRgba": smd.warning_border, "headroomTickRgba": smd.headroom_tick}, "light": {"fieldOutline": rhex(sml.field_outline), "cardElevated": LIGHT_PALETTE.card_elevated, "toggleOffTrack": rhex(sml.toggle_off_track), "warningBorderRgba": sml.warning_border, "headroomTickRgba": sml.headroom_tick}},
+            "r10Soft": {"dark": {"fieldOutline": rhex(smd.field_outline), "cardElevated": DARK_PALETTE.card_elevated, "toggleOffTrack": rhex(smd.toggle_off_track), "warningBorderRgba": smd.warning_border, "headroomTickRgba": smd.headroom_tick}, "light": {"fieldOutline": rhex(sml.field_outline), "cardElevated": LIGHT_PALETTE.card_elevated, "warningBorderRgba": sml.warning_border, "headroomTickRgba": sml.headroom_tick}},
             "obsidianBevel": {"topRgba": c::OBSIDIAN_GAUGE_BEVEL_TOP_RGBA, "bottomRgba": c::OBSIDIAN_GAUGE_BEVEL_BOTTOM_RGBA},
             "contrastRules": {"lightAccentHexBannedAsText": "#007AFF"},
         },
@@ -381,15 +381,13 @@ fn gate_r9_3_design_tokens_json_static_parity() -> Result<(), String> {
     };
     let sj = |s: &st::SidebarSurfaceTokens| json!({"bg": rhex(s.bg), "hover": rhex(s.hover_bg), "activeBg": rhex(s.active_bg), "activeBorder": bd_css(s.active_border), "activeText": rhex(s.active_fg), "activeIcon": rhex(s.active_icon), "activeBar": rhex(s.indicator), "inactiveText": rhex(s.text), "mutedText": rhex(s.muted), "focusRing": rhex(s.focus)});
     assert!(dj == sj(sd) && lj == sj(sl));
-    assert!(
-        st::L0_BOTTOM_DARK == c::L0_CANVAS_BOTTOM_DARK_RGBA
-            && st::L0_BOTTOM_LIGHT == c::L0_CANVAS_BOTTOM_LIGHT_RGBA
-    );
-    assert!(
-        st::SidebarSurfaceTokens::resolve(true) == sd
-            && st::SidebarSurfaceTokens::resolve(false) == sl
-    );
-    assert!(st::SoftMainTokens::resolve(true) == smd && st::SoftMainTokens::resolve(false) == sml);
+    assert_eq!(st::L0_BOTTOM_DARK, c::L0_CANVAS_BOTTOM_DARK_RGBA);
+    assert_eq!(st::L0_BOTTOM_LIGHT, c::L0_CANVAS_BOTTOM_LIGHT_RGBA);
+    assert_eq!(st::SidebarSurfaceTokens::resolve(true), sd);
+    assert_eq!(st::SidebarSurfaceTokens::resolve(false), sl);
+    assert_eq!(st::SoftMainTokens::resolve(true), smd);
+    assert_eq!(st::SoftMainTokens::resolve(false), sml);
+    assert_eq!(sml.toggle_off_track, [0x8A, 0x92, 0xA3, 255]);
     for (a, b) in [
         (sp.expanded_w, c::SIDEBAR_EXPANDED_W_DP),
         (sp.rail_w, c::SIDEBAR_RAIL_W_DP),
@@ -536,6 +534,7 @@ fn gate_r9_6_sidebar_persistence_roundtrip_and_motion10_wiring() -> Result<(), S
     assert!(!rs.contains("render_overview_tab(") && !rs.contains("render_tokens_tab("));
     assert!(!rd("tab_overview.rs")?.contains("Wired post-1B merge"));
     assert!(!rd("tab_tokens.rs")?.contains("Wired post-1B merge"));
+    let _guard = crate::win32_sys::metrics::lock_gui_metrics_test();
     let (renderer, state) = (SharedRenderer::new(), fixture_m3_view_state(true));
     let pal = resolve_palette(true);
     let (ov, ts) = (OverviewTabState::default(), TokensTabState::default());

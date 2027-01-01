@@ -80,14 +80,29 @@ import Testing
 
     @Test func d51TimeoutAutoRelocks() async throws {
         let model = VaultKeyFieldModel()
-        model.autoLockInterval = 0.05
-        model.setDraft("sk-timeout-draft")
-        model.toggleReveal()
-        #expect(model.revealed)
-        let deadline = Date().addingTimeInterval(2.0)
-        while model.revealed && Date() < deadline {
-            try await Task.sleep(nanoseconds: 15_000_000)
+        var resumeSleep: CheckedContinuation<Void, Never>?
+        var startedSleep: CheckedContinuation<Void, Never>?
+        model.relockSleeper = { _ in
+            startedSleep?.resume()
+            startedSleep = nil
+            await withCheckedContinuation { cont in
+                resumeSleep = cont
+            }
         }
+        model.autoLockInterval = 30
+        model.setDraft("sk-timeout-draft")
+        let waitStart = Task { @MainActor in
+            await withCheckedContinuation { cont in
+                startedSleep = cont
+                model.toggleReveal()
+            }
+        }
+        await waitStart.value
+        #expect(model.revealed)
+        resumeSleep?.resume()
+        resumeSleep = nil
+        await Task.yield()
+        await Task.yield()
         #expect(!model.revealed)
         #expect(model.draft == "sk-timeout-draft")
     }

@@ -34,7 +34,11 @@ fn stress_10k_cross_boundary_calls_with_panic_injection() -> Result<(), Box<dyn 
     let c_vault = CString::new(
         r#"{"op":"save_metered_secret","account_id":"s1","kind":"api_key","secret":"sk-stress-canary-987654"}"#,
     )?;
-    let c_hook_args = CString::new(r#"["--agent","claude_code"]"#)?;
+    let hook_args_json = format!(
+        r#"["--agent","claude_code","--data-dir",{}]"#,
+        serde_json::to_string(&dir.to_string_lossy().as_ref())?
+    );
+    let c_hook_args = CString::new(hook_args_json)?;
     let c_hook_stdin = CString::new(r#"{"session_id":"stress","hook_event_name":"Stop"}"#)?;
     let event_count = AtomicU64::new(0);
 

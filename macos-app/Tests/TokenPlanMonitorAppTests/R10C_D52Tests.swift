@@ -53,7 +53,7 @@ import Testing
 
     @Test func desktopCardCacheAndResetR10CMetrics() {
         #expect(DesktopCardMetrics.width == 384)
-        #expect(DesktopCardMetrics.height == 108)
+        #expect(DesktopCardMetrics.height == 118)
         #expect(DesktopCardMetrics.height < 168)
         #expect(DesktopCardMetrics.cachePillHeight == 18)
         #expect(DesktopCardMetrics.resetPillHeight == 18)

@@ -19,7 +19,7 @@ use crate::render::agent_phase_anim::{
     build_phase_slot_mode, draw_agent_phase_icon_mode, phase_anim_kind_for, PhaseColorMode,
     PhaseSlotList, SlotBgSpec, MAX_ISLAND_PHASE_SLOTS,
 };
-use crate::render::app_icon::{draw_app_icon, AppIconStatus};
+use crate::render::app_icon::{draw_app_icon_variant, AppIconVariant};
 use crate::render::canvas::fill_rounded_rect;
 use crate::render::icons::draw_bot_glyph;
 use crate::render::layout_kit::{
@@ -143,12 +143,12 @@ pub(super) fn draw_collapsed_island_body(
             .and_then(|d| d.measure_text_width_dp(&label, TextRole::Body, 11.0, wf, 18.0, s))
             .unwrap_or_else(|| estimate_text_width_dp(&label, 11.0));
         let (icon_cx, text_x) = idle_compact_layout_for_w_dp(wf, tw);
-        draw_app_icon(
+        draw_app_icon_variant(
             view,
             pad_f + (icon_cx - 7.0) * s,
             pad_f + (mid_y - 7.0) * s,
             14.0 * s,
-            AppIconStatus::Ok,
+            AppIconVariant::Deep,
         );
         text_items.push((
             label,

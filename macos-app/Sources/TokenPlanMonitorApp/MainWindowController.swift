@@ -5,7 +5,7 @@ import SwiftUI
 private struct LiveMainWindowRootView: View {
     @ObservedObject var store: RuntimeStore
     @ObservedObject var navState: AppNavigationState
-    let onOpenSettings: () -> Void
+    let onOpenSettingsTab: (SettingsTab) -> Void
 
     var body: some View {
         MainWindowView(
@@ -14,7 +14,8 @@ private struct LiveMainWindowRootView: View {
             previewMode: false,
             runtime: store.runtime,
             navState: navState,
-            onOpenSettings: onOpenSettings
+            onOpenSettings: { onOpenSettingsTab(.plan) },
+            onOpenSettingsTab: onOpenSettingsTab
         )
     }
 }
@@ -27,7 +28,8 @@ final class MainWindowController: NSWindowController {
     init(
         store: RuntimeStore,
         navState: AppNavigationState? = nil,
-        onOpenSettings: @escaping () -> Void
+        onOpenSettings: @escaping () -> Void = {},
+        onOpenSettingsTab: ((SettingsTab) -> Void)? = nil
     ) {
         let resolvedNav = navState ?? AppNavigationState(
             selectedPalette: store.snapshot.appearancePalette,
@@ -47,6 +49,7 @@ final class MainWindowController: NSWindowController {
             defer: false
         )
         window.title = "Token Plan Monitor"
+        window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(
@@ -54,11 +57,12 @@ final class MainWindowController: NSWindowController {
             height: MainWindowMetrics.minHeight
         )
         window.center()
+        let openTab: (SettingsTab) -> Void = onOpenSettingsTab ?? { _ in onOpenSettings() }
         let host = NSHostingView(
             rootView: LiveMainWindowRootView(
                 store: store,
                 navState: resolvedNav,
-                onOpenSettings: onOpenSettings
+                onOpenSettingsTab: openTab
             )
         )
         host.frame = contentRect
@@ -104,6 +108,7 @@ final class MainWindowController: NSWindowController {
             defer: false
         )
         window.title = "Token Plan Monitor"
+        window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(

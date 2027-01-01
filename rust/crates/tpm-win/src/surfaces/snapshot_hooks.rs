@@ -30,7 +30,7 @@ pub(crate) struct RawSurfaceFrame {
 }
 
 /// Pack the active `(w, h)` rectangle out of `backing`'s strided BGRA DIB buffer.
-pub(super) fn extract_frame(
+pub(crate) fn extract_frame(
     backing: &SurfaceBacking,
     opaque: bool,
 ) -> Result<RawSurfaceFrame, String> {
@@ -90,7 +90,9 @@ pub(crate) fn render_card_snapshot(
 ) -> Result<RawSurfaceFrame, String> {
     let scale = (f64::from(dpi_pct) / 100.0).max(0.5);
     let is_dark = state.effective_is_dark();
-    let pal = resolve_palette(is_dark);
+    let pid = crate::render::palette_presets::palette_id_for_state(state);
+    let _palette_guard = crate::render::palette_presets::PaletteFrameGuard::enter(pid);
+    let pal = crate::render::palette_presets::resolve_palette_preset(is_dark, pid);
     let s = scale as f32;
     let w = dp_to_px(w_dp, scale) as u32;
     let h = dp_to_px(h_dp, scale) as u32;
@@ -274,9 +276,9 @@ pub(crate) fn render_island_menu_snapshot(
         (
             IslandMenuAction::ToggleExpand,
             if expanded {
-                "收起灵动岛"
+                "收起悬浮胶囊"
             } else {
-                "展开灵动岛"
+                "展开悬浮胶囊"
             }
             .to_string(),
             false,
@@ -291,7 +293,7 @@ pub(crate) fn render_island_menu_snapshot(
             "空闲时常显".to_string(),
             state.agent_island_show_idle,
         ),
-        (IslandMenuAction::Hide, "隐藏灵动岛".to_string(), false),
+        (IslandMenuAction::Hide, "隐藏悬浮胶囊".to_string(), false),
     ];
     let h_dp = menu_height_dp(items.len());
     let mut backing = SurfaceBacking::new();

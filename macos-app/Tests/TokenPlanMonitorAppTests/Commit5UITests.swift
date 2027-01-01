@@ -269,6 +269,7 @@ import Testing
         let desktop = try sourceText("Sources/TokenPlanMonitorApp/DesktopCardPanel.swift")
         #expect(desktop.contains("DesktopCardMetrics.footerFontSize"))
         let hookup = try sourceText("Sources/TokenPlanMonitorApp/HookupView.swift")
+            + "\n" + (try sourceText("Sources/TokenPlanMonitorApp/HookupH2Support.swift"))
         #expect(hookup.contains("HookupGridMetrics.subtitleFontSize"))
     }
 }

@@ -41,9 +41,18 @@ final class SettingsWipeWindow: NSWindow {
 }
 
 @MainActor
+final class SettingsTabCoordinator: ObservableObject {
+    @Published var selectedTab: SettingsTab
+
+    init(selectedTab: SettingsTab) {
+        self.selectedTab = selectedTab
+    }
+}
+
+@MainActor
 private struct LiveSettingsWindowRootView: View {
     @ObservedObject var store: RuntimeStore
-    let initialTab: SettingsTab
+    @ObservedObject var tabCoordinator: SettingsTabCoordinator
     let onPaletteChange: (DashboardPaletteKind) -> Void
     let onDensityChange: (DashboardDensityKind) -> Void
     let onBringToHookup: ([String]) -> Void
@@ -51,9 +60,10 @@ private struct LiveSettingsWindowRootView: View {
 
     var body: some View {
         SettingsWindowView(
-            initialTab: initialTab,
+            initialTab: tabCoordinator.selectedTab,
             runtime: store.runtime,
             snapshot: store.snapshot,
+            tabCoordinator: tabCoordinator,
             onPaletteChange: onPaletteChange,
             onDensityChange: onDensityChange,
             onBringToHookup: onBringToHookup,
@@ -67,22 +77,26 @@ private struct LiveSettingsWindowRootView: View {
 /// Non-activating helper preserves zero focus steals; interactive helper honors `TPM_TEST_NO_ACTIVATE`.
 @MainActor
 final class SettingsWindowController: NSWindowController {
+    let tabCoordinator: SettingsTabCoordinator
+
     static func windowTitle(for tab: SettingsTab) -> String {
         "设置 - \(tab.title)"
     }
 
-    convenience init(
+    init(
         selectedTab: SettingsTab = .plan,
         store: RuntimeStore,
         onPaletteChange: @escaping (DashboardPaletteKind) -> Void = { _ in },
         onDensityChange: @escaping (DashboardDensityKind) -> Void = { _ in },
         onBringToHookup: @escaping ([String]) -> Void = { _ in }
     ) {
+        let coordinator = SettingsTabCoordinator(selectedTab: selectedTab)
+        self.tabCoordinator = coordinator
         let window = Self.makeWindow(selectedTab: selectedTab)
-        self.init(window: window)
+        super.init(window: window)
         let root = LiveSettingsWindowRootView(
             store: store,
-            initialTab: selectedTab,
+            tabCoordinator: coordinator,
             onPaletteChange: onPaletteChange,
             onDensityChange: onDensityChange,
             onBringToHookup: onBringToHookup
@@ -97,6 +111,48 @@ final class SettingsWindowController: NSWindowController {
             height: SettingsWindowMetrics.defaultHeight
         )
         window.contentView = host
+    }
+
+    init(
+        selectedTab: SettingsTab = .plan,
+        runtime: FFIBridge.Runtime? = nil,
+        snapshot: DashboardSnapshot? = nil,
+        onPaletteChange: @escaping (DashboardPaletteKind) -> Void = { _ in },
+        onDensityChange: @escaping (DashboardDensityKind) -> Void = { _ in },
+        onBringToHookup: @escaping ([String]) -> Void = { _ in }
+    ) {
+        let coordinator = SettingsTabCoordinator(selectedTab: selectedTab)
+        self.tabCoordinator = coordinator
+        let window = Self.makeWindow(selectedTab: selectedTab)
+        super.init(window: window)
+        let root = SettingsWindowView(
+            initialTab: selectedTab,
+            runtime: runtime,
+            snapshot: snapshot,
+            tabCoordinator: coordinator,
+            onPaletteChange: onPaletteChange,
+            onDensityChange: onDensityChange,
+            onBringToHookup: onBringToHookup
+        ) { [weak self] tab in
+            self?.window?.title = Self.windowTitle(for: tab)
+        }
+        let host = NSHostingView(rootView: root)
+        host.frame = CGRect(
+            x: 0,
+            y: 0,
+            width: SettingsWindowMetrics.defaultWidth,
+            height: SettingsWindowMetrics.defaultHeight
+        )
+        window.contentView = host
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    func selectTab(_ tab: SettingsTab) {
+        tabCoordinator.selectedTab = tab
+        window?.title = Self.windowTitle(for: tab)
     }
 
     private static func makeWindow(selectedTab: SettingsTab) -> SettingsWipeWindow {
@@ -121,56 +177,6 @@ final class SettingsWindowController: NSWindowController {
             VaultDraftCenter.shared.lockAndClearAll()
         }
         return window
-    }
-
-    convenience init(
-        selectedTab: SettingsTab = .plan,
-        runtime: FFIBridge.Runtime? = nil,
-        snapshot: DashboardSnapshot? = nil,
-        onPaletteChange: @escaping (DashboardPaletteKind) -> Void = { _ in },
-        onDensityChange: @escaping (DashboardDensityKind) -> Void = { _ in },
-        onBringToHookup: @escaping ([String]) -> Void = { _ in }
-    ) {
-        let window = SettingsWipeWindow(
-            contentRect: NSRect(
-                x: 0,
-                y: 0,
-                width: SettingsWindowMetrics.defaultWidth,
-                height: SettingsWindowMetrics.defaultHeight
-            ),
-            styleMask: [.titled, .closable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = Self.windowTitle(for: selectedTab)
-        window.titlebarAppearsTransparent = true
-        window.isReleasedWhenClosed = false
-        window.center()
-        window.standardWindowButton(.miniaturizeButton)?.isEnabled = false
-        window.standardWindowButton(.zoomButton)?.isEnabled = false
-        window.onHide = {
-            VaultDraftCenter.shared.lockAndClearAll()
-        }
-        self.init(window: window)
-
-        let root = SettingsWindowView(
-            initialTab: selectedTab,
-            runtime: runtime,
-            snapshot: snapshot,
-            onPaletteChange: onPaletteChange,
-            onDensityChange: onDensityChange,
-            onBringToHookup: onBringToHookup
-        ) { [weak self] tab in
-            self?.window?.title = Self.windowTitle(for: tab)
-        }
-        let host = NSHostingView(rootView: root)
-        host.frame = CGRect(
-            x: 0,
-            y: 0,
-            width: SettingsWindowMetrics.defaultWidth,
-            height: SettingsWindowMetrics.defaultHeight
-        )
-        window.contentView = host
     }
 
     /// Non-activating show: `orderFront(nil)` only.

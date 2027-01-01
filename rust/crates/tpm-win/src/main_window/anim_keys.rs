@@ -145,6 +145,7 @@ pub(crate) fn hit_action_key(action: &HitAction) -> u32 {
         | A::SettingsSelectHookupModel(s)
         | A::SettingsSelectHookupOpenclawAgent(s)
         | A::SettingsSelectHookupPlanScope(s)
+        | A::SettingsSelectBailianCodingEndpoint(s)
         | A::SettingsToggleBatchCli(s)
         | A::SettingsToggleBatchUninstalledExpand(s)
         | A::SettingsToggleTargetDrawer(s)
@@ -287,6 +288,7 @@ pub(crate) fn supports_hover_press(action: &HitAction) -> bool {
             | HitAction::SettingsToggleHookupModelDropdown
             | HitAction::SettingsToggleHookupMixedModels
             | HitAction::SettingsSelectHookupPlanScope(_)
+            | HitAction::SettingsSelectBailianCodingEndpoint(_)
             | HitAction::SettingsToggleHookupTeamPlan
             | HitAction::SettingsToggleHookupSaveInferenceKey
             | HitAction::SettingsToggleConfirmInteractive

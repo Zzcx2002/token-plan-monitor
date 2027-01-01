@@ -267,6 +267,7 @@ fn r10e2_f06_island_menu_deactivate_fades_out_and_close_hides() -> Result<(), St
 
 #[test]
 fn r10e2_f07_backing_cache_invalidated_on_shrink_and_error() -> Result<(), String> {
+    let _guard = crate::win32_sys::metrics::lock_gui_metrics_test();
     let layered =
         crate::win32_sys::window::Win32Window::create(&crate::win32_sys::window::WindowSpec {
             title: "r10e2_f07_layered",

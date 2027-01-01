@@ -39,6 +39,10 @@ struct HookupResolvedContextModel: Equatable {
     let vaultSaved: Bool
     let vaultMaskedSuffix: String?
     let vaultReadError: String?
+    let vaultErrorZh: String?
+    let prefsWarningZh: String?
+    let bailianCodingEndpoint: String?
+    let quotaRegionHintZh: String?
     let defaultModel: String
     let knownAllowlist: [String]
     let resolvedTargets: [ResolvedHookupTargetModel]
@@ -49,6 +53,8 @@ struct HookupProbeAuthResult: Equatable {
     let httpStatus: Int?
     let endpointProbed: String?
     let latencyMs: Int?
+    let errorKind: String?
+    let vaultErrorZh: String?
     let messageZh: String
 
     var isVerifiedOrSkipped: Bool {
@@ -329,13 +335,19 @@ enum HookupPayloadBuilder {
                 supportsRestoreDefault: (t["supports_restore_default"] as? Bool) ?? false
             )
         }
+        let vaultErr = HookupErrorText.clean(dict["vault_error_zh"] as? String)
+            ?? HookupErrorText.clean(dict["vault_read_error"] as? String)
         return HookupResolvedContextModel(
             canonicalScopeSlug: (dict["canonical_scope_slug"] as? String) ?? "",
             keyPoolHint: (dict["key_pool_hint"] as? String) ?? "",
             keyPlaceholder: (dict["key_placeholder"] as? String) ?? "请输入 API Key",
             vaultSaved: (dict["vault_saved"] as? Bool) ?? false,
             vaultMaskedSuffix: dict["vault_masked_suffix"] as? String,
-            vaultReadError: dict["vault_read_error"] as? String,
+            vaultReadError: vaultErr,
+            vaultErrorZh: vaultErr,
+            prefsWarningZh: HookupErrorText.clean(dict["prefs_warning_zh"] as? String),
+            bailianCodingEndpoint: dict["bailian_coding_endpoint"] as? String,
+            quotaRegionHintZh: HookupErrorText.clean(dict["quota_region_hint_zh"] as? String),
             defaultModel: (dict["default_model"] as? String) ?? "",
             knownAllowlist: (dict["known_allowlist"] as? [String]) ?? [],
             resolvedTargets: targets
@@ -352,6 +364,8 @@ enum HookupPayloadBuilder {
             httpStatus: dict["http_status"] as? Int,
             endpointProbed: dict["endpoint_probed"] as? String,
             latencyMs: (dict["latency_ms"] as? NSNumber)?.intValue,
+            errorKind: dict["error_kind"] as? String,
+            vaultErrorZh: HookupErrorText.clean(dict["vault_error_zh"] as? String),
             messageZh: msg
         )
     }
@@ -364,7 +378,8 @@ enum HookupPayloadBuilder {
         region: String? = nil,
         isTeam: Bool? = nil,
         cliTargets: [String] = [],
-        homeOverride: String? = nil
+        homeOverride: String? = nil,
+        bailianCodingEndpoint: String? = nil
     ) -> [String: Any] {
         var payload: [String: Any] = [
             "provider": provider,
@@ -378,6 +393,9 @@ enum HookupPayloadBuilder {
         if let isTeam { payload["is_team"] = isTeam }
         if !cliTargets.isEmpty { payload["cli_targets"] = cliTargets }
         if let homeOverride, !homeOverride.isEmpty { payload["home_override"] = homeOverride }
+        if let bailianCodingEndpoint, !bailianCodingEndpoint.isEmpty {
+            payload["bailian_coding_endpoint"] = bailianCodingEndpoint
+        }
         return ["cmd": "hookup_resolve_context", "payload": payload]
     }
 

@@ -11,6 +11,7 @@ pub(crate) mod catalog_cache;
 pub(crate) mod catalog_endpoint;
 pub(crate) mod catalog_http;
 pub mod catalog_parse;
+pub mod catalog_pinned;
 pub mod claude_code;
 pub mod claude_restore;
 pub mod codex_cli;
@@ -59,3 +60,5 @@ mod tests_r8_2_batch;
 mod tests_r8_regression;
 #[cfg(test)]
 mod tests_wave_h1;
+#[cfg(test)]
+mod tests_wave_h2;

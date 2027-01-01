@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rustDir = Split-Path -Parent $scriptDir
-$buildScript = Join-Path $scriptDir "build_release.ps1"
+$verifyScript = Join-Path $scriptDir "verify_release_gates.ps1"
 $cutoverScript = Join-Path $scriptDir "cutover_to_rust.ps1"
 $rollbackScript = Join-Path $scriptDir "rollback_to_python.ps1"
 
@@ -112,20 +112,31 @@ public static class StubProgram {
         throw "Sandbox Python stub exited early"
     }
 
-    # 1. Build & stage release binary (skip-vault in sandbox).
-    $buildParams = @{
-        OutDir    = $stagedDir
-        SkipVault = $true
+    # 1. Build, verify via verify_release_gates.ps1, and stage release binary.
+    if (-not $SkipBuild) {
+        Push-Location $rustDir
+        try {
+            & cargo build --profile release-win -p tpm-win --locked
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo build --profile release-win -p tpm-win --locked failed (exit $LASTEXITCODE)"
+            }
+        }
+        finally {
+            Pop-Location
+        }
     }
-    if ($SkipBuild) {
-        $buildParams.SkipBuild = $true
+    $targetBase = if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { Join-Path $rustDir "target" }
+    $releaseExe = Join-Path $targetBase "release-win\tpm-win.exe"
+    if (-not (Test-Path -LiteralPath $releaseExe -PathType Leaf)) {
+        throw "Release binary not found: $releaseExe"
     }
-    $buildOut = (& $buildScript @buildParams | Out-String)
-    $buildJson = $buildOut.Trim() | ConvertFrom-Json
-    if (-not $buildJson.sha256 -or $buildJson.bytes -gt (6 * 1024 * 1024)) {
-        throw "build_release.ps1 manifest invalid: $buildOut"
+    $gateOut = (& powershell -NoProfile -ExecutionPolicy Bypass -File $verifyScript -ExePath $releaseExe -MaxBytes 6134169 | Out-String)
+    $gateJson = $gateOut.Trim() | ConvertFrom-Json
+    if (-not $gateJson.ok -or $gateJson.bytes -gt (6 * 1024 * 1024)) {
+        throw "verify_release_gates.ps1 failed: $gateOut"
     }
     $stagedExe = Join-Path $stagedDir "TokenPlanMonitor.exe"
+    Copy-Item -LiteralPath $releaseExe -Destination $stagedExe -Force
 
     # 2. Dry-run cutover sanity check.
     $dryOut = (& $cutoverScript -InstallRoot $installRoot -DataDir $dataDir -StagedExe $stagedExe -DryRun -SkipVault | Out-String)

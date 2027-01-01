@@ -17,8 +17,17 @@ const DWMNCRP_ENABLED: u32 = 2;
 const DWMWCP_ROUND: u32 = 2;
 const DWMWCP_ROUNDSMALL: u32 = 3;
 
+const SPI_GETHIGHCONTRAST: u32 = 0x0042;
+const HCF_HIGHCONTRASTON: u32 = 0x0000_0001;
 const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
 const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+
+#[repr(C)]
+struct HighContrastW {
+    cb_size: u32,
+    dw_flags: u32,
+    lpsz_default_scheme: *mut u16,
+}
 
 #[repr(C)]
 struct RtlOsVersionInfoW {
@@ -251,6 +260,33 @@ pub fn client_area_animations_enabled() -> bool {
     }
 }
 
+/// Query OS high-contrast setting (`SPI_GETHIGHCONTRAST = 0x0042`).
+pub fn os_high_contrast_enabled() -> bool {
+    let Some(u) = user32() else {
+        return false;
+    };
+    let mut hc = HighContrastW {
+        cb_size: std::mem::size_of::<HighContrastW>() as u32,
+        dw_flags: 0,
+        lpsz_default_scheme: std::ptr::null_mut(),
+    };
+    // SAFETY: `hc` is initialized with exact `cb_size` for `SPI_GETHIGHCONTRAST`.
+    let ok = unsafe {
+        (u.system_parameters_info_w)(
+            SPI_GETHIGHCONTRAST,
+            hc.cb_size,
+            (&mut hc as *mut HighContrastW).cast::<c_void>(),
+            0,
+        )
+    };
+    ok != 0 && (hc.dw_flags & HCF_HIGHCONTRASTON) != 0
+}
+
+/// Query OS transparency setting (`EnableTransparency` registry DWORD; defaults to `true`).
+pub fn os_transparency_enabled() -> bool {
+    super::tray_sys::read_system_transparency_enabled().unwrap_or(true)
+}
+
 /// Query effective DPI (`MDT_EFFECTIVE_DPI = 0`) of the monitor containing `(x, y)`.
 pub fn monitor_dpi_for_point(x: i32, y: i32) -> u32 {
     type GetDpiForMonitorFn =
@@ -276,6 +312,17 @@ pub fn monitor_dpi_for_point(x: i32, y: i32) -> u32 {
         }
     }
     96
+}
+
+#[cfg(test)]
+mod hc_layout_tests {
+    #[test]
+    fn high_contrast_w_layout_and_safe_queries() {
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(std::mem::size_of::<super::HighContrastW>(), 16);
+        let _ = super::os_high_contrast_enabled();
+        let _ = super::os_transparency_enabled();
+    }
 }
 
 #[cfg(all(test, feature = "bench-harness"))]

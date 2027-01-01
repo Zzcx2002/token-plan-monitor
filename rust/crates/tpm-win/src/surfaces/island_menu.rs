@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use tpm_core::presentation::{resolve_palette, EaseKind, Tween1D};
+use tpm_core::presentation::{EaseKind, Tween1D};
 
 use super::island::IslandSurface;
 use super::layered_shadow::{
@@ -259,7 +259,9 @@ impl IslandMenuSurface {
         self.pressed_idx = None;
         island.set_menu_open(false);
         let is_dark = state.effective_is_dark();
-        let pal = resolve_palette(is_dark);
+        let pid = crate::render::palette_presets::palette_id_for_state(state);
+        let _palette_guard = crate::render::palette_presets::PaletteFrameGuard::enter(pid);
+        let pal = crate::render::palette_presets::resolve_palette_preset(is_dark, pid);
         self.last_cursor = cursor;
         self.items = vec![
             (
@@ -274,9 +276,9 @@ impl IslandMenuSurface {
             (
                 IslandMenuAction::ToggleExpand,
                 if island.is_expanded() {
-                    "收起灵动岛".to_string()
+                    "收起悬浮胶囊".to_string()
                 } else {
-                    "展开灵动岛".to_string()
+                    "展开悬浮胶囊".to_string()
                 },
                 false,
             ),
@@ -290,7 +292,7 @@ impl IslandMenuSurface {
                 "空闲时常显".to_string(),
                 state.agent_island_show_idle,
             ),
-            (IslandMenuAction::Hide, "隐藏灵动岛".to_string(), false),
+            (IslandMenuAction::Hide, "隐藏悬浮胶囊".to_string(), false),
         ];
         self.hover_idx = None;
         let h_dp = menu_height_dp(self.items.len());

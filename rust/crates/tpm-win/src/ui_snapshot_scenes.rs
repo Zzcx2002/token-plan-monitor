@@ -53,7 +53,7 @@ fn dec(val: i64, scale: u32) -> Decimal {
     Decimal::from_i128_with_scale(i128::from(val), scale)
 }
 
-fn synthetic_state(is_dark: bool) -> ViewState {
+pub(crate) fn synthetic_state(is_dark: bool) -> ViewState {
     let mk_win = |label: &str,
                   used_percent: f64,
                   tone: &str,

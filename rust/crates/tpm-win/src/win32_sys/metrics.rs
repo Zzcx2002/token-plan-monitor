@@ -231,6 +231,13 @@ pub fn loaded_module_names() -> Vec<String> {
 pub(crate) static GUI_METRICS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
+pub(crate) fn lock_gui_metrics_test() -> std::sync::MutexGuard<'static, ()> {
+    GUI_METRICS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

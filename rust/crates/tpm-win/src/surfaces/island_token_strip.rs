@@ -386,6 +386,7 @@ mod tests {
 
     #[test]
     fn dwrite_title_fit_avoids_premature_truncation_and_overflow() -> Result<(), String> {
+        let _guard = crate::win32_sys::metrics::lock_gui_metrics_test();
         let dw = DWriteEngine::try_new()?;
         let cases = [
             (

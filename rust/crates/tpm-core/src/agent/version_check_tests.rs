@@ -426,3 +426,61 @@ fn timeout_maps_to_honest_offline_never_up_to_date() -> TestResult {
     assert!(cc.error_reason.is_some());
     Ok(())
 }
+
+#[test]
+fn opencode_probe_order_prefers_primary_package_and_matches_update_cmd() -> TestResult {
+    use crate::agent::install_scan::{scan_installed_agents_with_ctx, ScanContext};
+    use crate::agent::version_endpoints::{
+        OPENCODE_LEGACY_NPM_PACKAGE, OPENCODE_PRIMARY_NPM_PACKAGE,
+    };
+
+    let spec = UPDATE_ENDPOINTS
+        .iter()
+        .find(|e| e.agent_id == "opencode")
+        .ok_or("missing opencode endpoint")?;
+    assert_eq!(spec.update_command, Some("npm i -g @opencode/cli@latest"));
+    assert!(spec
+        .update_command
+        .is_some_and(|c| c.contains(OPENCODE_PRIMARY_NPM_PACKAGE)));
+    assert_eq!(
+        spec.release_url,
+        Some("https://github.com/anomalyco/opencode/releases/latest")
+    );
+
+    let dir = TmpDir::new("opencode-probe")?;
+    let appdata = dir.0.join("appdata");
+    let npm_root = appdata.join("npm").join("node_modules");
+    let primary_dir = npm_root.join("@opencode").join("cli");
+    let legacy_dir = npm_root.join(OPENCODE_LEGACY_NPM_PACKAGE);
+    fs::create_dir_all(&primary_dir)?;
+    fs::create_dir_all(&legacy_dir)?;
+    fs::write(
+        primary_dir.join("package.json"),
+        r#"{"name":"@opencode/cli","version":"2.7.0"}"#,
+    )?;
+    fs::write(
+        legacy_dir.join("package.json"),
+        r#"{"name":"opencode-ai","version":"1.19.6"}"#,
+    )?;
+
+    let mut ctx = ScanContext::empty(dir.0.clone());
+    ctx.appdata = Some(appdata);
+    let snap = scan_installed_agents_with_ctx(&ctx);
+    let oc_both = snap
+        .agents
+        .iter()
+        .find(|e| e.agent_id == "opencode")
+        .ok_or("missing opencode entry")?;
+    assert_eq!(oc_both.cli_version.as_deref(), Some("2.7.0"));
+
+    // Removing @opencode/cli falls back to legacy opencode-ai.
+    fs::remove_dir_all(&primary_dir)?;
+    let snap_legacy = scan_installed_agents_with_ctx(&ctx);
+    let oc_legacy = snap_legacy
+        .agents
+        .iter()
+        .find(|e| e.agent_id == "opencode")
+        .ok_or("missing legacy opencode entry")?;
+    assert_eq!(oc_legacy.cli_version.as_deref(), Some("1.19.6"));
+    Ok(())
+}

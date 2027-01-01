@@ -297,7 +297,15 @@ pub(crate) fn render_attribution_card(
                 format_tokens_compact(r.dc),
                 format!("{:.1}%", r.hit_rate),
                 if r.cost_f64 > 0.0 {
-                    format!("{sym}{:.2}", r.cost_f64)
+                    let dec =
+                        rust_decimal::Decimal::from_f64_retain(r.cost_f64).unwrap_or_default();
+                    crate::main_window::tab_tokens::chart_axis::format_display_cost_with_rate(
+                        dec,
+                        sym,
+                        ts.currency_usd,
+                        false,
+                        state.metered.usd_to_cny_rate,
+                    )
                 } else {
                     "—".to_string()
                 },

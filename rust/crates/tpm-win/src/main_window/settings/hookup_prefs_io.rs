@@ -22,10 +22,24 @@ use crate::main_window::settings::hookup_drafts::{
 use crate::main_window::settings::SettingsState;
 
 #[inline(never)]
-fn load_json_map(path: &Path) -> Option<Map<String, Value>> {
+fn load_json_map_checked(path: &Path) -> (Option<Map<String, Value>>, Option<String>) {
     match read_json_value(path) {
-        Ok(Some(Value::Object(m))) => Some(m),
-        _ => None,
+        Ok(Some(Value::Object(m))) => (Some(m), None),
+        Ok(None) => (None, None),
+        Ok(Some(_)) => (
+            None,
+            Some(format!(
+                "偏好文件 {} 格式异常，未覆盖原文件",
+                path.file_name().and_then(|s| s.to_str()).unwrap_or("prefs")
+            )),
+        ),
+        Err(e) => (
+            None,
+            Some(format!(
+                "读取偏好文件 {} 失败：{e}",
+                path.file_name().and_then(|s| s.to_str()).unwrap_or("prefs")
+            )),
+        ),
     }
 }
 
@@ -210,7 +224,17 @@ pub(crate) fn apply_cli_or_mode_reset(
         if let Ok(sw) = reset_for_cli_or_mode_change(scope, cli_target, requested_mode, &region) {
             st.hookup_api_mode = sw.api_mode;
             st.hookup_auth_style = sw.auth_style;
-            st.hookup_base_url = sw.base_url;
+            st.hookup_base_url = if scope == tpm_core::hookup::matrix::PlanScopeKind::BailianCoding
+            {
+                let host = tpm_core::hookup::matrix::bailian_coding_host_for_endpoint(
+                    &st.hookup_bailian_coding_endpoint,
+                );
+                sw.base_url
+                    .replace(tpm_core::hookup::matrix::BAILIAN_CODING_HOST_CN, host)
+                    .replace(tpm_core::hookup::matrix::BAILIAN_CODING_HOST_INTL, host)
+            } else {
+                sw.base_url
+            };
             if st.hookup_model.trim().is_empty() {
                 st.hookup_model = sw.default_model;
             }
@@ -289,16 +313,66 @@ pub fn persist_batch_selection(st: &mut SettingsState, data_dir: &Path) -> Resul
 
 #[inline(never)]
 pub fn hydrate_hookup_prefs(st: &mut SettingsState, data_dir: &Path) {
-    if let Some(m) = load_json_map(&data_dir.join("claude.json")) {
+    let mut warnings: Vec<String> = Vec::new();
+    let (mc, wc) = load_json_map_checked(&data_dir.join("claude.json"));
+    if let Some(m) = mc {
         st.hookup_prefs_claude = m;
     }
-    if let Some(m) = load_json_map(&data_dir.join("codex.json")) {
+    if let Some(w) = wc {
+        warnings.push(w);
+    }
+    let (mx, wx) = load_json_map_checked(&data_dir.join("codex.json"));
+    if let Some(m) = mx {
         st.hookup_prefs_codex = m;
     }
-    if let Some(m) = load_json_map(&data_dir.join("hookup_prefs.json")) {
+    if let Some(w) = wx {
+        warnings.push(w);
+    }
+    let (mg, wg) = load_json_map_checked(&data_dir.join("hookup_prefs.json"));
+    if let Some(m) = mg {
         st.hookup_prefs_generic = m;
         apply_persisted_batch_selection(st);
+        let file: HookupPrefsFile =
+            serde_json::from_value(Value::Object(st.hookup_prefs_generic.clone()))
+                .unwrap_or_default();
+        st.hookup_bailian_coding_endpoint =
+            tpm_core::hookup::prefs::read_bailian_coding_endpoint_pref(&file).to_string();
     }
+    if let Some(w) = wg {
+        warnings.push(w);
+    }
+    st.hookup_prefs_warning_zh = (!warnings.is_empty()).then(|| warnings.join("；"));
+}
+
+/// Update Bailian Coding Plan endpoint (`cn` / `intl`), persist `hookup_prefs.json` honestly,
+/// and refresh `st.hookup_base_url`.
+pub(crate) fn select_bailian_coding_endpoint(
+    st: &mut SettingsState,
+    ep: &str,
+    data_dir: Option<&Path>,
+) {
+    let norm = tpm_core::hookup::matrix::normalize_bailian_coding_endpoint(ep)
+        .unwrap_or(tpm_core::hookup::matrix::BAILIAN_CODING_ENDPOINT_CN);
+    st.hookup_bailian_coding_endpoint = norm.to_string();
+    let mut file: HookupPrefsFile =
+        serde_json::from_value(Value::Object(st.hookup_prefs_generic.clone())).unwrap_or_default();
+    if let Err(err) = tpm_core::hookup::prefs::write_bailian_coding_endpoint_pref(&mut file, norm) {
+        st.hookup_prefs_warning_zh = Some(format!("接入节点偏好无效：{err}"));
+        return;
+    }
+    if let Ok(Value::Object(map)) = serde_json::to_value(&file) {
+        st.hookup_prefs_generic = map;
+    }
+    if let Some(dir) = data_dir {
+        match save_json_map(&dir.join("hookup_prefs.json"), &mut st.hookup_prefs_generic) {
+            Ok(()) => st.hookup_prefs_warning_zh = None,
+            Err(err) => {
+                st.hookup_prefs_warning_zh = Some(format!("接入节点偏好保存失败：{err}"));
+            }
+        }
+    }
+    st.hookup_base_url =
+        crate::main_window::settings::hookup_drafts::derive_hookup_url_from_matrix(st);
 }
 
 /// Persist non-secret per-`(cli_target, provider)` preferences (ZERO plaintext API keys).
@@ -322,11 +396,15 @@ pub fn persist_hookup_prefs(st: &mut SettingsState, data_dir: &Path) -> Result<(
                 set_str(entry, "auto_mode_custom_model", "");
             }
             save_json_map(&data_dir.join("claude.json"), &mut st.hookup_prefs_claude)?;
-            if st.hookup_batch.selection_initialized {
-                let _ = save_json_map(
+            if st.hookup_batch.selection_initialized
+                || st
+                    .hookup_prefs_generic
+                    .contains_key("bailian_coding_endpoint")
+            {
+                save_json_map(
                     &data_dir.join("hookup_prefs.json"),
                     &mut st.hookup_prefs_generic,
-                );
+                )?;
             }
             Ok(())
         }
@@ -343,11 +421,15 @@ pub fn persist_hookup_prefs(st: &mut SettingsState, data_dir: &Path) -> Result<(
                 set_str(entry, "reasoning_effort", &st.hookup_reasoning_effort);
             }
             save_json_map(&data_dir.join("codex.json"), &mut st.hookup_prefs_codex)?;
-            if st.hookup_batch.selection_initialized {
-                let _ = save_json_map(
+            if st.hookup_batch.selection_initialized
+                || st
+                    .hookup_prefs_generic
+                    .contains_key("bailian_coding_endpoint")
+            {
+                save_json_map(
                     &data_dir.join("hookup_prefs.json"),
                     &mut st.hookup_prefs_generic,
-                );
+                )?;
             }
             Ok(())
         }

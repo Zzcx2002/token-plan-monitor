@@ -26,14 +26,13 @@ use crate::state::ViewState;
 use crate::win32_sys::dwrite::TextRole;
 use crate::win32_sys::window::{Win32Window, WindowSpec};
 
-/// Soft DWM window frame border RGB for `DesktopCard` (`#2B2D34` D / `#DCE0E7` L).
+/// Soft DWM window frame border RGB for `DesktopCard` (HC uses solid `#5E626E`/`#8E94A4`).
 #[inline]
-pub(super) const fn card_outer_border_rgb(is_dark: bool) -> (u8, u8, u8) {
-    if is_dark {
-        (0x2B, 0x2D, 0x34)
-    } else {
-        (0xDC, 0xE0, 0xE7)
-    }
+pub(super) fn card_outer_border_rgb(is_dark: bool) -> (u8, u8, u8) {
+    crate::render::palette_presets::resolve_card_outer_border_rgb(
+        is_dark,
+        crate::render::palette_presets::active_frame_palette(),
+    )
 }
 
 /// Create the opaque `DesktopCard` Win32 window with softened DWM border RGB.
@@ -71,9 +70,18 @@ pub(super) fn create_card_window(
     Ok((win, sc, w_px, h_px))
 }
 
-/// Single soft outer border token for elevated non-main popups (`rgba(15,23,42,0.08)` L / `rgba(255,255,255,0.09)` D).
+/// Single outer border token for elevated non-main popups (solid HC border when `PaletteId::Hc`).
 #[inline]
 pub(super) fn soft_surface_border(is_dark: bool) -> Color {
+    if crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc
+    {
+        return if is_dark {
+            Color::from_rgba8(0x8E, 0x94, 0xA4, 255)
+        } else {
+            Color::from_rgba8(0x5E, 0x62, 0x6E, 255)
+        };
+    }
     if is_dark {
         Color::from_rgba8(255, 255, 255, 23)
     } else {
@@ -81,9 +89,18 @@ pub(super) fn soft_surface_border(is_dark: bool) -> Color {
     }
 }
 
-/// Soft hairline separator token (`0.05` subtle / `0.06` structural).
+/// Soft hairline separator token (solid HC divider when `PaletteId::Hc`).
 #[inline]
 pub(super) fn soft_hairline_color(is_dark: bool, strong: bool) -> Color {
+    if crate::render::palette_presets::active_frame_palette()
+        == crate::state_dashboard::PaletteId::Hc
+    {
+        return if is_dark {
+            Color::from_rgba8(0x8E, 0x94, 0xA4, 255)
+        } else {
+            Color::from_rgba8(0x5E, 0x62, 0x6E, 255)
+        };
+    }
     let a = if strong { 15 } else { 13 };
     if is_dark {
         Color::from_rgba8(255, 255, 255, a)
@@ -312,7 +329,9 @@ pub(super) fn render_island_menu_backing(
     renderer: &SharedRenderer,
 ) -> Result<i32, String> {
     let is_dark = state.effective_is_dark();
-    let pal = resolve_palette(is_dark);
+    let pid = crate::render::palette_presets::palette_id_for_state(state);
+    let _palette_guard = crate::render::palette_presets::PaletteFrameGuard::enter(pid);
+    let pal = crate::render::palette_presets::resolve_palette_preset(is_dark, pid);
     let s = scale as f32;
     let h_dp = menu_height_dp(items.len());
     let cw = dp_to_px(MENU_W_DP, scale) as u32;
