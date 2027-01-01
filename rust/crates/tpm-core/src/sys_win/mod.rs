@@ -142,7 +142,6 @@ pub fn file_inode_from_file(file: &std::fs::File) -> Option<u64> {
 
 /// Read the legacy `cfb7f03` XOR-hashed inode for a file handle (returns `None` on failure).
 #[cfg(windows)]
-#[allow(dead_code)]
 pub fn file_legacy_xor_inode_from_file(file: &std::fs::File) -> Option<u64> {
     file_inodes_from_file(file).map(|(_, legacy)| legacy)
 }

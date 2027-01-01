@@ -148,7 +148,6 @@ impl LocalLogReaderState {
 
     /// Poll all enabled default host roots + optional Orca roots, dual-write new events,
     /// and save `metered/log_cursors.json` atomically only when cursors advance.
-    #[allow(dead_code)]
     pub fn poll_and_persist(
         &mut self,
         data_dir: &Path,

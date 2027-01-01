@@ -8,7 +8,9 @@
 
 mod dispatch;
 mod dispatch_agents;
+mod dispatch_catalog;
 mod dispatch_hookup;
+mod dispatch_hookup_catalog;
 mod dispatch_hookup_h1;
 mod runtime_state;
 mod self_check;
@@ -26,6 +28,8 @@ mod tests_v2_dto;
 mod tests_v2_h1;
 #[cfg(test)]
 mod tests_v2_h2;
+#[cfg(test)]
+mod tests_v2_h3;
 #[cfg(test)]
 mod tests_v2_m2;
 
@@ -236,6 +240,7 @@ pub unsafe extern "C" fn tpm_runtime_refresh(runtime: *mut TpmRuntime) -> i32 {
         }
         // SAFETY: Caller guarantees `runtime` is a live `TpmRuntime` pointer.
         let rt = unsafe { &*runtime };
+        rt.invalidate_meta_cache();
         if let Ok(guard) = rt.collector.lock() {
             if let Some(ref c) = *guard {
                 c.trigger_refresh();
@@ -345,6 +350,7 @@ pub unsafe extern "C" fn tpm_runtime_vault_write_json(
         let (rt, raw_slice) = unsafe { (&*runtime, CStr::from_ptr(payload_json_utf8).to_bytes()) };
         let mut owned_bytes = raw_slice.to_vec();
         let resp = vault_write::handle_vault_write(rt.vault.as_ref(), &mut owned_bytes);
+        rt.invalidate_meta_cache();
         TpmOwnedStr::from_string(resp)
     })
 }

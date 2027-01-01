@@ -79,6 +79,13 @@ fn parse_http_proxy_url(raw: &str) -> Option<ResolvedEnvProxy> {
     let uri: Uri = normalized.parse().ok()?;
     let scheme = uri.scheme_str().unwrap_or("http");
     if !scheme.eq_ignore_ascii_case("http") {
+        crate::runtime::runtime_log_warn(
+            "metered_proxy",
+            &format!(
+                "ignoring unsupported proxy scheme '{}'; only http:// proxy is supported",
+                scheme.to_ascii_lowercase()
+            ),
+        );
         return None;
     }
     let host = uri.host()?.trim().to_string();
@@ -210,5 +217,15 @@ mod tests {
             _ => None,
         };
         assert_eq!(resolve_env_proxy_from(true, &uri, true, env_np), None);
+        let env_unsupported = |k: &str| match k {
+            "HTTPS_PROXY" => Some("https://user:secret@127.0.0.1:8443".to_string()),
+            "ALL_PROXY" => Some("socks5://127.0.0.1:1080".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_env_proxy_from(true, &uri, true, env_unsupported),
+            None
+        );
+        assert_eq!(parse_http_proxy_url("socks5://127.0.0.1:1080"), None);
     }
 }

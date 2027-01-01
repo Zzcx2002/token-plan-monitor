@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use rusqlite::types::Value as SqlValue;
@@ -17,6 +17,9 @@ use crate::agent::log_watchers::cursors::{
     is_fresh_within, make_3cat_ledger_event, read_file_text_bounded, sql_epoch_to_utc,
     workspace_leaf, SqlitePollOpen, SqliteRoPollCursor, TailCursor, WATCHER_ACTIVE_LOOKBACK_SECS,
     WATCHER_COMPLETED_TTL_SECS,
+};
+use crate::agent::log_watchers::watcher_common::{
+    sql_i64, sql_str, BoundedSeenSet, WATCHER_SQL_SESSION_LIMIT,
 };
 use crate::agent::models::AgentSession;
 use crate::agent::orca_sqlite::try_table_columns;
@@ -53,23 +56,7 @@ pub struct KimiWatcherState {
     index_cursor: SqliteRoPollCursor,
     summaries: BTreeMap<String, KimiSummaryMeta>,
     wire_states: BTreeMap<String, KimiWireState>,
-    seen_event_ids: HashSet<String>,
-}
-
-fn sql_str(v: &SqlValue) -> String {
-    match v {
-        SqlValue::Text(s) => s.trim().to_string(),
-        SqlValue::Integer(i) => i.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn sql_i64(v: &SqlValue) -> i64 {
-    match v {
-        SqlValue::Integer(i) => *i,
-        SqlValue::Real(f) => *f as i64,
-        _ => 0,
-    }
+    seen_event_ids: BoundedSeenSet,
 }
 
 impl KimiWatcherState {
@@ -80,17 +67,23 @@ impl KimiWatcherState {
         now: DateTime<Utc>,
     ) -> (Vec<AgentSession>, Vec<MeteredLedgerEvent>) {
         if is_unsafe_path(kimi_home) || !kimi_home.is_dir() {
+            self.wire_tail.retain_paths(|_| false);
+            self.wire_states.clear();
             return (Vec::new(), Vec::new());
         }
         self.poll_index_db(&kimi_home.join("database").join("session-index-v5.sqlite"));
 
         let sessions_dir = kimi_home.join("sessions");
         if is_unsafe_path(&sessions_dir) || !sessions_dir.is_dir() {
+            self.wire_tail.retain_paths(|_| false);
+            self.wire_states.clear();
             return (Vec::new(), Vec::new());
         }
 
         let mut sessions = Vec::new();
         let mut events = Vec::new();
+        let mut live_wire_paths = HashSet::new();
+        let mut live_state_keys = HashSet::new();
         let Ok(work_dirs) = fs::read_dir(&sessions_dir) else {
             return (sessions, events);
         };
@@ -116,11 +109,15 @@ impl KimiWatcherState {
                     session_id,
                     alive_pids,
                     now,
+                    &mut live_wire_paths,
+                    &mut live_state_keys,
                     &mut sessions,
                     &mut events,
                 );
             }
         }
+        self.wire_tail.retain_paths(|p| live_wire_paths.contains(p));
+        self.wire_states.retain(|k, _| live_state_keys.contains(k));
         (sessions, events)
     }
 
@@ -138,14 +135,29 @@ impl KimiWatcherState {
         }
         // Strictly whitelist structural columns only; NEVER read `title` or `last_prompt`.
         let expr = |name: &'static str| if cols.contains(name) { name } else { "NULL" };
-        let sql = format!(
-            "SELECT {}, {}, {}, {} FROM session_summary",
+        let where_clause = if cols.contains("archived") {
+            "WHERE COALESCE(archived, 0) = 0"
+        } else {
+            ""
+        };
+        let sql_rowid = format!(
+            "SELECT {}, {}, {}, {} FROM session_summary {where_clause} ORDER BY rowid DESC LIMIT {WATCHER_SQL_SESSION_LIMIT}",
             expr("id"),
             expr("archived"),
             expr("parent_id"),
             expr("cwd"),
         );
-        let Ok(mut stmt) = conn.prepare(&sql) else {
+        let stmt = conn.prepare(&sql_rowid).or_else(|_| {
+            let fallback = format!(
+                "SELECT {}, {}, {}, {} FROM session_summary {where_clause} LIMIT {WATCHER_SQL_SESSION_LIMIT}",
+                expr("id"),
+                expr("archived"),
+                expr("parent_id"),
+                expr("cwd"),
+            );
+            conn.prepare(&fallback)
+        });
+        let Ok(mut stmt) = stmt else {
             return;
         };
         let rows = stmt.query_map([], |r| {
@@ -234,12 +246,15 @@ impl KimiWatcherState {
         best
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn poll_session_dir(
         &mut self,
         session_dir: &Path,
         session_id: &str,
         alive_pids: Option<&HashSet<u32>>,
         now: DateTime<Utc>,
+        live_wire_paths: &mut HashSet<PathBuf>,
+        live_state_keys: &mut HashSet<String>,
         sessions: &mut Vec<AgentSession>,
         events: &mut Vec<MeteredLedgerEvent>,
     ) {
@@ -263,6 +278,10 @@ impl KimiWatcherState {
             let agent_name = ad.file_name().to_string_lossy().to_string();
             let wire_path = ad_path.join("wire.jsonl");
             let state_key = format!("{session_id}:{agent_name}");
+            if wire_path.is_file() {
+                live_wire_paths.insert(wire_path.clone());
+            }
+            live_state_keys.insert(state_key.clone());
             let lines = self.wire_tail.read_new_lines(&wire_path);
             for line in lines {
                 // Skip bulky file-history snapshot lines without parsing them.

@@ -29,7 +29,7 @@ pub mod orca_remote;
 pub mod orca_sqlite;
 pub mod version_check;
 pub mod version_cmp;
-mod version_endpoints;
+pub mod version_endpoints;
 
 #[cfg(test)]
 mod install_scan_tests;

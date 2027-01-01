@@ -1,23 +1,23 @@
 #![forbid(unsafe_code)]
 
-//! Optional Wave M2 DTO serializers for `m3.dashboard`, `config_settings`, and
-//! `metered_prefs`, split from `snapshot_dto.rs` to stay well under 600 LOC.
-//! Strictly read-only, finite-sanitized, and scrubbed of any secret-like keys.
+//! Direct-stream strongly-typed DTO serializers for `m3`, `m3.dashboard`,
+//! `config_settings`, and `metered_prefs` (`DC-4`, `D1-P1-03`).
+//! Eliminates intermediate `serde_json::Value` DOM trees in snapshot pulls.
 
 use std::collections::BTreeMap;
 
-use serde_json::{json, Value};
 use tpm_core::__serde::Serialize;
 use tpm_core::runtime::state_dashboard::{
     DailyModelSourceCell, DashboardViewData, HeatmapDayCell, HeatmapTier, HeroDashboardSummary,
     HourlyModelSourceCell, HourlyPointView, MiniSparkline, ModelDictEntry, SourceDictEntry,
     WindowKpiSummary, MAX_SPARKLINE_POINTS,
 };
-use tpm_core::runtime::state_m3::{M3ViewData, MeteredHistoryPoint, TokenDims};
-use tpm_core::schema::config::Settings;
-use tpm_core::schema::metered::MeteredPreferences;
+use tpm_core::runtime::state_m3::{
+    HistoryCycle, HistorySample, M3ViewData, MeteredHistoryPoint, MeteredModelRowView, TokenDims,
+    TokenModelRow,
+};
 
-use crate::snapshot_dto::{agent_group_json, non_empty_opt};
+use crate::snapshot_dto::{agent_group_dto, non_empty_opt, AgentGroupDto};
 
 pub(crate) fn finite_f64(v: f64) -> f64 {
     if v.is_finite() {
@@ -67,10 +67,29 @@ fn spark_slice(s: &MiniSparkline) -> Vec<f32> {
     s.points[..len].iter().copied().map(finite_f32).collect()
 }
 
+/// Strict D-28 3-category display fields (`input`, `output`, `cache_read`).
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+pub(crate) struct TokenDims3Dto {
+    pub(crate) input: u64,
+    pub(crate) output: u64,
+    pub(crate) cache_read: u64,
+}
+
+impl From<TokenDims> for TokenDims3Dto {
+    fn from(d: TokenDims) -> Self {
+        Self {
+            input: d.input.saturating_add(d.cache_write),
+            output: d.total_output(),
+            cache_read: d.cache_read,
+        }
+    }
+}
+
 /// Strict D-28 3-category display fields plus total (`input`, `output`, `cache_read`, `total`).
 #[derive(Serialize)]
 #[serde(crate = "tpm_core::__serde")]
-struct DashboardTokenDimsDto {
+pub(crate) struct DashboardTokenDimsDto {
     input: u64,
     output: u64,
     cache_read: u64,
@@ -201,7 +220,7 @@ struct HourlyCellDto {
 
 #[derive(Serialize)]
 #[serde(crate = "tpm_core::__serde")]
-struct DashboardViewDto<'a> {
+pub(crate) struct DashboardViewDto<'a> {
     ui_prefs: UiPrefsDto<'a>,
     hero: HeroDashboardDto<'a>,
     windows: Vec<WindowKpiDto>,
@@ -213,6 +232,108 @@ struct DashboardViewDto<'a> {
     source_dict: Vec<SourceDictEntryDto<'a>>,
     daily_cells: Vec<DailyCellDto>,
     hourly_cells: Vec<HourlyCellDto>,
+}
+
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+struct MeteredModelRowDto<'a> {
+    model_key: &'a str,
+    display_name: &'a str,
+    brand_id: &'a str,
+    cost: String,
+    tokens: u64,
+    share_pct: f64,
+}
+
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+struct TokenModelRowDto<'a> {
+    model_key: &'a str,
+    display_name: &'a str,
+    brand_id: &'a str,
+    source_id: &'a str,
+    source_label: &'a str,
+    requests: u64,
+    recent_epoch: i64,
+    active_live: bool,
+    dims: DashboardTokenDimsDto,
+}
+
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+struct SparklineBucketDto<'a> {
+    label: &'a str,
+    dims: TokenDims3Dto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    by_model: Option<&'a [(String, u64)]>,
+}
+
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+struct TokenStatsDto<'a> {
+    models: Vec<TokenModelRowDto<'a>>,
+    models_by_range: Vec<Vec<TokenModelRowDto<'a>>>,
+    has_windowed_models: bool,
+    delta_tokens: u64,
+    buckets: Vec<SparklineBucketDto<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+struct MeteredHistoryPointDto<'a> {
+    bucket: &'a str,
+    is_official: bool,
+    cost: String,
+    tokens: u64,
+    cache_rate_pct: f64,
+    dims: TokenDims3Dto,
+}
+
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+struct PlanCycleSampleDto<'a> {
+    timestamp_label: &'a str,
+    x_norm: f64,
+    remaining_pct: f64,
+    used_pct: f64,
+    absolute_label: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+struct PlanCycleDto<'a> {
+    account_id: Option<&'a str>,
+    samples: Vec<PlanCycleSampleDto<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+struct HistoryDto<'a> {
+    currency_symbol: &'a str,
+    cycles: Vec<PlanCycleDto<'a>>,
+    reset_marks_x: Vec<f64>,
+    threshold_pct: f64,
+    metered_points: Vec<MeteredHistoryPointDto<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metered_points_by_account: Option<BTreeMap<&'a str, Vec<MeteredHistoryPointDto<'a>>>>,
+    metered_account_options: &'a [(String, String)],
+    daily_budget: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unit_label: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+pub(crate) struct M3ViewDto<'a> {
+    agent_groups: Vec<AgentGroupDto<'a>>,
+    island_group_keys: &'a [String],
+    agent_summary_text: &'a str,
+    agent_summary_tone: &'a str,
+    metered_models: Vec<MeteredModelRowDto<'a>>,
+    token_stats: TokenStatsDto<'a>,
+    history: HistoryDto<'a>,
+    proxy_error: Option<&'a str>,
+    dashboard: DashboardViewDto<'a>,
 }
 
 fn hero_dto(h: &HeroDashboardSummary) -> HeroDashboardDto<'_> {
@@ -297,8 +418,8 @@ fn hourly_cell_dto(c: &HourlyModelSourceCell) -> HourlyCellDto {
     }
 }
 
-pub(crate) fn dashboard_value(d: &DashboardViewData) -> Option<Value> {
-    let dto = DashboardViewDto {
+pub(crate) fn dashboard_dto(d: &DashboardViewData) -> DashboardViewDto<'_> {
+    DashboardViewDto {
         ui_prefs: UiPrefsDto {
             density: d.ui_prefs.density.slug(),
             palette: d.ui_prefs.palette.slug(),
@@ -327,153 +448,47 @@ pub(crate) fn dashboard_value(d: &DashboardViewData) -> Option<Value> {
             .collect(),
         daily_cells: d.daily_cells.iter().map(daily_cell_dto).collect(),
         hourly_cells: d.hourly_cells.iter().map(hourly_cell_dto).collect(),
-    };
-    serde_json::to_value(dto).ok()
-}
-
-fn is_secret_key(key: &str) -> bool {
-    let lower = key.trim().to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "api_key"
-            | "apikey"
-            | "secret_access_key"
-            | "access_key_id"
-            | "access_key"
-            | "secret_key"
-            | "secret"
-            | "password"
-            | "token"
-            | "bearer"
-            | "authorization"
-            | "private_key"
-    )
-}
-
-/// Recursively remove accidental credential-like keys before emitting read-only config DTOs.
-pub(crate) fn strip_secret_like_keys(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            map.retain(|k, _| !is_secret_key(k));
-            for v in map.values_mut() {
-                strip_secret_like_keys(v);
-            }
-        }
-        Value::Array(items) => {
-            for item in items.iter_mut() {
-                strip_secret_like_keys(item);
-            }
-        }
-        _ => {}
     }
 }
 
-pub(crate) fn config_settings_value(settings: &Settings) -> Option<Value> {
-    let mut val = serde_json::to_value(settings).ok()?;
-    strip_secret_like_keys(&mut val);
-    Some(val)
+fn metered_history_point_dto(p: &MeteredHistoryPoint) -> MeteredHistoryPointDto<'_> {
+    MeteredHistoryPointDto {
+        bucket: &p.bucket,
+        is_official: p.is_official,
+        cost: p.cost_dec.to_string(),
+        tokens: p.dims.total(),
+        cache_rate_pct: finite_f64(p.cache_rate_pct),
+        dims: TokenDims3Dto::from(p.dims),
+    }
 }
 
-pub(crate) fn metered_prefs_value(prefs: &MeteredPreferences) -> Option<Value> {
-    let mut val = serde_json::to_value(prefs).ok()?;
-    strip_secret_like_keys(&mut val);
-    Some(val)
+fn token_model_row_dto(m: &TokenModelRow) -> TokenModelRowDto<'_> {
+    TokenModelRowDto {
+        model_key: &m.model_key,
+        display_name: &m.display_name,
+        brand_id: &m.brand_id,
+        source_id: &m.source_id,
+        source_label: &m.source_label,
+        requests: m.requests,
+        recent_epoch: m.recent_epoch,
+        active_live: m.active_live,
+        dims: DashboardTokenDimsDto::from(m.dims),
+    }
 }
 
-#[derive(Serialize)]
-#[serde(crate = "tpm_core::__serde")]
-pub(crate) struct SettingsOverlayDto {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) config_settings: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) metered_prefs: Option<Value>,
-}
-
-pub(crate) fn settings_overlay_json(settings: &Settings, prefs: &MeteredPreferences) -> Value {
-    let dto = SettingsOverlayDto {
-        config_settings: config_settings_value(settings),
-        metered_prefs: metered_prefs_value(prefs),
-    };
-    serde_json::to_value(dto).unwrap_or_else(|_| json!({}))
-}
-
-#[derive(Serialize)]
-#[serde(crate = "tpm_core::__serde")]
-struct SparklineBucketDto<'a> {
-    label: &'a str,
-    dims: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    by_model: Option<&'a [(String, u64)]>,
-}
-
-#[derive(Serialize)]
-#[serde(crate = "tpm_core::__serde")]
-struct HistoryDto<'a> {
-    currency_symbol: &'a str,
-    cycles: Vec<Value>,
-    reset_marks_x: Vec<f64>,
-    threshold_pct: f64,
-    metered_points: Vec<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    metered_points_by_account: Option<BTreeMap<&'a str, Vec<Value>>>,
-    metered_account_options: &'a [(String, String)],
-    daily_budget: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    unit_label: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-#[serde(crate = "tpm_core::__serde")]
-struct M3ViewDto<'a> {
-    agent_groups: Vec<Value>,
-    island_group_keys: &'a [String],
-    agent_summary_text: &'a str,
-    agent_summary_tone: &'a str,
-    metered_models: Vec<Value>,
-    token_stats: Value,
-    history: HistoryDto<'a>,
-    proxy_error: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    dashboard: Option<Value>,
-}
-
-fn metered_history_point_json(p: &MeteredHistoryPoint) -> Value {
-    json!({
-        "bucket": p.bucket,
-        "is_official": p.is_official,
-        "cost": p.cost_dec.to_string(),
-        "tokens": p.dims.total(),
-        "cache_rate_pct": finite_f64(p.cache_rate_pct),
-        "dims": {
-            "input": p.dims.input.saturating_add(p.dims.cache_write),
-            "output": p.dims.total_output(),
-            "cache_read": p.dims.cache_read,
-        },
-    })
-}
-
-pub(crate) fn m3_json(m3: &M3ViewData) -> Value {
+pub(crate) fn m3_dto(m3: &M3ViewData) -> M3ViewDto<'_> {
     let ts = &m3.token_stats;
-    // Strict D-28 3-category display fields only: input, output, cache_read.
-    let models: Vec<Value> = m3
+    let metered_models = m3
         .metered_models
         .iter()
-        .map(|m| {
-            json!({
-                "model_key": m.model_key,
-                "display_name": m.display_name,
-                "brand_id": m.brand_id,
-                "cost": m.cost.to_string(),
-                "tokens": m.tokens,
-                "share_pct": finite_f64(m.share_pct),
-            })
+        .map(|m: &MeteredModelRowView| MeteredModelRowDto {
+            model_key: &m.model_key,
+            display_name: &m.display_name,
+            brand_id: &m.brand_id,
+            cost: m.cost.to_string(),
+            tokens: m.tokens,
+            share_pct: finite_f64(m.share_pct),
         })
-        .collect();
-    let history_points: Vec<Value> = m3
-        .history
-        .metered_points
-        .iter()
-        .map(metered_history_point_json)
         .collect();
     let by_account = (!m3.history.metered_points_by_account.is_empty()).then(|| {
         m3.history
@@ -482,78 +497,59 @@ pub(crate) fn m3_json(m3: &M3ViewData) -> Value {
             .map(|(k, pts)| {
                 (
                     k.as_str(),
-                    pts.iter().map(metered_history_point_json).collect(),
+                    pts.iter().map(metered_history_point_dto).collect(),
                 )
             })
             .collect()
     });
-    let plan_cycles: Vec<Value> = m3
+    let cycles = m3
         .history
         .cycles
         .iter()
-        .map(|c| {
-            json!({
-                "account_id": c.account_id,
-                "samples": c.samples.iter().map(|s| json!({
-                    "timestamp_label": s.timestamp_label,
-                    "x_norm": finite_f64(s.x_norm),
-                    "remaining_pct": finite_f64(s.remaining_pct),
-                    "used_pct": finite_f64(s.used_pct),
-                    "absolute_label": s.absolute_label,
-                })).collect::<Vec<_>>(),
-            })
+        .map(|c: &HistoryCycle| PlanCycleDto {
+            account_id: c.account_id.as_deref(),
+            samples: c
+                .samples
+                .iter()
+                .map(|s: &HistorySample| PlanCycleSampleDto {
+                    timestamp_label: &s.timestamp_label,
+                    x_norm: finite_f64(s.x_norm),
+                    remaining_pct: finite_f64(s.remaining_pct),
+                    used_pct: finite_f64(s.used_pct),
+                    absolute_label: s.absolute_label.as_deref(),
+                })
+                .collect(),
         })
         .collect();
-    let model_row_json = |m: &tpm_core::runtime::state_m3::TokenModelRow| {
-        json!({
-            "model_key": m.model_key,
-            "display_name": m.display_name,
-            "brand_id": m.brand_id,
-            "source_id": m.source_id,
-            "source_label": m.source_label,
-            "requests": m.requests,
-            "recent_epoch": m.recent_epoch,
-            "active_live": m.active_live,
-            "dims": {
-                "input": m.dims.input.saturating_add(m.dims.cache_write),
-                "output": m.dims.total_output(),
-                "cache_read": m.dims.cache_read,
-                "total": m.dims.total(),
-            },
-        })
-    };
-    let buckets: Vec<Value> = ts
+    let buckets = ts
         .buckets
         .iter()
-        .map(|b| {
-            let dto = SparklineBucketDto {
-                label: &b.label,
-                dims: json!({
-                    "input": b.dims.input.saturating_add(b.dims.cache_write),
-                    "output": b.dims.total_output(),
-                    "cache_read": b.dims.cache_read,
-                }),
-                by_model: (!b.by_model.is_empty()).then_some(b.by_model.as_slice()),
-            };
-            serde_json::to_value(dto).unwrap_or_else(|_| json!({}))
+        .map(|b| SparklineBucketDto {
+            label: &b.label,
+            dims: TokenDims3Dto::from(b.dims),
+            by_model: (!b.by_model.is_empty()).then_some(b.by_model.as_slice()),
         })
         .collect();
-    let dto = M3ViewDto {
-        agent_groups: m3.agent_groups.iter().map(agent_group_json).collect(),
+    M3ViewDto {
+        agent_groups: m3.agent_groups.iter().map(agent_group_dto).collect(),
         island_group_keys: &m3.island_group_keys,
         agent_summary_text: &m3.agent_summary_text,
         agent_summary_tone: &m3.agent_summary_tone,
-        metered_models: models,
-        token_stats: json!({
-            "models": ts.models.iter().map(model_row_json).collect::<Vec<_>>(),
-            "models_by_range": ts.models_by_range.iter().map(|list| list.iter().map(model_row_json).collect::<Vec<_>>()).collect::<Vec<_>>(),
-            "has_windowed_models": ts.has_windowed_models,
-            "delta_tokens": ts.delta_tokens,
-            "buckets": buckets,
-        }),
+        metered_models,
+        token_stats: TokenStatsDto {
+            models: ts.models.iter().map(token_model_row_dto).collect(),
+            models_by_range: ts
+                .models_by_range
+                .iter()
+                .map(|list| list.iter().map(token_model_row_dto).collect())
+                .collect(),
+            has_windowed_models: ts.has_windowed_models,
+            delta_tokens: ts.delta_tokens,
+            buckets,
+        },
         history: HistoryDto {
             currency_symbol: &m3.history.currency_symbol,
-            cycles: plan_cycles,
+            cycles,
             reset_marks_x: m3
                 .history
                 .reset_marks_x
@@ -562,14 +558,18 @@ pub(crate) fn m3_json(m3: &M3ViewData) -> Value {
                 .map(finite_f64)
                 .collect(),
             threshold_pct: finite_f64(m3.history.threshold_pct),
-            metered_points: history_points,
+            metered_points: m3
+                .history
+                .metered_points
+                .iter()
+                .map(metered_history_point_dto)
+                .collect(),
             metered_points_by_account: by_account,
             metered_account_options: &m3.history.metered_account_options,
             daily_budget: finite_opt_f64(m3.history.daily_budget),
             unit_label: non_empty_opt(Some(m3.history.unit_label.as_str())),
         },
         proxy_error: m3.proxy_error.as_deref(),
-        dashboard: dashboard_value(&m3.dashboard),
-    };
-    serde_json::to_value(dto).unwrap_or_else(|_| json!({}))
+        dashboard: dashboard_dto(&m3.dashboard),
+    }
 }

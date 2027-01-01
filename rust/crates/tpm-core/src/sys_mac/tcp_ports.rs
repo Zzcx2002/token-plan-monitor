@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 const PROC_PIDLISTFDS: i32 = 1;
 const PROC_PIDFDSOCKETINFO: i32 = 3;
@@ -37,7 +37,9 @@ extern "C" {
 }
 
 /// Fail-closed decode of a single `socket_fdinfo` buffer.
-/// Accepts only a TCP `TSI_S_LISTEN` socket bound to exact `127.0.0.1` or `::1`.
+/// Accepts TCP `TSI_S_LISTEN` sockets bound to loopback (`127.0.0.0/8`, `::1`) or
+/// unspecified (`0.0.0.0`, `::`) aligned with `sys_win/tcp_ports.rs`.
+/// Actual RPC connections remain locked to `is_loopback_host`.
 pub(crate) fn decode_loopback_listener(buf: &[u8]) -> Option<u16> {
     if buf.len() < SOCKET_FDINFO_SIZE {
         return None;
@@ -66,15 +68,23 @@ pub(crate) fn decode_loopback_listener(buf: &[u8]) -> Option<u16> {
     }
     let vflag = buf[OFF_IN_VFLAG];
     if vflag & INI_IPV4 != 0 && vflag & INI_IPV6 == 0 {
-        let addr = &buf[OFF_IN_LADDR4..OFF_IN_LADDR4 + 4];
-        if addr == [127, 0, 0, 1] {
+        let addr: [u8; 4] = [
+            buf[OFF_IN_LADDR4],
+            buf[OFF_IN_LADDR4 + 1],
+            buf[OFF_IN_LADDR4 + 2],
+            buf[OFF_IN_LADDR4 + 3],
+        ];
+        let ip = Ipv4Addr::from(addr);
+        if ip.is_loopback() || ip.is_unspecified() {
             return Some(port);
         }
         return None;
     }
     if vflag & INI_IPV6 != 0 && vflag & INI_IPV4 == 0 {
-        let addr = &buf[OFF_IN_LADDR6..OFF_IN_LADDR6 + 16];
-        if addr == Ipv6Addr::LOCALHOST.octets() {
+        let mut addr = [0u8; 16];
+        addr.copy_from_slice(&buf[OFF_IN_LADDR6..OFF_IN_LADDR6 + 16]);
+        let ip = Ipv6Addr::from(addr);
+        if ip.is_loopback() || ip.is_unspecified() {
             return Some(port);
         }
         return None;
@@ -220,8 +230,10 @@ mod tests {
     fn decode_is_fail_closed_for_loopback_listeners_only() {
         let v4_loop = synth_socket(TSI_S_LISTEN, SOCKINFO_TCP, INI_IPV4, 8080, &[127, 0, 0, 1]);
         assert_eq!(decode_loopback_listener(&v4_loop), Some(8080));
+        let v4_loop2 = synth_socket(TSI_S_LISTEN, SOCKINFO_TCP, INI_IPV4, 8081, &[127, 0, 1, 2]);
+        assert_eq!(decode_loopback_listener(&v4_loop2), Some(8081));
         let v4_any = synth_socket(TSI_S_LISTEN, SOCKINFO_TCP, INI_IPV4, 8080, &[0, 0, 0, 0]);
-        assert_eq!(decode_loopback_listener(&v4_any), None);
+        assert_eq!(decode_loopback_listener(&v4_any), Some(8080));
         let v4_lan = synth_socket(TSI_S_LISTEN, SOCKINFO_TCP, INI_IPV4, 443, &[192, 168, 1, 5]);
         assert_eq!(decode_loopback_listener(&v4_lan), None);
         let v6_loop = synth_socket(
@@ -239,7 +251,15 @@ mod tests {
             9000,
             &Ipv6Addr::UNSPECIFIED.octets(),
         );
-        assert_eq!(decode_loopback_listener(&v6_any), None);
+        assert_eq!(decode_loopback_listener(&v6_any), Some(9000));
+        let v6_lan = synth_socket(
+            TSI_S_LISTEN,
+            SOCKINFO_TCP,
+            INI_IPV6,
+            9000,
+            &Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1).octets(),
+        );
+        assert_eq!(decode_loopback_listener(&v6_lan), None);
         let established = synth_socket(4, SOCKINFO_TCP, INI_IPV4, 9000, &[127, 0, 0, 1]);
         assert_eq!(decode_loopback_listener(&established), None);
         let not_tcp = synth_socket(TSI_S_LISTEN, 1, INI_IPV4, 9000, &[127, 0, 0, 1]);

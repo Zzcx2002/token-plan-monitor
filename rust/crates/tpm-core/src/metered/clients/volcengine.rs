@@ -10,7 +10,7 @@ use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
 
 use crate::decimal::decimal_to_str;
-use crate::http::{HttpRequest, HttpResponse, HttpTransport};
+use crate::http::{send_with_keepalive_retry, HttpRequest, HttpResponse, HttpTransport};
 use crate::metered::clients::{
     map_http_err, parse_opt_decimal, require_json_object, truncate_chars,
     METERED_CONNECT_TIMEOUT_MS, METERED_READ_TIMEOUT_MS,
@@ -105,13 +105,12 @@ impl<'a, T: HttpTransport> VolcengineMeteredClient<'a, T> {
         if !signed.url.starts_with(&expected_prefix) {
             return Err(ProviderErrorDetail::provider("拒绝访问非官方火山引擎地址"));
         }
-        let req = HttpRequest::post(signed.url, signed.body)
-            .with_headers(signed.headers)
-            .with_timeouts(METERED_CONNECT_TIMEOUT_MS, METERED_READ_TIMEOUT_MS);
-        let resp = self
-            .transport
-            .send(&req)
-            .map_err(|e| map_http_err(e, SERVICE_NAME))?;
+        let resp = send_with_keepalive_retry(self.transport, 2, || {
+            Ok(HttpRequest::post(signed.url.clone(), signed.body.clone())
+                .with_headers(signed.headers.clone())
+                .with_timeouts(METERED_CONNECT_TIMEOUT_MS, METERED_READ_TIMEOUT_MS))
+        })
+        .map_err(|e| map_http_err(e, SERVICE_NAME))?;
         classify_volcengine_billing_response(action, &resp, now)
     }
 
@@ -512,4 +511,33 @@ fn first_non_empty_str<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option
         }
     }
     None
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    use crate::http::{HttpError, MockTransport};
+
+    #[test]
+    fn volcengine_metered_retries_keepalive_reset() {
+        let mock = MockTransport::from_responses(vec![
+            Err(HttpError::ConnectionReset("stale keep-alive".into())),
+            Ok(HttpResponse::json(
+                200,
+                r#"{"Result":{"AvailableBalance":"12.34"}}"#,
+            )),
+        ]);
+        let Ok(cfg) = MeteredAccountConfig::from_json_tolerant(&serde_json::json!({
+            "account_id": "volc-1",
+            "provider": "volcengine_metered",
+            "label": "Volc",
+            "region": "cn-beijing"
+        })) else {
+            panic!("cfg");
+        };
+        let client = VolcengineMeteredClient::new(&cfg, "AKTEST", "SKTEST", &mock);
+        let res = client.fetch_balance(Utc::now());
+        assert!(res.is_ok(), "expected retry success, got {res:?}");
+        assert_eq!(mock.recorded_requests().len(), 2);
+    }
 }

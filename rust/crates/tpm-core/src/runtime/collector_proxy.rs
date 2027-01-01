@@ -71,19 +71,6 @@ pub(crate) fn reconcile_lazy_proxy_with_backend(
     );
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-#[allow(dead_code)]
-#[inline(never)]
-pub(crate) fn reconcile_lazy_proxy(
-    data_dir: &Path,
-    prefs: &MeteredPreferences,
-    handle: &mut Option<LazyProxyHandle>,
-    last_error: &mut Option<String>,
-) {
-    let backend = crate::vault::default_secret_backend();
-    reconcile_lazy_proxy_with_backend(data_dir, prefs, handle, last_error, &backend);
-}
-
 fn parse_price_rule_value(v: &serde_json::Value) -> Option<PriceRule> {
     let o = v.as_object()?;
     let req_str = |k: &str| {

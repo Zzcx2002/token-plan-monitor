@@ -2,6 +2,7 @@
 //! (Apple `Security.framework`; zero OpenSSL/Homebrew dylibs).
 //! Enforces connect/total timeouts, response byte caps, and strict TLS verification.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -10,11 +11,29 @@ use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
 
 use crate::http::{
-    parse_and_validate_http_url, validate_request_headers, HttpError, HttpMethod, HttpRequest,
-    HttpResponse, HttpTransport,
+    is_loopback_host, parse_and_validate_http_url, validate_request_headers, HttpError, HttpMethod,
+    HttpRequest, HttpResponse, HttpTransport,
 };
+use crate::metered::proxy::env_proxy::{open_http_connect_tunnel, resolve_env_proxy};
 
 const DEFAULT_USER_AGENT: &str = "TokenPlanMonitor/1.0 (macOS)";
+
+static SHARED_MAC_HTTP_RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+
+fn shared_http_runtime() -> Result<&'static tokio::runtime::Runtime, HttpError> {
+    let entry = SHARED_MAC_HTTP_RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("tpm-mac-http")
+            .build()
+            .map_err(|e| format!("tokio runtime init failed: {e}"))
+    });
+    match entry {
+        Ok(rt) => Ok(rt),
+        Err(msg) => Err(HttpError::Transport(msg.clone())),
+    }
+}
 
 /// Native macOS implementation of [`HttpTransport`].
 #[derive(Debug, Clone)]
@@ -100,12 +119,26 @@ impl HttpTransport for HttpMacTransport {
             false
         };
 
+        let proxy = if !req.bypass_proxy && !is_loopback_host(&parsed.host) {
+            req.url
+                .parse::<http::Uri>()
+                .ok()
+                .and_then(|uri| resolve_env_proxy(true, &uri, parsed.is_https))
+        } else {
+            None
+        };
+        let req_uri = if proxy.is_some() && !parsed.is_https {
+            req.url.as_str()
+        } else {
+            parsed.path_and_query.as_str()
+        };
+
         let mut builder = http::Request::builder()
             .method(match req.method {
                 HttpMethod::Get => http::Method::GET,
                 HttpMethod::Post => http::Method::POST,
             })
-            .uri(parsed.path_and_query.as_str());
+            .uri(req_uri);
         let mut has_host = false;
         let mut has_user_agent = false;
         for (name, value) in &req.headers {
@@ -150,22 +183,33 @@ impl HttpTransport for HttpMacTransport {
         let is_https = parsed.is_https;
         let max_bytes = req.max_response_bytes;
 
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| HttpError::Transport(format!("tokio runtime init failed: {e}")))?;
+        let runtime = shared_http_runtime()?;
 
         runtime.block_on(async move {
             let outer = tokio::time::timeout(Duration::from_millis(total_ms), async move {
+                let (dial_host, dial_port, use_connect_tunnel) = match proxy {
+                    Some(ref p) => (p.host.clone(), p.port, is_https),
+                    None => (host.clone(), port, false),
+                };
                 let connect = tokio::time::timeout(
                     Duration::from_millis(connect_ms),
-                    tokio::net::TcpStream::connect((host.as_str(), port)),
+                    tokio::net::TcpStream::connect((dial_host.as_str(), dial_port)),
                 )
                 .await
                 .map_err(|_| {
                     HttpError::Timeout(format!("connect timed out after {connect_ms} ms"))
                 })?;
-                let tcp = connect.map_err(map_io_error)?;
+                let mut tcp = connect.map_err(map_io_error)?;
+                if use_connect_tunnel {
+                    open_http_connect_tunnel(
+                        &mut tcp,
+                        &host,
+                        port,
+                        Duration::from_millis(connect_ms),
+                    )
+                    .await
+                    .map_err(HttpError::Transport)?;
+                }
 
                 let mut sender = if is_https {
                     let mut tls_builder = native_tls::TlsConnector::builder();

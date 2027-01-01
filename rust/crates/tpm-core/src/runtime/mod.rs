@@ -95,13 +95,6 @@ pub fn install_log_sink(sink: Arc<dyn LogSink>) {
     *guard = Some(sink);
 }
 
-#[allow(dead_code)]
-pub(crate) fn runtime_log_info(component: &str, msg: &str) {
-    if let Some(sink) = LOG_SINK.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        sink.log(LogLevel::Info, component, msg);
-    }
-}
-
 pub(crate) fn runtime_log_warn(component: &str, msg: &str) {
     if let Some(sink) = LOG_SINK.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
         sink.log(LogLevel::Warn, component, msg);
@@ -128,12 +121,6 @@ pub(crate) fn runtime_log_warn_rate_limited(
 #[inline(never)]
 pub(crate) fn log_err_display(component: &str, op: &str, err: &dyn Display) {
     runtime_log_error(component, &format!("{op}: {err}"));
-}
-
-#[allow(dead_code)]
-#[inline(never)]
-pub(crate) fn log_warn_display(component: &str, op: &str, err: &dyn Display) {
-    runtime_log_warn(component, &format!("{op}: {err}"));
 }
 
 /// Host options passed to [`collector::BackgroundCollector::start_with_options`].
@@ -172,16 +159,21 @@ impl SecretBackend for MemorySecretBackend {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(username.to_string(), secret.to_string());
+        crate::vault::bump_vault_revision();
         Ok(())
     }
 
     fn delete_password(&self, username: &str) -> CoreResult<bool> {
-        Ok(self
+        let removed = self
             .entries
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(username)
-            .is_some())
+            .is_some();
+        if removed {
+            crate::vault::bump_vault_revision();
+        }
+        Ok(removed)
     }
 }
 

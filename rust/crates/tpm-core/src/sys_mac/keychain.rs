@@ -429,11 +429,17 @@ impl SecretBackend for MacKeychainBackend {
     }
 
     fn set_password(&self, username: &str, secret: &str) -> CoreResult<()> {
-        set_password_impl(&self.service, username, secret)
+        set_password_impl(&self.service, username, secret)?;
+        crate::vault::bump_vault_revision();
+        Ok(())
     }
 
     fn delete_password(&self, username: &str) -> CoreResult<bool> {
-        delete_password_impl(&self.service, username)
+        let deleted = delete_password_impl(&self.service, username)?;
+        if deleted {
+            crate::vault::bump_vault_revision();
+        }
+        Ok(deleted)
     }
 }
 

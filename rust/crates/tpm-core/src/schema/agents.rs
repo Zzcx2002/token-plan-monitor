@@ -387,4 +387,19 @@ mod tests {
         assert!(migrated);
         assert_eq!(parsed.agents.catalog_version, AGENT_CATALOG_VERSION);
     }
+
+    #[test]
+    fn explicit_empty_enabled_agents_is_preserved() {
+        let raw = json!({
+            "schema_version": 1,
+            "agents": {
+                "enabled": true,
+                "catalog_version": 3,
+                "enabled_agents": [],
+                "monitor_orca_sessions": true
+            }
+        });
+        let (parsed, _) = AgentsFile::from_json_with_migration(&raw);
+        assert!(parsed.agents.enabled_agents.is_empty());
+    }
 }

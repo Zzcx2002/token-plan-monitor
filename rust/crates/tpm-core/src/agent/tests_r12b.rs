@@ -453,3 +453,50 @@ fn r12b_hook_parsers_qwen_gemini_copilot_and_gemini_json_stdout() {
     assert_eq!(code, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn r12b_interpreter_script_token_precision_and_cmd_echo_guard() {
+    let entries: Vec<_> = all_catalog_entries().collect();
+    assert!(match_process(&proc_s(30, "cmd.exe", "cmd.exe /c echo dsh"), &entries, &[],).is_none());
+    assert!(match_process(
+        &proc_s(31, "cmd.exe", "cmd.exe /c echo dsh.cmd"),
+        &entries,
+        &[],
+    )
+    .is_none());
+    assert_eq!(
+        match_process(&proc_s(32, "cmd.exe", "cmd.exe /c dsh.cmd"), &entries, &[])
+            .map(|m| m.agent_id),
+        Some("dsh".to_string())
+    );
+    assert!(match_process(
+        &proc_s(33, "node.exe", "node foo.js /.bin/kimi"),
+        &entries,
+        &[],
+    )
+    .is_none());
+    assert!(match_process(
+        &proc_s(34, "node.exe", "node -e console.log('@deepseek-ai/dsh')"),
+        &entries,
+        &[],
+    )
+    .is_none());
+    assert_eq!(
+        match_process(
+            &proc_s(35, "node.exe", "node /x/.kimi-native-entry.cjs"),
+            &entries,
+            &[],
+        )
+        .map(|m| m.agent_id),
+        Some("kimi_code".to_string())
+    );
+    assert_eq!(
+        match_process(
+            &proc_s(36, "node.exe", "node /x/@deepseek-ai/dsh/cli.js"),
+            &entries,
+            &[],
+        )
+        .map(|m| m.agent_id),
+        Some("dsh".to_string())
+    );
+}

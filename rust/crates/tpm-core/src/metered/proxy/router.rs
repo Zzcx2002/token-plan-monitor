@@ -131,17 +131,21 @@ pub fn parse_proxy_route_path(raw_path: &str) -> Option<ParsedProxyRoute> {
     })
 }
 
-/// Detect Anthropic Messages protocol from route subpath or headers.
-pub fn is_anthropic_protocol(rest_path: &str, headers: &[(String, String)]) -> bool {
+/// Detect Anthropic Messages protocol solely from route subpath (ignoring inbound headers).
+pub fn is_anthropic_route_path(rest_path: &str) -> bool {
     let clean = rest_path.trim_start_matches('/').to_ascii_lowercase();
-    if clean == "anthropic"
+    clean == "anthropic"
         || clean.starts_with("anthropic/")
         || clean == "v1/messages"
         || clean == "messages"
         || clean == "v1/messages/count_tokens"
         || clean.starts_with("v1/messages/")
         || clean.starts_with("messages/")
-    {
+}
+
+/// Detect Anthropic Messages protocol from route subpath or headers.
+pub fn is_anthropic_protocol(rest_path: &str, headers: &[(String, String)]) -> bool {
+    if is_anthropic_route_path(rest_path) {
         return true;
     }
     headers

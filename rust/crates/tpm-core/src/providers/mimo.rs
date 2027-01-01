@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Xiaomi MiMo Token Plan (`tp-` / `ttp-`) quota parser and client
+//! Xiaomi MiMo Token Plan (`tp-` / `ttp-` / `tpp-`) quota parser and client
 //! (parity with `src/token_plan_monitor/providers/mimo.py`).
 
 use chrono::{DateTime, Utc};
@@ -16,6 +16,13 @@ use crate::providers::models::{
 };
 
 pub const MIMO_TOKEN_PLAN_PATH: &str = "/v1/platform/token_plan";
+
+/// Canonical official Xiaomi MiMo Token Plan hostnames shared across providers and runtime checks.
+pub const MIMO_TOKEN_PLAN_HOSTS: &[&str] = &[
+    "token-plan-cn.xiaomimimo.com",
+    "token-plan-sgp.xiaomimimo.com",
+    "token-plan-ams.xiaomimimo.com",
+];
 const LONG_CYCLE_THRESHOLD_SECS: i64 = 45 * 86_400;
 
 pub const MIMO_AUTH_ERROR_PARTS: &[&str] = &[

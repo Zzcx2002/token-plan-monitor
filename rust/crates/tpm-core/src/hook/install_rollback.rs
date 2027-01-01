@@ -7,11 +7,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::atomic_io::{
-    atomic_write_bytes, guard_safe_config_path, read_file_bounded, with_external_config_lock,
-    MAX_CONFIG_FILE_BYTES,
+    atomic_write_bytes, backup_file, guard_safe_config_path, read_file_bounded,
+    with_external_config_lock, BACKUP_KEEP_COUNT, MAX_CONFIG_FILE_BYTES,
 };
 use crate::error::{CoreError, CoreResult};
-use crate::hook::install::HookRollbackEntry;
+use crate::hook::install::{
+    hook_now_secs, merge_hook_remove_for_target, read_settings_jsonc_bytes, HookInstallReport,
+    HookInstallTarget, HookRollbackEntry, CLOSED_SOURCE_IDE_AGENTS,
+};
+use crate::hookup::probe::HookupEnv;
 use crate::providers::signing::sha256_hex;
 
 pub(crate) struct CapturedHookPreState {
@@ -128,4 +132,123 @@ pub fn rollback_hook_journal(
     } else {
         Err(errs)
     }
+}
+
+pub(crate) fn uninstall_l1_hooks_atomic_with_writer<F>(
+    data_dir: &Path,
+    home: &Path,
+    env: &HookupEnv,
+    agent_ids: &[String],
+    mut write_fn: F,
+) -> HookInstallReport
+where
+    F: FnMut(&Path, &[u8]) -> CoreResult<()>,
+{
+    if agent_ids.is_empty() {
+        return HookInstallReport {
+            succeeded: true,
+            installed_agents: Vec::new(),
+            failed_agent: None,
+            error_zh: None,
+            rolled_back: false,
+            rollback_errors: Vec::new(),
+            journal: Vec::new(),
+        };
+    }
+    let mut plan: Vec<(HookInstallTarget, PathBuf)> = Vec::with_capacity(agent_ids.len());
+    for raw_id in agent_ids {
+        let id = raw_id.trim();
+        if CLOSED_SOURCE_IDE_AGENTS.contains(&id) {
+            return HookInstallReport::fail_preflight(
+                Some(id),
+                format!("按安全约束，禁止自动修改闭源应用配置：{id}"),
+            );
+        }
+        let Some(target) = HookInstallTarget::from_agent_id(id) else {
+            return HookInstallReport::fail_preflight(
+                Some(id),
+                format!("该 Agent 不支持自动卸载 L1 Hook：{id}"),
+            );
+        };
+        let path = target.resolve_path(home, env);
+        if let Err(err) = guard_safe_config_path(&path) {
+            return HookInstallReport::fail_preflight(
+                Some(target.agent_id()),
+                format!("不安全的配置路径：{}", err.to_user_zh()),
+            );
+        }
+        plan.push((target, path));
+    }
+    let mut snaps: Vec<CapturedHookPreState> = Vec::with_capacity(plan.len());
+    let mut removed_agents: Vec<String> = Vec::with_capacity(plan.len());
+    let now_ts = hook_now_secs();
+    for (target, path) in plan {
+        let step_res: CoreResult<Option<CapturedHookPreState>> =
+            with_external_config_lock(data_dir, &path, Duration::from_secs(10), |_| {
+                guard_safe_config_path(&path)?;
+                if !path.is_file() {
+                    return Ok(None);
+                }
+                let (mut doc, raw_opt) = read_settings_jsonc_bytes(&path)?;
+                let removed = merge_hook_remove_for_target(target, &mut doc);
+                if removed == 0 {
+                    return Ok(None);
+                }
+                let _ = match raw_opt.as_deref() {
+                    Some(raw) => backup_file(&path, now_ts, Some(raw), BACKUP_KEEP_COUNT)?,
+                    None => None,
+                };
+                let mut bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(doc))
+                    .map_err(CoreError::Json)?;
+                bytes.push(b'\n');
+                write_fn(&path, &bytes)?;
+                Ok(Some(CapturedHookPreState {
+                    path: path.clone(),
+                    raw_before: raw_opt,
+                }))
+            });
+        match step_res {
+            Ok(Some(snap)) => {
+                snaps.push(snap);
+                removed_agents.push(target.agent_id().to_string());
+            }
+            Ok(None) => {
+                removed_agents.push(target.agent_id().to_string());
+            }
+            Err(err) => {
+                let rollback_errors = reverse_rollback_hook_states(data_dir, &snaps);
+                let rolled_back = rollback_errors.is_empty();
+                return HookInstallReport {
+                    succeeded: false,
+                    installed_agents: Vec::new(),
+                    failed_agent: Some(target.agent_id().to_string()),
+                    error_zh: Some(format!("卸载 Hook 失败：{}", err.to_user_zh())),
+                    rolled_back,
+                    rollback_errors,
+                    journal: Vec::new(),
+                };
+            }
+        }
+    }
+    HookInstallReport {
+        succeeded: true,
+        installed_agents: removed_agents,
+        failed_agent: None,
+        error_zh: None,
+        rolled_back: false,
+        rollback_errors: Vec::new(),
+        journal: Vec::new(),
+    }
+}
+
+/// Atomically uninstall L1 hooks for supported open CLIs with reverse rollback on error.
+pub fn uninstall_l1_hooks_atomic(
+    data_dir: &Path,
+    home: &Path,
+    env: &HookupEnv,
+    agent_ids: &[String],
+) -> HookInstallReport {
+    uninstall_l1_hooks_atomic_with_writer(data_dir, home, env, agent_ids, |path, bytes| {
+        atomic_write_bytes(path, bytes, true)
+    })
 }

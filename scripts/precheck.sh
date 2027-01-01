@@ -62,6 +62,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ "$MODE" = "quick" ]; then
+  MODE="fast"
+fi
 if [ "$MODE" != "fast" ] && [ "$MODE" != "full" ]; then
   echo "Invalid --mode '$MODE' (expected 'fast' or 'full')" >&2
   exit 1

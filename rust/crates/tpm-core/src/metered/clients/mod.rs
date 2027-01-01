@@ -178,6 +178,10 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
 }
 
 pub fn is_forbidden_host(host: &str) -> bool {
+    crate::metered::proxy::ssrf::is_forbidden_host(host)
+}
+
+pub(crate) fn is_forbidden_host_base(host: &str) -> bool {
     let lowered = host.trim().to_ascii_lowercase();
     let trimmed = lowered.trim_end_matches('.');
     if trimmed.is_empty() {

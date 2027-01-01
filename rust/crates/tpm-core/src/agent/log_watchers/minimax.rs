@@ -20,6 +20,10 @@ use crate::agent::log_watchers::cursors::{
     is_fresh_within, make_3cat_ledger_event, sql_epoch_to_utc, workspace_leaf, SqlitePollOpen,
     SqliteRoPollCursor, WATCHER_ACTIVE_LOOKBACK_SECS, WATCHER_COMPLETED_TTL_SECS,
 };
+use crate::agent::log_watchers::watcher_common::{
+    bounded_cutoff_secs, filter_active_cached, query_max_rowid, sql_i64, sql_str, BoundedSeenSet,
+    WATCHER_SQL_EVENT_LIMIT, WATCHER_SQL_SESSION_LIMIT,
+};
 use crate::agent::models::AgentSession;
 use crate::agent::orca_sqlite::try_table_columns;
 use crate::metered::readers::MINIMAX_LOG_ACCOUNT_ID;
@@ -28,42 +32,12 @@ use crate::schema::metered_ledger::MeteredLedgerEvent;
 #[derive(Debug, Default)]
 pub struct MiniMaxWatcherState {
     cursor: SqliteRoPollCursor,
-    seen_usage_ids: HashSet<String>,
+    seen_usage_ids: BoundedSeenSet,
+    last_usage_rowid: i64,
     cached_sessions: Vec<AgentSession>,
 }
 
-fn sql_str(v: &SqlValue) -> String {
-    match v {
-        SqlValue::Text(s) => s.trim().to_string(),
-        SqlValue::Integer(i) => i.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn sql_i64(v: &SqlValue) -> i64 {
-    match v {
-        SqlValue::Integer(i) => *i,
-        SqlValue::Real(f) => *f as i64,
-        _ => 0,
-    }
-}
-
 impl MiniMaxWatcherState {
-    fn active_cached(&self, now: DateTime<Utc>) -> Vec<AgentSession> {
-        self.cached_sessions
-            .iter()
-            .filter(|s| {
-                let ttl = if s.phase == "completed" {
-                    WATCHER_COMPLETED_TTL_SECS
-                } else {
-                    WATCHER_ACTIVE_LOOKBACK_SECS
-                };
-                s.phase == "waiting_approval" || is_fresh_within(now, s.updated_at, ttl)
-            })
-            .cloned()
-            .collect()
-    }
-
     pub fn poll(
         &mut self,
         minimax_home: &Path,
@@ -75,20 +49,28 @@ impl MiniMaxWatcherState {
             .join("runtime-state.sqlite");
         match self.cursor.open_if_changed(&db_path) {
             SqlitePollOpen::Unchanged | SqlitePollOpen::Busy => {
-                (self.active_cached(now), Vec::new())
+                (filter_active_cached(&self.cached_sessions, now), Vec::new())
             }
             SqlitePollOpen::MissingOrUnsafe => {
                 self.cached_sessions.clear();
+                self.last_usage_rowid = 0;
                 (Vec::new(), Vec::new())
             }
             SqlitePollOpen::Opened { conn, sig } => {
-                let events = match Self::read_tokens_only(&conn, &mut self.seen_usage_ids, now) {
+                let events = match Self::read_tokens_only(
+                    &conn,
+                    &mut self.seen_usage_ids,
+                    &mut self.last_usage_rowid,
+                    now,
+                ) {
                     Ok(evs) => evs,
-                    Err(_) => return (self.active_cached(now), Vec::new()),
+                    Err(_) => {
+                        return (filter_active_cached(&self.cached_sessions, now), Vec::new())
+                    }
                 };
                 let sessions = match Self::read_sessions(&conn, now) {
                     Ok(s) => s,
-                    Err(_) => return (self.active_cached(now), events),
+                    Err(_) => return (filter_active_cached(&self.cached_sessions, now), events),
                 };
                 self.cursor.commit_sig(&db_path, sig);
                 self.cached_sessions = sessions.clone();
@@ -100,26 +82,47 @@ impl MiniMaxWatcherState {
     /// Read token usage strictly from `local_runtime_token_usage` ONLY to avoid rollup double-counting.
     fn read_tokens_only(
         conn: &Connection,
-        seen: &mut HashSet<String>,
+        seen: &mut BoundedSeenSet,
+        last_rowid: &mut i64,
         now: DateTime<Utc>,
     ) -> rusqlite::Result<Vec<MeteredLedgerEvent>> {
         let cols = try_table_columns(conn, "local_runtime_token_usage")?;
         if !cols.contains("id") {
             return Ok(Vec::new());
         }
+        let max_rid = query_max_rowid(conn, "local_runtime_token_usage");
+        if let Some(m) = max_rid {
+            if m < *last_rowid {
+                *last_rowid = 0;
+            }
+        }
         let expr = |name: &'static str| if cols.contains(name) { name } else { "NULL" };
-        let sql = format!(
-            "SELECT {}, {}, {}, {}, {}, {}, {} FROM local_runtime_token_usage",
-            expr("id"),
-            expr("model"),
-            expr("ts"),
-            expr("input_tokens"),
-            expr("output_tokens"),
-            expr("cache_read_tokens"),
-            expr("reasoning_tokens"),
-        );
+        let use_rowid = max_rid.is_some();
+        let sql = if use_rowid {
+            format!(
+                "SELECT {}, {}, {}, {}, {}, {}, {}, rowid FROM local_runtime_token_usage WHERE rowid > ?1 ORDER BY rowid ASC LIMIT {WATCHER_SQL_EVENT_LIMIT}",
+                expr("id"),
+                expr("model"),
+                expr("ts"),
+                expr("input_tokens"),
+                expr("output_tokens"),
+                expr("cache_read_tokens"),
+                expr("reasoning_tokens"),
+            )
+        } else {
+            format!(
+                "SELECT {}, {}, {}, {}, {}, {}, {}, 0 FROM local_runtime_token_usage LIMIT {WATCHER_SQL_EVENT_LIMIT}",
+                expr("id"),
+                expr("model"),
+                expr("ts"),
+                expr("input_tokens"),
+                expr("output_tokens"),
+                expr("cache_read_tokens"),
+                expr("reasoning_tokens"),
+            )
+        };
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map([], |r| {
+        let map_row = |r: &rusqlite::Row<'_>| {
             Ok((
                 r.get::<_, SqlValue>(0)?,
                 r.get::<_, SqlValue>(1)?,
@@ -128,11 +131,20 @@ impl MiniMaxWatcherState {
                 r.get::<_, SqlValue>(4)?,
                 r.get::<_, SqlValue>(5)?,
                 r.get::<_, SqlValue>(6)?,
+                r.get::<_, i64>(7)?,
             ))
-        })?;
+        };
         let mut out = Vec::new();
+        let rows = if use_rowid {
+            stmt.query_map([*last_rowid], map_row)?
+        } else {
+            stmt.query_map([], map_row)?
+        };
         for row in rows {
             let r = row?;
+            if use_rowid && r.7 > *last_rowid {
+                *last_rowid = r.7;
+            }
             let id = sql_str(&r.0);
             if id.is_empty() || !seen.insert(id.clone()) {
                 continue;
@@ -164,6 +176,7 @@ impl MiniMaxWatcherState {
     }
 
     fn read_sessions(conn: &Connection, now: DateTime<Utc>) -> rusqlite::Result<Vec<AgentSession>> {
+        let cutoff = bounded_cutoff_secs(now);
         let mut pid_by_agent: BTreeMap<String, (u32, bool)> = BTreeMap::new();
         let ag_cols = try_table_columns(conn, "agents")?;
         if ag_cols.contains("agent_name") && ag_cols.contains("pid") {
@@ -172,7 +185,7 @@ impl MiniMaxWatcherState {
             } else {
                 "0"
             };
-            let sql = format!("SELECT agent_name, pid, {alive_expr} FROM agents");
+            let sql = format!("SELECT agent_name, pid, {alive_expr} FROM agents LIMIT {WATCHER_SQL_SESSION_LIMIT}");
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], |r| {
                 Ok((
@@ -198,7 +211,7 @@ impl MiniMaxWatcherState {
         if q_cols.contains("session_id") && q_cols.contains("status") {
             let expr = |name: &'static str| if q_cols.contains(name) { name } else { "NULL" };
             let sql = format!(
-                "SELECT {}, {}, {}, {} FROM questionnaire_requests",
+                "SELECT {}, {}, {}, {} FROM questionnaire_requests WHERE LOWER(status) IN ('pending','waiting','open','awaiting') LIMIT {WATCHER_SQL_SESSION_LIMIT}",
                 expr("session_id"),
                 expr("status"),
                 expr("answered_at"),
@@ -233,9 +246,9 @@ impl MiniMaxWatcherState {
         let mut outcome_by_sid: BTreeMap<String, String> = BTreeMap::new();
         let st_cols = try_table_columns(conn, "local_runtime_session_agent_state")?;
         if st_cols.contains("session_id") && st_cols.contains("terminal_outcome") {
-            let mut stmt = conn.prepare(
-                "SELECT session_id, terminal_outcome FROM local_runtime_session_agent_state",
-            )?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT session_id, terminal_outcome FROM local_runtime_session_agent_state LIMIT {WATCHER_SQL_SESSION_LIMIT}"
+            ))?;
             let rows = stmt.query_map([], |r| {
                 Ok((r.get::<_, SqlValue>(0)?, r.get::<_, SqlValue>(1)?))
             })?;
@@ -259,8 +272,13 @@ impl MiniMaxWatcherState {
                 "NULL"
             }
         };
+        let where_clause = if sess_cols.contains("updated_at_ms") {
+            format!("WHERE updated_at_ms IS NULL OR updated_at_ms >= {cutoff} ORDER BY updated_at_ms DESC LIMIT {WATCHER_SQL_SESSION_LIMIT}")
+        } else {
+            format!("LIMIT {WATCHER_SQL_SESSION_LIMIT}")
+        };
         let sql = format!(
-            "SELECT {}, {}, {}, {}, {}, {}, {} FROM local_runtime_sessions",
+            "SELECT {}, {}, {}, {}, {}, {}, {} FROM local_runtime_sessions {where_clause}",
             expr("session_id"),
             expr("updated_at_ms"),
             expr("agent_name"),

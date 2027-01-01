@@ -49,12 +49,6 @@ use serde_json::Value;
 
 use crate::runtime::state::PlanAccountView;
 
-const MIMO_OFFICIAL_HOSTS: &[&str] = &[
-    "token-plan-cn.xiaomimimo.com",
-    "token-plan-sgp.xiaomimimo.com",
-    "token-plan-ams.xiaomimimo.com",
-];
-
 /// Validated HTTPS endpoint override restricted to official provider hosts (Anti-SSRF `B-07`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedBaseUrl {
@@ -66,7 +60,7 @@ fn is_allowed_provider_host(provider: &str, host: &str) -> Result<bool, &'static
     match provider {
         "volcengine" => Ok(host == VOLCENGINE_OPENAPI_HOST),
         "bailian" => Ok(ALIYUN_OFFICIAL_HOSTS.contains(&host)),
-        "xiaomi_mimo" => Ok(MIMO_OFFICIAL_HOSTS.contains(&host)),
+        "xiaomi_mimo" => Ok(crate::providers::mimo::MIMO_TOKEN_PLAN_HOSTS.contains(&host)),
         "antigravity" | "codex" => Err("当前服务商不支持自定义接口地址"),
         _ => Ok(false),
     }
@@ -130,7 +124,7 @@ impl HttpTransport for DynHttpTransport<'_> {
                 "禁止修改已签名请求的目标地址".to_string(),
             ));
         }
-        if !MIMO_OFFICIAL_HOSTS.contains(&base.host.as_str()) {
+        if !crate::providers::mimo::MIMO_TOKEN_PLAN_HOSTS.contains(&base.host.as_str()) {
             return Err(HttpError::InvalidUrl(
                 "自定义接口重定向目标未通过安全校验".to_string(),
             ));
@@ -143,7 +137,7 @@ impl HttpTransport for DynHttpTransport<'_> {
         if !checked.is_https
             || checked.port != 443
             || is_forbidden_host(checked_host)
-            || !MIMO_OFFICIAL_HOSTS.contains(&checked_host)
+            || !crate::providers::mimo::MIMO_TOKEN_PLAN_HOSTS.contains(&checked_host)
         {
             return Err(HttpError::InvalidUrl(
                 "自定义接口重定向目标未通过安全校验".to_string(),
@@ -177,7 +171,6 @@ fn normalize_plan_scope<'a>(provider: &str, raw: &'a str) -> &'a str {
     }
 }
 
-#[allow(dead_code)]
 pub fn poll_plan_account<T, F>(
     data_dir: &Path,
     acc: &PlanAccountConfig,

@@ -31,7 +31,6 @@ impl MainTab {
         Self::Settings,
     ];
 
-    #[allow(dead_code)]
     pub const fn id(self) -> &'static str {
         match self {
             Self::Overview => "overview",
@@ -536,5 +535,18 @@ mod tests {
         let b = model_palette_slot("claude-opus-4-6");
         assert_eq!(a, b);
         assert!(a < 5);
+    }
+
+    #[test]
+    fn cache_hit_rate_includes_cache_write_in_denominator() {
+        let d = TokenDims {
+            input: 100,
+            cache_read: 50,
+            cache_write: 50,
+            pure_output: 20,
+            reasoning: 10,
+        };
+        assert!((d.cache_hit_rate() - 25.0).abs() < 1e-9);
+        assert_eq!(d.total(), 230);
     }
 }

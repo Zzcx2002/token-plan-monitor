@@ -70,7 +70,7 @@ pub struct HookupResolveContextRequest {
     pub bailian_coding_endpoint: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedHookupTarget {
     pub cli_target: String,
     pub config_path: String,
@@ -80,9 +80,10 @@ pub struct ResolvedHookupTarget {
     pub base_url: String,
     pub env_override_used: Option<String>,
     pub supports_restore_default: bool,
+    pub saved_pref: Option<crate::schema::hookup::GenericHookupPrefs>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HookupResolveContext {
     pub canonical_scope_slug: String,
     pub key_pool_hint: String,
@@ -96,6 +97,7 @@ pub struct HookupResolveContext {
     pub bailian_coding_endpoint: Option<String>,
     pub quota_region_hint_zh: Option<String>,
     pub prefs_warning_zh: Option<String>,
+    pub saved_prefs_present: bool,
 }
 
 fn env_override_used_for(cli: &str, env: &HookupEnv) -> Option<String> {
@@ -271,6 +273,17 @@ pub fn resolve_hookup_context_with_env<B: SecretBackend + ?Sized>(
     let cache_url_key = resolve_route_base_url(claude_spec, &eff_region).unwrap_or_default();
     let known_allowlist = load_allowlist(kind.provider(), &default_model, &cache_url_key, data_dir);
 
+    let loaded_prefs = data_dir.and_then(|dir| match load_hookup_prefs_file(dir) {
+        Ok(pf) => Some(pf),
+        Err(err) => {
+            if prefs_warning_zh.is_none() {
+                prefs_warning_zh =
+                    Some(format!("读取 hookup_prefs.json 失败：{}", err.to_user_zh()));
+            }
+            None
+        }
+    });
+    let mut saved_prefs_present = false;
     let mut resolved_targets = Vec::with_capacity(targets_list.len());
     for cli_id in targets_list {
         let target_spec = get_hookup_target(cli_id)?;
@@ -285,6 +298,33 @@ pub fn resolve_hookup_context_with_env<B: SecretBackend + ?Sized>(
         } else {
             route_spec.api_mode.to_string()
         };
+        let saved_pref = loaded_prefs.as_ref().and_then(|pf| {
+            crate::hookup::prefs::read_scoped_hookup_pref(
+                pf,
+                cli_id,
+                kind.provider(),
+                kind,
+                &eff_region,
+            )
+        });
+        if saved_pref.is_some() {
+            saved_prefs_present = true;
+        }
+        let (eff_api_mode, eff_base_url) = match saved_pref {
+            Some(ref sp) => (
+                if sp.api_mode.trim().is_empty() {
+                    api_mode
+                } else {
+                    sp.api_mode.clone()
+                },
+                if sp.base_url.trim().is_empty() {
+                    base_url
+                } else {
+                    sp.base_url.clone()
+                },
+            ),
+            None => (api_mode, base_url),
+        };
         let (auth_profiles_path, models_path) = match oc_paths {
             Some(oc) => (
                 Some(oc.auth_profiles_path.display().to_string()),
@@ -297,10 +337,11 @@ pub fn resolve_hookup_context_with_env<B: SecretBackend + ?Sized>(
             config_path: cfg_path.display().to_string(),
             auth_profiles_path,
             models_path,
-            api_mode,
-            base_url,
+            api_mode: eff_api_mode,
+            base_url: eff_base_url,
             env_override_used: env_override_used_for(cli_id, env),
             supports_restore_default: target_spec.supports_restore_default,
+            saved_pref,
         });
     }
 
@@ -317,6 +358,7 @@ pub fn resolve_hookup_context_with_env<B: SecretBackend + ?Sized>(
         bailian_coding_endpoint,
         quota_region_hint_zh,
         prefs_warning_zh,
+        saved_prefs_present,
     })
 }
 

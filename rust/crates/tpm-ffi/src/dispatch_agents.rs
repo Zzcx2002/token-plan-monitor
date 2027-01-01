@@ -17,7 +17,7 @@ use tpm_core::agent::version_check::{AgentUpdateCheckReport, AgentUpdateResult};
 use tpm_core::hook::install::HookInstallReport;
 use tpm_core::http::{default_transport, HttpTransport};
 use tpm_core::runtime::agent_ops::{
-    run_apply_agent_onboard, run_check_agent_updates, run_scan_installed_agents,
+    run_apply_agent_onboard_with_uninstall, run_check_agent_updates, run_scan_installed_agents,
     AgentOnboardRequest,
 };
 
@@ -26,7 +26,7 @@ use crate::{TpmRuntime, TPM_EVENT_CONFIG_CHANGED, TPM_EVENT_SNAPSHOT_UPDATED};
 
 #[derive(Serialize)]
 #[serde(crate = "tpm_core::__serde")]
-struct InstalledAgentDto<'a> {
+pub(crate) struct InstalledAgentDto<'a> {
     agent_id: &'a str,
     display_name: &'a str,
     installed: bool,
@@ -51,7 +51,7 @@ struct InstalledAgentDto<'a> {
 
 #[derive(Serialize)]
 #[serde(crate = "tpm_core::__serde")]
-struct InstallScanDto<'a> {
+pub(crate) struct InstallScanDto<'a> {
     ok: bool,
     agents: Vec<InstalledAgentDto<'a>>,
     detected_hookup_clis: &'a [String],
@@ -63,7 +63,7 @@ struct InstallScanDto<'a> {
 
 #[derive(Serialize)]
 #[serde(crate = "tpm_core::__serde")]
-struct AgentUpdateResultDto<'a> {
+pub(crate) struct AgentUpdateResultDto<'a> {
     agent_id: &'a str,
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,7 +85,7 @@ struct AgentUpdateResultDto<'a> {
 
 #[derive(Serialize)]
 #[serde(crate = "tpm_core::__serde")]
-struct AgentUpdateReportDto<'a> {
+pub(crate) struct AgentUpdateReportDto<'a> {
     ok: bool,
     checked_at_secs: f64,
     http_requests_sent: usize,
@@ -112,6 +112,8 @@ struct AgentOnboardDto<'a> {
     enabled_agents: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     hook_report: Option<HookInstallReportDto<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uninstall_hook_report: Option<HookInstallReportDto<'a>>,
     detected_hookup_clis: &'a [String],
     zcode_running: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,8 +143,8 @@ fn agent_record_dto(a: &InstalledAgentRecord) -> InstalledAgentDto<'_> {
     }
 }
 
-pub(crate) fn scan_snapshot_value(snap: &InstallScanSnapshot) -> Value {
-    let dto = InstallScanDto {
+pub(crate) fn scan_snapshot_dto(snap: &InstallScanSnapshot) -> InstallScanDto<'_> {
+    InstallScanDto {
         ok: true,
         agents: snap.agents.iter().map(agent_record_dto).collect(),
         detected_hookup_clis: &snap.detected_hookup_clis,
@@ -150,8 +152,11 @@ pub(crate) fn scan_snapshot_value(snap: &InstallScanSnapshot) -> Value {
         tier_a_us: snap.tier_a_us,
         tier_b_us: snap.tier_b_us,
         tier_c_us: snap.tier_c_us,
-    };
-    serde_json::to_value(dto).unwrap_or_else(|_| json!({"ok": false}))
+    }
+}
+
+pub(crate) fn scan_snapshot_value(snap: &InstallScanSnapshot) -> Value {
+    serde_json::to_value(scan_snapshot_dto(snap)).unwrap_or_else(|_| json!({"ok": false}))
 }
 
 fn update_result_dto(r: &AgentUpdateResult) -> AgentUpdateResultDto<'_> {
@@ -169,14 +174,17 @@ fn update_result_dto(r: &AgentUpdateResult) -> AgentUpdateResultDto<'_> {
     }
 }
 
-pub(crate) fn update_report_value(rep: &AgentUpdateCheckReport) -> Value {
-    let dto = AgentUpdateReportDto {
+pub(crate) fn update_report_dto(rep: &AgentUpdateCheckReport) -> AgentUpdateReportDto<'_> {
+    AgentUpdateReportDto {
         ok: true,
         checked_at_secs: rep.checked_at_secs,
         http_requests_sent: rep.http_requests_sent,
         results: rep.results.iter().map(update_result_dto).collect(),
-    };
-    serde_json::to_value(dto).unwrap_or_else(|_| json!({"ok": false}))
+    }
+}
+
+pub(crate) fn update_report_value(rep: &AgentUpdateCheckReport) -> Value {
+    serde_json::to_value(update_report_dto(rep)).unwrap_or_else(|_| json!({"ok": false}))
 }
 
 fn hook_report_dto(r: &HookInstallReport) -> HookInstallReportDto<'_> {
@@ -262,6 +270,7 @@ pub(crate) fn handle_agent_cmd(
     payload: &serde_json::Map<String, Value>,
 ) -> Option<String> {
     match cmd {
+        "get_agent_catalog" => Some(crate::dispatch_catalog::handle_get_agent_catalog()),
         "scan_installed_agents" => {
             let home_override = payload
                 .get("home_override")
@@ -311,11 +320,25 @@ pub(crate) fn handle_agent_cmd(
                     .filter(|s| !s.is_empty())
                     .map(PathBuf::from),
             };
-            let outcome = run_apply_agent_onboard(&rt.data_dir, &req);
+            let uninstall_ids = parse_string_vec(payload, "uninstall_hook_agent_ids");
+            let confirmed_uninstall = payload
+                .get("confirmed_hook_uninstall")
+                .and_then(Value::as_bool)
+                .unwrap_or(req.confirmed_hook_install);
+            let (outcome, uninstall_hook_report) = run_apply_agent_onboard_with_uninstall(
+                &rt.data_dir,
+                &req,
+                &uninstall_ids,
+                confirmed_uninstall,
+            );
             let hooks_installed = outcome
                 .hook_report
                 .as_ref()
                 .is_some_and(|r| r.succeeded && !r.installed_agents.is_empty());
+            let hooks_uninstalled = uninstall_hook_report
+                .as_ref()
+                .is_some_and(|r| r.succeeded && !r.installed_agents.is_empty());
+            rt.invalidate_meta_cache();
             if outcome.ok {
                 if let Ok(mut guard) = rt.last_agent_scan.lock() {
                     *guard = None;
@@ -324,7 +347,8 @@ pub(crate) fn handle_agent_cmd(
                     refresh_state_after_config_change(rt);
                 }
             }
-            let revision = if outcome.ok && (!outcome.enabled_agents.is_empty() || hooks_installed)
+            let revision = if outcome.ok
+                && (!outcome.enabled_agents.is_empty() || hooks_installed || hooks_uninstalled)
             {
                 Some(rt.bump_and_notify(TPM_EVENT_CONFIG_CHANGED))
             } else {
@@ -334,6 +358,7 @@ pub(crate) fn handle_agent_cmd(
                 ok: outcome.ok,
                 enabled_agents: &outcome.enabled_agents,
                 hook_report: outcome.hook_report.as_ref().map(hook_report_dto),
+                uninstall_hook_report: uninstall_hook_report.as_ref().map(hook_report_dto),
                 detected_hookup_clis: &outcome.detected_hookup_clis,
                 zcode_running: outcome.zcode_running,
                 zcode_block_message: outcome.zcode_block_message.as_deref(),

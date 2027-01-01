@@ -359,7 +359,19 @@ def main() -> int:
     policy = load_policy(Path(args.policy))
     wave_scope = normalize_wave_scope(args.wave_scope, policy)
     extra_rules = load_extra_rules(args.extra_blacklist)
-    rules = list(policy["permanent_blacklist"]) + list(policy["wave_scopes"][wave_scope]) + extra_rules
+    exemptions = {
+        strip_dot_slash(r).lower()
+        for r in policy.get("wave_scope_exemptions", {}).get(wave_scope, [])
+    }
+    rules = (
+        [
+            r
+            for r in policy["permanent_blacklist"]
+            if strip_dot_slash(r).lower() not in exemptions
+        ]
+        + list(policy["wave_scopes"][wave_scope])
+        + extra_rules
+    )
 
     gates_in: dict[str, Any] = json.loads(Path(args.gates_in).read_text(encoding="utf-8-sig"))
     changed, untracked = collect_changed_files(repo_root, args.base_sha)

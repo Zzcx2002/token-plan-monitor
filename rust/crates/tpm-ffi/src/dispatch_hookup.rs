@@ -15,7 +15,7 @@ use tpm_core::hookup::batch::{
 };
 use tpm_core::hookup::claude_restore::{restore_claude_managed_default, ClaudeManagedBaseline};
 use tpm_core::hookup::diff_preview::redact_secret_in_text;
-use tpm_core::hookup::matrix::PlanScopeKind;
+use tpm_core::hookup::matrix::{scope_slug_for_kind, PlanScopeKind};
 use tpm_core::hookup::openclaw_cli::OpenClawPaths;
 use tpm_core::hookup::targets::HOOKUP_TARGETS;
 use tpm_core::hookup::zcode_probe::{probe_zcode_running, ZCODE_RUNNING_BLOCK_MSG};
@@ -116,17 +116,6 @@ fn parse_plan_scope(payload: &serde_json::Map<String, Value>) -> Result<PlanScop
     };
     PlanScopeKind::from_provider_and_scope(provider, &norm_scope, is_team)
         .ok_or_else(|| format!("不支持的服务商与套餐组合：{provider}/{scope}"))
-}
-
-fn scope_slug_for_kind(kind: PlanScopeKind) -> &'static str {
-    match kind {
-        PlanScopeKind::VolcCodingPersonal => "coding_plan",
-        PlanScopeKind::VolcCodingTeam => "coding_plan_team",
-        PlanScopeKind::VolcAgentPersonal => "agent_plan",
-        PlanScopeKind::VolcAgentTeam => "agent_plan_team",
-        PlanScopeKind::BailianCoding => "coding_plan",
-        PlanScopeKind::BailianToken | PlanScopeKind::MimoToken => "token_plan",
-    }
 }
 
 fn opt_str<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -466,6 +455,7 @@ pub(crate) fn handle_hookup_cmd(
                 }
             }
             let report = execute_multi_cli_apply(&rt.data_dir, &plan, now_epoch_secs());
+            rt.invalidate_meta_cache();
             let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
             let journal_id = report.journal.as_ref().and_then(|j| {
                 rt.hookup_state

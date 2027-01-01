@@ -120,8 +120,13 @@ pub fn format_subagent_role_zh(role: &str) -> String {
 pub fn plan_scope_display_name(scope: &str) -> String {
     match scope.trim().to_ascii_lowercase().as_str() {
         "all" | "" | "全部" => "全部".to_string(),
-        "coding" | "code" => "Coding 套餐".to_string(),
-        "token" | "tokens" | "plan" => "Token 套餐".to_string(),
+        "coding" | "code" | "coding_plan" => "Coding 套餐".to_string(),
+        "coding_plan_team" => "Coding 团队套餐".to_string(),
+        "agent" | "agent_plan" => "Agent 套餐".to_string(),
+        "agent_plan_team" => "Agent 团队套餐".to_string(),
+        "token" | "tokens" | "plan" | "token_plan" => "Token 套餐".to_string(),
+        "antigravity_plan" => "Antigravity 套餐".to_string(),
+        "codex_plan" => "Codex 套餐".to_string(),
         "metered" | "payg" => "按量计费".to_string(),
         other => sanitize_display_label(other),
     }
@@ -182,9 +187,9 @@ pub fn openclaw_agent_slot_label(slot: &str) -> String {
 /// Localize API wire-mode names.
 pub fn api_mode_display_name(mode: &str) -> String {
     match mode.trim().to_ascii_lowercase().as_str() {
-        "openai_chat" | "chat_completions" | "chat" => "Chat 兼容".to_string(),
+        "openai" | "openai_chat" | "chat_completions" | "chat" => "Chat 兼容".to_string(),
         "openai_responses" | "codex_responses" | "responses" => "Responses 协议".to_string(),
-        "anthropic_messages" | "messages" => "Messages 协议".to_string(),
+        "anthropic" | "anthropic_messages" | "messages" => "Messages 协议".to_string(),
         "gemini" | "google_gemini" => "Gemini 协议".to_string(),
         "" => "默认协议".to_string(),
         other => sanitize_display_label(other),

@@ -12,7 +12,8 @@ use rusqlite::params;
 use crate::error::CoreResult;
 use crate::ledger::MeteredLedger;
 use crate::metered::csv_export::export_metered_events_csv;
-use crate::runtime::collector_live::{load_plan_history_for_account, poll_plan_account_full};
+use crate::runtime::collector_history_io::load_plan_history_for_account_with_days;
+use crate::runtime::collector_live::poll_plan_account_full;
 use crate::runtime::collector_metered::{load_metered_aggregates_cached, MeteredAggCache};
 use crate::runtime::state::PlanAccountView;
 use crate::runtime::state_m3::{HistoryViewData, MeteredHistoryPoint};
@@ -82,6 +83,54 @@ pub fn export_metered_csv_from_data_dir(
     Ok((count, export_metered_events_csv(&events, with_bom)))
 }
 
+/// Query combined plan history and metered history points with optional `days` window (`P1-3`).
+pub fn query_history_snapshot_with_days(
+    data_dir: &Path,
+    cfg: &ConfigFile,
+    metered_prefs: &MeteredPreferences,
+    selected_account: Option<&str>,
+    days: Option<i64>,
+) -> (
+    HistoryViewData,
+    Vec<MeteredHistoryPoint>,
+    Vec<(String, String)>,
+) {
+    let now = Utc::now();
+    let plan_hist = load_plan_history_for_account_with_days(
+        data_dir,
+        cfg,
+        &HashMap::new(),
+        selected_account,
+        days,
+        now,
+    );
+    let mut agg_cache = MeteredAggCache::new();
+    let balances = HashMap::new();
+    let cutoff_ymd = days.filter(|&d| d > 0).map(|d| {
+        (now - ChronoDuration::days(d - 1))
+            .format("%Y-%m-%d")
+            .to_string()
+    });
+    let (mut metered_points, opts) =
+        load_metered_aggregates_cached(data_dir, metered_prefs, &balances, now, &mut agg_cache)
+            .map(|agg| {
+                let pts = match selected_account {
+                    Some(sel) if agg.metered_points_by_account.contains_key(sel) => agg
+                        .metered_points_by_account
+                        .get(sel)
+                        .cloned()
+                        .unwrap_or_default(),
+                    _ => agg.metered_points,
+                };
+                (pts, agg.metered_account_options)
+            })
+            .unwrap_or_default();
+    if let Some(ref min_day) = cutoff_ymd {
+        metered_points.retain(|p| p.bucket.as_str() >= min_day.as_str());
+    }
+    (plan_hist, metered_points, opts)
+}
+
 /// Query combined plan history and metered history points at current UTC time.
 pub fn query_history_snapshot(
     data_dir: &Path,
@@ -89,18 +138,8 @@ pub fn query_history_snapshot(
     metered_prefs: &MeteredPreferences,
     selected_account: Option<&str>,
 ) -> (HistoryViewData, Vec<MeteredHistoryPoint>) {
-    let plan_hist = load_plan_history_for_account(data_dir, cfg, &HashMap::new(), selected_account);
-    let mut agg_cache = MeteredAggCache::new();
-    let balances = HashMap::new();
-    let metered_points = load_metered_aggregates_cached(
-        data_dir,
-        metered_prefs,
-        &balances,
-        Utc::now(),
-        &mut agg_cache,
-    )
-    .map(|agg| agg.metered_points)
-    .unwrap_or_default();
+    let (plan_hist, metered_points, _) =
+        query_history_snapshot_with_days(data_dir, cfg, metered_prefs, selected_account, None);
     (plan_hist, metered_points)
 }
 

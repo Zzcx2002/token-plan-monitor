@@ -112,11 +112,14 @@ fn winhttp_policy_forces_no_proxy_for_insecure_localhost_and_clamps_zero_timeout
     assert_eq!(format_connect_host("::1"), "[::1]");
     assert_eq!(format_connect_host("[::1]"), "[::1]");
     assert_eq!(format_connect_host("127.0.0.1"), "127.0.0.1");
-    assert_eq!(resolve_disable_features(&normal), WINHTTP_DISABLE_REDIRECTS);
-    let no_cookie = normal.clone().with_disable_cookies(true);
     assert_eq!(
-        resolve_disable_features(&no_cookie),
+        resolve_disable_features(&normal),
         WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES_FLAG
+    );
+    let allow_cookie = normal.clone().with_disable_cookies(false);
+    assert_eq!(
+        resolve_disable_features(&allow_cookie),
+        WINHTTP_DISABLE_REDIRECTS
     );
 }
 

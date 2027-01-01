@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use tpm_core::__serde::Serialize;
 use tpm_core::metered::proxy::is_forbidden_host;
 use tpm_core::runtime::export_helper::{
-    export_metered_csv_from_data_dir, query_history_snapshot, refresh_local_provider_now,
+    export_metered_csv_from_data_dir, query_history_snapshot_with_days, refresh_local_provider_now,
 };
 use tpm_core::runtime::state_load::{
     load_live_view_state_with_default_idle, update_agents_file_locked,
@@ -224,6 +224,7 @@ fn handle_save_config(rt: &TpmRuntime, payload: &serde_json::Map<String, Value>)
     if touched.is_empty() {
         return err_json("save_config 未提供有效配置段");
     }
+    rt.invalidate_meta_cache();
     refresh_state_after_config_change(rt);
     let rev = rt.bump_and_notify(TPM_EVENT_CONFIG_CHANGED);
     ok_json(json!({"saved": touched, "revision": rev}))
@@ -270,6 +271,7 @@ fn handle_delete_plan_account(rt: &TpmRuntime, payload: &serde_json::Map<String,
             None,
         );
     }
+    rt.invalidate_meta_cache();
     let cv = CredentialVault::new(rt.vault.as_ref());
     let include_legacy = default_plan_account_id(&target.provider).ok().as_deref()
         == Some(target.account_id.as_str());
@@ -326,6 +328,7 @@ fn handle_set_metered_account(rt: &TpmRuntime, payload: &serde_json::Map<String,
         }
         let cv = CredentialVault::new(rt.vault.as_ref());
         let vault_err = cv.delete_metered_secrets(id).err();
+        rt.invalidate_meta_cache();
         refresh_state_after_config_change(rt);
         let rev = rt.bump_and_notify(TPM_EVENT_CONFIG_CHANGED);
         if let Some(err) = vault_err {
@@ -368,6 +371,7 @@ fn handle_set_metered_account(rt: &TpmRuntime, payload: &serde_json::Map<String,
     if let Err(e) = write_schema_json(&path, &prefs, true) {
         return err_json(&format!("保存按量配置失败：{e}"));
     }
+    rt.invalidate_meta_cache();
     refresh_state_after_config_change(rt);
     let rev = rt.bump_and_notify(TPM_EVENT_CONFIG_CHANGED);
     ok_json(json!({"account_id": acc.account_id, "revision": rev}))
@@ -392,20 +396,28 @@ fn handle_query_history(rt: &TpmRuntime, payload: &serde_json::Map<String, Value
         &mut warnings,
         MeteredPreferences::from_json_tolerant,
     );
-    let (plan_hist, m_points) =
-        query_history_snapshot(&rt.data_dir, &cfg, &metered_prefs, selected);
-    let metered_points: Vec<Value> = m_points
-        .into_iter()
-        .map(|p| {
-            json!({
-                "bucket": p.bucket,
-                "is_official": p.is_official,
-                "cost": p.cost_dec.to_string(),
-                "tokens": p.dims.total(),
-                "cache_rate_pct": p.cache_rate_pct,
-            })
-        })
-        .collect();
+    let days = payload.get("days").and_then(Value::as_i64).or_else(|| {
+        match payload
+            .get("range")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("24h" | "1d") => Some(1),
+            Some("7d") => Some(7),
+            Some("30d") => Some(30),
+            Some("90d") => Some(90),
+            _ => None,
+        }
+    });
+    let (plan_hist, m_points, metered_opts) =
+        query_history_snapshot_with_days(&rt.data_dir, &cfg, &metered_prefs, selected, days);
+    let metered_points: Vec<Value> = m_points.into_iter().map(|p| json!({
+        "bucket": p.bucket, "is_official": p.is_official,
+        "cost": p.cost_dec.to_string(), "tokens": p.dims.total(),
+        "cache_rate_pct": p.cache_rate_pct,
+        "dims": { "input": p.dims.input.saturating_add(p.dims.cache_write), "output": p.dims.total_output(), "cache_read": p.dims.cache_read },
+    })).collect();
     let cycles: Vec<Value> = plan_hist
         .cycles
         .into_iter()
@@ -413,16 +425,19 @@ fn handle_query_history(rt: &TpmRuntime, payload: &serde_json::Map<String, Value
             json!({
                 "account_id": c.account_id,
                 "samples": c.samples.into_iter().map(|s| json!({
-                    "timestamp_label": s.timestamp_label,
-                    "x_norm": s.x_norm,
-                    "remaining_pct": s.remaining_pct,
-                    "used_pct": s.used_pct,
+                    "timestamp_label": s.timestamp_label, "x_norm": s.x_norm,
+                    "remaining_pct": s.remaining_pct, "used_pct": s.used_pct,
                     "absolute_label": s.absolute_label,
                 })).collect::<Vec<_>>(),
             })
         })
         .collect();
-    let mut extra = json!({ "currency_symbol": plan_hist.currency_symbol, "cycles": cycles, "metered_points": metered_points });
+    let mut extra = json!({
+        "currency_symbol": plan_hist.currency_symbol, "cycles": cycles,
+        "metered_points": metered_points, "reset_marks_x": plan_hist.reset_marks_x,
+        "threshold_pct": plan_hist.threshold_pct, "daily_budget": plan_hist.daily_budget,
+        "metered_account_options": metered_opts, "days": days,
+    });
     if !warnings.is_empty() {
         if let Some(obj) = extra.as_object_mut() {
             obj.insert(
@@ -485,6 +500,7 @@ fn handle_refresh_offline_provider(
         }));
     }
     let next_state = load_live_view_state_with_default_idle(&rt.data_dir, false, false);
+    rt.invalidate_meta_cache();
     if let Ok(mut g) = rt.current_state.lock() {
         *g = Some(Arc::clone(&next_state));
     }

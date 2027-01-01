@@ -5,7 +5,7 @@
 //! Strictly NEVER touches `v2/provider_config.json`, `.lock`, `v2/certs/`, `part`, `message`,
 //! or `input_history` tables/files (`D-49`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -16,6 +16,10 @@ use crate::agent::log_watchers::cursors::{
     is_fresh_within, make_3cat_ledger_event, sql_epoch_to_utc, workspace_leaf, SqlitePollOpen,
     SqliteRoPollCursor, WATCHER_ACTIVE_LOOKBACK_SECS, WATCHER_COMPLETED_TTL_SECS,
 };
+use crate::agent::log_watchers::watcher_common::{
+    bounded_cutoff_secs, filter_active_cached, query_max_rowid, sql_i64, sql_str, BoundedSeenSet,
+    WATCHER_SQL_EVENT_LIMIT, WATCHER_SQL_SESSION_LIMIT,
+};
 use crate::agent::models::AgentSession;
 use crate::agent::orca_sqlite::try_table_columns;
 use crate::metered::readers::ZCODE_LOG_ACCOUNT_ID;
@@ -24,42 +28,12 @@ use crate::schema::metered_ledger::MeteredLedgerEvent;
 #[derive(Debug, Default)]
 pub struct ZCodeWatcherState {
     cursor: SqliteRoPollCursor,
-    seen_model_ids: HashSet<String>,
+    seen_model_ids: BoundedSeenSet,
+    last_model_usage_rowid: i64,
     cached_sessions: Vec<AgentSession>,
 }
 
-fn sql_str(v: &SqlValue) -> String {
-    match v {
-        SqlValue::Text(s) => s.trim().to_string(),
-        SqlValue::Integer(i) => i.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn sql_i64(v: &SqlValue) -> i64 {
-    match v {
-        SqlValue::Integer(i) => *i,
-        SqlValue::Real(f) => *f as i64,
-        _ => 0,
-    }
-}
-
 impl ZCodeWatcherState {
-    fn active_cached(&self, now: DateTime<Utc>) -> Vec<AgentSession> {
-        self.cached_sessions
-            .iter()
-            .filter(|s| {
-                let ttl = if s.phase == "completed" {
-                    WATCHER_COMPLETED_TTL_SECS
-                } else {
-                    WATCHER_ACTIVE_LOOKBACK_SECS
-                };
-                s.phase == "waiting_approval" || is_fresh_within(now, s.updated_at, ttl)
-            })
-            .cloned()
-            .collect()
-    }
-
     pub fn poll(
         &mut self,
         zcode_home: &Path,
@@ -68,20 +42,28 @@ impl ZCodeWatcherState {
         let db_path = zcode_home.join("cli").join("db").join("db.sqlite");
         match self.cursor.open_if_changed(&db_path) {
             SqlitePollOpen::Unchanged | SqlitePollOpen::Busy => {
-                (self.active_cached(now), Vec::new())
+                (filter_active_cached(&self.cached_sessions, now), Vec::new())
             }
             SqlitePollOpen::MissingOrUnsafe => {
                 self.cached_sessions.clear();
+                self.last_model_usage_rowid = 0;
                 (Vec::new(), Vec::new())
             }
             SqlitePollOpen::Opened { conn, sig } => {
-                let events = match Self::read_model_usage(&conn, &mut self.seen_model_ids, now) {
+                let events = match Self::read_model_usage(
+                    &conn,
+                    &mut self.seen_model_ids,
+                    &mut self.last_model_usage_rowid,
+                    now,
+                ) {
                     Ok(evs) => evs,
-                    Err(_) => return (self.active_cached(now), Vec::new()),
+                    Err(_) => {
+                        return (filter_active_cached(&self.cached_sessions, now), Vec::new())
+                    }
                 };
                 let sessions = match Self::read_sessions(&conn, now) {
                     Ok(s) => s,
-                    Err(_) => return (self.active_cached(now), events),
+                    Err(_) => return (filter_active_cached(&self.cached_sessions, now), events),
                 };
                 self.cursor.commit_sig(&db_path, sig);
                 self.cached_sessions = sessions.clone();
@@ -92,29 +74,52 @@ impl ZCodeWatcherState {
 
     fn read_model_usage(
         conn: &Connection,
-        seen: &mut HashSet<String>,
+        seen: &mut BoundedSeenSet,
+        last_rowid: &mut i64,
         now: DateTime<Utc>,
     ) -> rusqlite::Result<Vec<MeteredLedgerEvent>> {
         let cols = try_table_columns(conn, "model_usage")?;
         if !cols.contains("id") {
             return Ok(Vec::new());
         }
+        let max_rid = query_max_rowid(conn, "model_usage");
+        if let Some(m) = max_rid {
+            if m < *last_rowid {
+                *last_rowid = 0;
+            }
+        }
         let expr = |name: &'static str| if cols.contains(name) { name } else { "NULL" };
+        let use_rowid = max_rid.is_some();
         // Strict D-28 3-category columns plus reasoning sub-note; 4th category column omitted.
-        let sql = format!(
-            "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {} FROM model_usage",
-            expr("id"),
-            expr("model_id"),
-            expr("completed_at"),
-            expr("started_at"),
-            expr("input_tokens"),
-            expr("output_tokens"),
-            expr("cache_read_input_tokens"),
-            expr("reasoning_tokens"),
-            expr("logical_request_id"),
-        );
+        let sql = if use_rowid {
+            format!(
+                "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, rowid FROM model_usage WHERE rowid > ?1 ORDER BY rowid ASC LIMIT {WATCHER_SQL_EVENT_LIMIT}",
+                expr("id"),
+                expr("model_id"),
+                expr("completed_at"),
+                expr("started_at"),
+                expr("input_tokens"),
+                expr("output_tokens"),
+                expr("cache_read_input_tokens"),
+                expr("reasoning_tokens"),
+                expr("logical_request_id"),
+            )
+        } else {
+            format!(
+                "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, 0 FROM model_usage LIMIT {WATCHER_SQL_EVENT_LIMIT}",
+                expr("id"),
+                expr("model_id"),
+                expr("completed_at"),
+                expr("started_at"),
+                expr("input_tokens"),
+                expr("output_tokens"),
+                expr("cache_read_input_tokens"),
+                expr("reasoning_tokens"),
+                expr("logical_request_id"),
+            )
+        };
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map([], |r| {
+        let map_row = |r: &rusqlite::Row<'_>| {
             Ok((
                 r.get::<_, SqlValue>(0)?,
                 r.get::<_, SqlValue>(1)?,
@@ -125,11 +130,20 @@ impl ZCodeWatcherState {
                 r.get::<_, SqlValue>(6)?,
                 r.get::<_, SqlValue>(7)?,
                 r.get::<_, SqlValue>(8)?,
+                r.get::<_, i64>(9)?,
             ))
-        })?;
+        };
         let mut out = Vec::new();
+        let rows = if use_rowid {
+            stmt.query_map([*last_rowid], map_row)?
+        } else {
+            stmt.query_map([], map_row)?
+        };
         for row in rows {
             let r = row?;
+            if use_rowid && r.9 > *last_rowid {
+                *last_rowid = r.9;
+            }
             let id = sql_str(&r.0);
             if id.is_empty() || !seen.insert(id.clone()) {
                 continue;
@@ -164,11 +178,13 @@ impl ZCodeWatcherState {
     }
 
     fn read_sessions(conn: &Connection, now: DateTime<Utc>) -> rusqlite::Result<Vec<AgentSession>> {
+        let cutoff = bounded_cutoff_secs(now);
         let mut pid_by_sid: BTreeMap<String, u32> = BTreeMap::new();
         let pr_cols = try_table_columns(conn, "session_runtime_presence")?;
         if pr_cols.contains("session_id") && pr_cols.contains("process_id") {
-            let mut stmt =
-                conn.prepare("SELECT session_id, process_id FROM session_runtime_presence")?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT session_id, process_id FROM session_runtime_presence LIMIT {WATCHER_SQL_SESSION_LIMIT}"
+            ))?;
             let rows = stmt.query_map([], |r| {
                 Ok((r.get::<_, SqlValue>(0)?, r.get::<_, SqlValue>(1)?))
             })?;
@@ -192,7 +208,7 @@ impl ZCodeWatcherState {
                 "NULL"
             };
             let sql = format!(
-                "SELECT parent_session_id, child_session_id, {role_expr} FROM session_task_link"
+                "SELECT parent_session_id, child_session_id, {role_expr} FROM session_task_link LIMIT {WATCHER_SQL_SESSION_LIMIT}"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], |r| {
@@ -231,7 +247,7 @@ impl ZCodeWatcherState {
                 "NULL"
             };
             let sql = format!(
-                "SELECT session_id, approval_status, {tool_expr}, {st_expr}, {comp_expr} FROM tool_usage"
+                "SELECT session_id, approval_status, {tool_expr}, {st_expr}, {comp_expr} FROM tool_usage WHERE LOWER(approval_status) IN ('pending','waiting','awaiting','required','requested') LIMIT {WATCHER_SQL_SESSION_LIMIT}"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], |r| {
@@ -272,8 +288,13 @@ impl ZCodeWatcherState {
                 "NULL"
             }
         };
+        let where_clause = if sess_cols.contains("time_updated") {
+            format!("WHERE time_updated IS NULL OR time_updated >= {cutoff} ORDER BY time_updated DESC LIMIT {WATCHER_SQL_SESSION_LIMIT}")
+        } else {
+            format!("LIMIT {WATCHER_SQL_SESSION_LIMIT}")
+        };
         let sql = format!(
-            "SELECT {}, {}, {}, {}, {} FROM session",
+            "SELECT {}, {}, {}, {}, {} FROM session {where_clause}",
             expr("id"),
             expr("parent_id"),
             expr("directory"),

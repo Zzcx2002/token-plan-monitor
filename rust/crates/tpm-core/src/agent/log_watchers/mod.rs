@@ -10,10 +10,13 @@ pub mod kimi;
 pub mod minimax;
 pub mod stage1b;
 pub mod vscode_ext;
+pub(crate) mod watcher_common;
 pub mod zcode;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_bounds;
 #[cfg(test)]
 mod tests_privacy;
 

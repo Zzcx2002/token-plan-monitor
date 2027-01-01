@@ -115,6 +115,37 @@ impl<'a, T: HttpTransport> BailianMeteredClient<'a, T> {
                 .unwrap_or("未知错误")
                 .to_string();
             let detail = safe_error(&code, &msg);
+            let code_lower = code.to_ascii_lowercase();
+            let is_throttled = [
+                "throttl",
+                "flowcontrol",
+                "toomanyrequests",
+                "qpslimit",
+                "ratelimit",
+            ]
+            .iter()
+            .any(|p| code_lower.contains(p));
+            let is_transient = is_throttled
+                || [
+                    "internalerror",
+                    "serviceunavailable",
+                    "systembusy",
+                    "timeout",
+                ]
+                .iter()
+                .any(|p| code_lower.contains(p));
+            if is_throttled {
+                return Err(ProviderErrorDetail::transient(
+                    format!("阿里云 BSS 限流，请稍后重试：{detail}"),
+                    None,
+                ));
+            }
+            if is_transient {
+                return Err(ProviderErrorDetail::transient(
+                    format!("阿里云 BSS 暂时不可用：{detail}"),
+                    None,
+                ));
+            }
             match classify_http_error(400, &code, BSS_AUTH_PARTS) {
                 ErrorCategory::Authentication => {
                     return Err(ProviderErrorDetail::authentication(format!(
@@ -459,4 +490,34 @@ fn strip_trailing_parens(text: &str) -> &str {
         }
     }
     trimmed
+}
+
+#[cfg(test)]
+mod bss_error_tests {
+    use super::*;
+    use crate::http::{HttpResponse, MockTransport};
+
+    #[test]
+    fn call_bss_classifies_success_false_codes() {
+        let Ok(cfg) = MeteredAccountConfig::from_json_tolerant(&serde_json::json!({
+            "account_id": "bl-1",
+            "provider": "bailian_metered",
+            "label": "Bailian",
+            "region": "cn-beijing"
+        })) else {
+            panic!("cfg");
+        };
+        for (code, expected_cat) in [
+            ("Throttling.User", ErrorCategory::TransientProvider),
+            ("InternalError", ErrorCategory::TransientProvider),
+            ("InvalidAccessKeyId.NotFound", ErrorCategory::Authentication),
+            ("UnknownBizCode", ErrorCategory::Provider),
+        ] {
+            let body = format!(r#"{{"Success":false,"Code":"{code}","Message":"m"}}"#);
+            let mock = MockTransport::from_responses(vec![Ok(HttpResponse::json(200, &body))]);
+            let client = BailianMeteredClient::new(&cfg, "LTAI123", "SK123", &mock);
+            let err = client.fetch_balance(Utc::now()).err();
+            assert_eq!(err.map(|e| e.category), Some(expected_cat), "code={code}");
+        }
+    }
 }
