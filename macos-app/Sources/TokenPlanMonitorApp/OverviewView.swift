@@ -12,7 +12,6 @@ struct OverviewPage: View {
     var onSwitchToTokens: () -> Void = {}
     var onOpenAgents: () -> Void = {}
     @TPMTheme private var theme
-    @StateObject private var clock = PhaseAnimationClock()
     @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
     @State private var localDensity: DashboardDensityKind = .bento
 
@@ -33,10 +32,6 @@ struct OverviewPage: View {
 
     private var totalsMax: Int {
         max(1, [snapshot.tokens.input, snapshot.tokens.output, snapshot.tokens.cacheRead].max() ?? 1)
-    }
-
-    private var pulsingCount: Int {
-        PhaseAnimationClock.pulsingAgentCount(in: snapshot.effectiveAgentGroups)
     }
 
     var body: some View {
@@ -78,16 +73,9 @@ struct OverviewPage: View {
         .tpmNoAnimationOnPaletteChange(palette.id)
         .onAppear {
             localDensity = selectedDensity
-            updateClock()
         }
         .onChange(of: selectedDensity) { _, next in
             localDensity = next
-        }
-        .onChange(of: snapshot) { _, _ in
-            updateClock()
-        }
-        .onDisappear {
-            clock.stop()
         }
         .onReceive(
             NotificationCenter.default.publisher(
@@ -95,13 +83,7 @@ struct OverviewPage: View {
             )
         ) { _ in
             reduceMotionMonitor.refresh()
-            updateClock()
         }
-    }
-
-    private func updateClock() {
-        let reduced = motionReduced
-        clock.update(activeAgentCount: reduced ? 0 : pulsingCount, reduceMotion: reduced)
     }
 
     private var quotaCard: some View {
@@ -206,7 +188,7 @@ struct OverviewPage: View {
                         mode: .overview,
                         theme: theme,
                         rowWidth: rowWidth,
-                        clock: forceStaticPhases ? nil : clock,
+                        forceStaticPhases: forceStaticPhases,
                         staticReduceMotion: motionReduced,
                         elapsedTickSeconds: 0
                     )

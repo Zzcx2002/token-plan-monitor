@@ -401,7 +401,7 @@ final class IslandStateMachine: ObservableObject {
 
     func shouldRunPulseTimer(reduceMotion: Bool) -> Bool {
         if visualState == .dormant || reduceMotion { return false }
-        return PhaseAnimationClock.pulsingAgentCount(in: snapshot.effectiveAgentGroups) > 0
+        return PhaseAnimatedIndicatorView.pulsingAgentCount(in: snapshot.effectiveAgentGroups) > 0
     }
 
     func cancelAllTimers() {

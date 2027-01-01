@@ -140,6 +140,21 @@ enum FFIModelAdapter {
         let widgetRoot = obj["widget"] as? [String: Any]
         let widgetInner = (widgetRoot?["widget"] as? [String: Any]) ?? widgetRoot
         let widgetVisible = (widgetInner?["visible"] as? Bool) ?? true
+        let widgetLayout = DesktopCardLayoutKind(raw: widgetInner?["layout"] as? String)
+        let widgetX = FFIDashboardAdapter.finiteDouble(widgetInner?["x"])
+        let widgetY = FFIDashboardAdapter.finiteDouble(widgetInner?["y"])
+        let widgetW = FFIDashboardAdapter.finiteDouble(widgetInner?["mac_width"])
+            ?? FFIDashboardAdapter.finiteDouble(widgetInner?["width"])
+        let widgetH = FFIDashboardAdapter.finiteDouble(widgetInner?["mac_height"])
+            ?? FFIDashboardAdapter.finiteDouble(widgetInner?["height"])
+        let widgetConfig = WidgetConfigModel(
+            visible: widgetVisible,
+            layout: widgetLayout,
+            x: widgetX,
+            y: widgetY,
+            width: widgetW,
+            height: widgetH
+        )
         let widgetRawData = widgetRoot.flatMap {
             try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys])
         }
@@ -202,6 +217,7 @@ enum FFIModelAdapter {
             tokenModelRows: tokenModelRows,
             tokenModelsByRange: tokenModelsByRange,
             widgetVisible: widgetVisible,
+            widgetConfig: widgetConfig,
             widgetRawData: widgetRawData,
             revision: revision,
             vaultErrorZh: obj["vault_error_zh"] as? String,

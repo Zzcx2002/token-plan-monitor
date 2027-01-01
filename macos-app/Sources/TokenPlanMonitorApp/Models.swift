@@ -284,6 +284,7 @@ struct DashboardSnapshot: Decodable, Equatable {
     var tokenModelRows: [TokenModelRowModel]
     var tokenModelsByRange: [[TokenModelRowModel]]
     var widgetVisible: Bool
+    var widgetConfig: WidgetConfigModel
     var widgetRawData: Data?
     var revision: UInt64
     var vaultErrorZh: String?
@@ -344,6 +345,7 @@ struct DashboardSnapshot: Decodable, Equatable {
         tokenModelRows = []
         tokenModelsByRange = []
         widgetVisible = true
+        widgetConfig = .default
         widgetRawData = nil
         revision = 0
         vaultErrorZh = try c.decodeIfPresent(String.self, forKey: .vaultErrorZh)
@@ -382,6 +384,7 @@ struct DashboardSnapshot: Decodable, Equatable {
         tokenModelRows: [TokenModelRowModel] = [],
         tokenModelsByRange: [[TokenModelRowModel]] = [],
         widgetVisible: Bool = true,
+        widgetConfig: WidgetConfigModel? = nil,
         widgetRawData: Data? = nil,
         revision: UInt64 = 0,
         vaultErrorZh: String? = nil,
@@ -417,7 +420,11 @@ struct DashboardSnapshot: Decodable, Equatable {
         self.appearanceReduceMotionInApp = appearanceReduceMotionInApp
         self.tokenModelRows = tokenModelRows
         self.tokenModelsByRange = tokenModelsByRange
-        self.widgetVisible = widgetVisible
+        let resolvedWidget = widgetConfig ?? WidgetConfigModel(
+            visible: widgetVisible, layout: .bar, x: nil, y: nil, width: nil, height: nil
+        )
+        self.widgetVisible = resolvedWidget.visible
+        self.widgetConfig = resolvedWidget
         self.widgetRawData = widgetRawData
         self.revision = revision
         self.vaultErrorZh = vaultErrorZh

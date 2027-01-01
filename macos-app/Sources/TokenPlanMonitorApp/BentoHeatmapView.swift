@@ -68,8 +68,10 @@ struct BentoHeatmapView: View {
     let cells: [HeatmapDayCellModel]
     let earliestDay: String?
     let palette: SchemeAPalette
+    var currencySymbol: String = "¥"
     @State private var expanded: Bool = false
     @State private var hoveredIndex: Int? = nil
+    @State private var selectedIndex: Int? = nil
     @Environment(\.tpmPreviewExpandHeatmap) private var previewExpandHeatmap
 
     private var isExpanded: Bool {
@@ -171,39 +173,34 @@ struct BentoHeatmapView: View {
     }
 
     private func cellView(cell: HeatmapDayCellModel, index: Int) -> some View {
-        let isHovered = hoveredIndex == index
-        let isDimmed = hoveredIndex != nil && !isHovered
+        let activeIdx = selectedIndex ?? hoveredIndex
+        let isFocused = activeIdx == index
+        let isDimmed = activeIdx != nil && !isFocused
         let baseOpacity = isDimmed ? 0.58 : 1.0
-        let tip: String
-        if cell.tier == .beforeCollection {
-            tip = "\(cell.date) · 采集开始前暂无记录"
-        } else {
-            let cost = cell.costF64.isFinite ? cell.costF64 : 0
-            tip = String(
-                format: "%@ · Token %@ · 花费 ¥%.2f · %d 次请求",
-                cell.date,
-                TokenFormat.compact(cell.totalTokens),
-                cost,
-                cell.requests
-            )
-        }
-        return Group {
-            if cell.tier == .beforeCollection {
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .stroke(
-                        uncollectedStrokeColor,
-                        style: StrokeStyle(lineWidth: isHovered ? 1.2 : 0.9, dash: [2, 2])
-                    )
-            } else {
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .fill(tierColor(cell.tier).color.opacity(baseOpacity))
+        let tip = cellDetailLine(cell)
+        return Button {
+            selectedIndex = (selectedIndex == index) ? nil : index
+        } label: {
+            Group {
+                if cell.tier == .beforeCollection {
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        .stroke(
+                            uncollectedStrokeColor,
+                            style: StrokeStyle(lineWidth: isFocused ? 1.2 : 0.9, dash: [2, 2])
+                        )
+                } else {
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        .fill(tierColor(cell.tier).color.opacity(baseOpacity))
+                }
             }
+            .frame(width: BentoHeatmapStats.cellSize, height: BentoHeatmapStats.cellSize)
+            .overlay(
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                    .strokeBorder(isFocused ? palette.accent.color : Color.clear, lineWidth: 1.5)
+            )
+            .contentShape(Rectangle())
         }
-        .frame(width: BentoHeatmapStats.cellSize, height: BentoHeatmapStats.cellSize)
-        .overlay(
-            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                .strokeBorder(isHovered ? palette.accent.color : Color.clear, lineWidth: 1.5)
-        )
+        .buttonStyle(.plain)
         .onHover { hovering in
             if hovering {
                 hoveredIndex = index
@@ -213,6 +210,23 @@ struct BentoHeatmapView: View {
         }
         .help(tip)
         .accessibilityLabel(tip)
+        .accessibilityValue(selectedIndex == index ? "已选中" : "")
+        .accessibilityAddTraits(selectedIndex == index ? .isSelected : [])
+    }
+
+    private func cellDetailLine(_ cell: HeatmapDayCellModel) -> String {
+        if cell.tier == .beforeCollection {
+            return "\(cell.date) · 采集开始前暂无记录"
+        }
+        let cost = cell.costF64.isFinite ? cell.costF64 : 0
+        return String(
+            format: "%@ · Token %@ · 花费 %@%.2f · %d 次请求",
+            cell.date,
+            TokenFormat.compact(cell.totalTokens),
+            currencySymbol,
+            cost,
+            cell.requests
+        )
     }
 
     private func tierColor(_ tier: HeatmapTierKind) -> RGBA {
@@ -246,6 +260,12 @@ struct BentoHeatmapView: View {
                 statBlock("最长连续", "\(stats.longestStreak) 天")
                 statBlock("单日峰值", TokenFormat.compact(stats.peakTokens))
                 statBlock("日均 Token", TokenFormat.compact(stats.avgDailyTokens))
+            }
+            if let idx = selectedIndex ?? hoveredIndex, idx >= 0, idx < cells.count {
+                Text(cellDetailLine(cells[idx]))
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(palette.accentLink.color)
+                    .lineLimit(2)
             }
             Text("数据起始 \(earliestDay?.isEmpty == false ? earliestDay! : "待采集")")
                 .font(.system(size: 11, weight: .medium).monospacedDigit())

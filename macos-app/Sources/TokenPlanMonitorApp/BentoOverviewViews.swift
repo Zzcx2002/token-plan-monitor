@@ -406,9 +406,9 @@ struct BentoHeroRightCard: View {
             : "输入 \(TokenFormat.compact(snapshot.tokens.input)) · 输出 \(TokenFormat.compact(snapshot.tokens.output)) · 缓存读 \(TokenFormat.compact(snapshot.tokens.cacheRead))"
         return VStack(alignment: .leading, spacing: 4) {
             GeometryReader { geo in
-                let iW = geo.size.width * CGFloat(snapshot.tokens.input) / CGFloat(totalTok)
-                let oW = geo.size.width * CGFloat(snapshot.tokens.output) / CGFloat(totalTok)
-                let cW = max(0, geo.size.width - iW - oW)
+                let avail = max(0, geo.size.width - 2), denom = CGFloat(totalTok)
+                let iW = avail * CGFloat(snapshot.tokens.input) / denom, oW = avail * CGFloat(snapshot.tokens.output) / denom
+                let cW = max(0, avail - iW - oW)
                 HStack(spacing: 1) {
                     RoundedRectangle(cornerRadius: 1.5).fill(palette.chartColors[0].color).frame(width: max(0, iW))
                     RoundedRectangle(cornerRadius: 1.5).fill(palette.chartColors[1].color).frame(width: max(0, oW))

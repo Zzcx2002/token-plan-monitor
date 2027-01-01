@@ -7,7 +7,8 @@ enum BentoLayoutMetrics {
     static let ultrawide3ColMinWidth: CGFloat = 1120
     static let twoColMinWidth: CGFloat = 700
     static let ultrawideCardMaxWidth: CGFloat = 460
-    static let attribution9ColMinWidth: CGFloat = 780
+    static let attribution9ColMinWidth: CGFloat = 800
+    static let trendShareSplitMinWidth: CGFloat = 780
     static let settingsHookupMaxWidth: CGFloat = 880
     static let gridGap: CGFloat = 12
     static let collapsedRailWidth: CGFloat = 56

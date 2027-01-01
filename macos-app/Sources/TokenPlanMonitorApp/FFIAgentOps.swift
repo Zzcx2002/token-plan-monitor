@@ -37,6 +37,7 @@ enum FFIAgentOps {
 
     static func parseAgentsConfig(_ dict: [String: Any]?) -> AgentsConfigModel? {
         guard let dict else { return nil }
+        let defaults = AgentCatalogRegistry.defaults
         let inner = (dict["agents"] as? [String: Any]) ?? dict
         let customRaw = (inner["custom_agents"] as? [[String: Any]]) ?? []
         let customAgents: [CustomAgentConfigModel] = customRaw.compactMap { item in
@@ -47,13 +48,19 @@ enum FFIAgentOps {
             let rawData = try? JSONSerialization.data(withJSONObject: item, options: [.sortedKeys])
             return CustomAgentConfigModel(agentId: id, label: label, pattern: pattern, rawDictionaryData: rawData)
         }
+        let enabledAgents: [String] = {
+            if let explicit = inner["enabled_agents"] as? [String] {
+                return explicit
+            }
+            return defaults.enabledAgents
+        }()
         return AgentsConfigModel(
-            enabled: (inner["enabled"] as? Bool) ?? true,
-            showFloatingIsland: (inner["show_floating_island"] as? Bool) ?? true,
-            showOnCard: (inner["show_on_card"] as? Bool) ?? true,
-            islandShowIdle: (inner["island_show_idle"] as? Bool) ?? true,
-            monitorOrcaSessions: (inner["monitor_orca_sessions"] as? Bool) ?? true,
-            enabledAgents: (inner["enabled_agents"] as? [String]) ?? [],
+            enabled: (inner["enabled"] as? Bool) ?? defaults.enabled,
+            showFloatingIsland: (inner["show_floating_island"] as? Bool) ?? defaults.showFloatingIsland,
+            showOnCard: (inner["show_on_card"] as? Bool) ?? defaults.showOnCard,
+            islandShowIdle: (inner["island_show_idle"] as? Bool) ?? defaults.islandShowIdle,
+            monitorOrcaSessions: (inner["monitor_orca_sessions"] as? Bool) ?? defaults.monitorOrcaSessions,
+            enabledAgents: enabledAgents,
             customAgents: customAgents
         )
     }
@@ -354,7 +361,13 @@ extension FFIBridge.Runtime {
     }
 
     @discardableResult
-    func saveWidgetVisible(_ visible: Bool, currentRawData: Data? = nil) -> Bool {
+    func saveWidgetConfig(
+        visible: Bool? = nil,
+        layout: DesktopCardLayoutKind? = nil,
+        origin: CGPoint? = nil,
+        size: CGSize? = nil,
+        currentRawData: Data? = nil
+    ) -> Bool {
         var root: [String: Any] = ["schema_version": 1]
         if let currentRawData,
            let parsed = try? JSONSerialization.jsonObject(with: currentRawData) as? [String: Any]
@@ -365,13 +378,33 @@ extension FFIBridge.Runtime {
             }
         }
         var widgetDict = (root["widget"] as? [String: Any]) ?? [:]
-        widgetDict["visible"] = visible
+        if let visible {
+            widgetDict["visible"] = visible
+        }
+        if let layout {
+            widgetDict["layout"] = layout.rawValue
+        }
+        if let origin, origin.x.isFinite, origin.y.isFinite {
+            widgetDict["x"] = Int(origin.x.rounded())
+            widgetDict["y"] = Int(origin.y.rounded())
+        }
+        if let size, size.width.isFinite, size.height.isFinite {
+            widgetDict["mac_width"] = Int(size.width.rounded())
+            widgetDict["mac_height"] = Int(size.height.rounded())
+            widgetDict["width"] = max(320, Int(size.width.rounded()))
+            widgetDict["height"] = max(124, Int(size.height.rounded()))
+        }
         root["widget"] = widgetDict
         let resp = dispatchJSON([
             "cmd": "save_config",
             "payload": ["widget": root]
         ])
         return (resp["ok"] as? Bool) == true
+    }
+
+    @discardableResult
+    func saveWidgetVisible(_ visible: Bool, currentRawData: Data? = nil) -> Bool {
+        saveWidgetConfig(visible: visible, currentRawData: currentRawData)
     }
 
     /// Saves or clears `plan_tier_override` inside `config.settings.accounts[].extra`

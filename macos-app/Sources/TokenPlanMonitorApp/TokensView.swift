@@ -5,6 +5,7 @@ struct TokensPage: View {
     var contentWidth: CGFloat = 920
     var selectedDensity: DashboardDensityKind = .bento
     var selectedPalette: DashboardPaletteKind = .blue
+    var runtime: FFIBridge.Runtime? = nil
     var onSelectDensity: (DashboardDensityKind) -> Void = { _ in }
     @TPMTheme private var theme
     @State private var localDensity: DashboardDensityKind = .bento
@@ -43,7 +44,8 @@ struct TokensPage: View {
                     snapshot: snapshot,
                     contentWidth: contentWidth,
                     theme: theme,
-                    palette: palette
+                    palette: palette,
+                    runtime: runtime
                 )
             } else {
                 classicBody
@@ -107,7 +109,8 @@ struct TokensPage: View {
                         .foregroundStyle(theme.tokens.text.color)
                     WellContainer(theme: theme, padding: 0) {
                         VStack(spacing: 0) {
-                            ForEach(Array(snapshot.history.suffix(3))) { point in
+                            let recent = Array(snapshot.history.suffix(3))
+                            ForEach(Array(recent.enumerated()), id: \.element.id) { idx, point in
                                 HStack {
                                     Text(point.label)
                                         .font(.system(size: 11, weight: .medium).monospacedDigit())
@@ -125,7 +128,9 @@ struct TokensPage: View {
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 9)
-                                Divider().overlay(theme.tokens.wellBorder.color.opacity(0.3))
+                                if idx < recent.count - 1 {
+                                    Divider().overlay(theme.tokens.wellBorder.color.opacity(0.3))
+                                }
                             }
                         }
                     }
@@ -147,9 +152,10 @@ struct TokensPage: View {
                         .foregroundStyle(theme.tokens.sub.color)
                 }
                 GeometryReader { geo in
-                    let inputW = geo.size.width * CGFloat(snapshot.tokens.input) / CGFloat(totalTokens)
-                    let outputW = geo.size.width * CGFloat(snapshot.tokens.output) / CGFloat(totalTokens)
-                    let cacheW = max(2, geo.size.width - inputW - outputW)
+                    let avail = max(0, geo.size.width - 4)
+                    let inputW = avail * CGFloat(snapshot.tokens.input) / CGFloat(totalTokens)
+                    let outputW = avail * CGFloat(snapshot.tokens.output) / CGFloat(totalTokens)
+                    let cacheW = max(2, avail - inputW - outputW)
                     HStack(spacing: 2) {
                         RoundedRectangle(cornerRadius: 3)
                             .fill(theme.tokens.buttonFill.color)

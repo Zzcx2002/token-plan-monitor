@@ -13,7 +13,6 @@ struct IslandView: View {
     var onOpenMainWindow: () -> Void = {}
     var onCollapse: () -> Void = {}
 
-    @StateObject private var clock = PhaseAnimationClock()
     @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.tpmOverrides) private var overrides
@@ -69,10 +68,6 @@ struct IslandView: View {
         increaseContrast ? 1.0 : 0.5
     }
 
-    private var pulsingCount: Int {
-        PhaseAnimationClock.pulsingAgentCount(in: snapshot.effectiveAgentGroups)
-    }
-
     @ViewBuilder
     private var shellBackground: some View {
         if hasNotch {
@@ -116,16 +111,12 @@ struct IslandView: View {
         .frame(width: IslandExpandedMetrics.width, height: panelHeight, alignment: .top)
         .background(shellBackground)
         .accessibilityLabel("macOS 灵动岛")
-        .onAppear { updateClock() }
-        .onDisappear { clock.stop() }
-        .onChange(of: snapshot) { _, _ in updateClock() }
         .onReceive(
             NotificationCenter.default.publisher(
                 for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
             )
         ) { _ in
             reduceMotionMonitor.refresh()
-            updateClock()
         }
 
         if drawShadowInView {
@@ -133,11 +124,6 @@ struct IslandView: View {
         } else {
             base
         }
-    }
-
-    private func updateClock() {
-        let reduced = motionReduced
-        clock.update(activeAgentCount: reduced ? 0 : pulsingCount, reduceMotion: reduced)
     }
 
     private var header: some View {
@@ -235,20 +221,16 @@ struct IslandView: View {
                             remoteHost: item.agent.remoteHost
                         )
                     } ?? item.agent
-                    let kind = AgentGroupRowsView.resolvedIconKind(
-                        phase: agent.phase,
-                        nested: item.nested,
-                        mode: .island
-                    )
-                    let u = motionReduced ? PhaseIconSpec.snapU(for: kind) : clock.phaseU(for: kind)
                     AgentRowGridView(
                         agent: agent,
                         mode: .island,
                         theme: islandTheme,
                         rowWidth: IslandGridMetrics.expandedRowWidth,
                         nested: item.nested,
-                        phaseU: u,
-                        elapsedTickSeconds: 0
+                        phaseU: nil,
+                        elapsedTickSeconds: 0,
+                        reduceMotion: motionReduced,
+                        forceStaticPhases: forceStaticPhases
                     )
                 }
                 if overflowCount > 0 {

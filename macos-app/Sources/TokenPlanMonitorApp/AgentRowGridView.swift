@@ -6,8 +6,10 @@ struct AgentRowGridView: View {
     let theme: ResolvedTheme
     let rowWidth: CGFloat
     let nested: Bool
-    let phaseU: CGFloat
+    var phaseU: CGFloat? = nil
     let elapsedTickSeconds: Int
+    var reduceMotion: Bool = false
+    var forceStaticPhases: Bool = false
     @Environment(\.tpmPaletteId) private var paletteId
 
     private var palette: SchemeAPalette {
@@ -94,23 +96,49 @@ struct AgentRowGridView: View {
                         .fill(R10DTokens.approvalGuard.color)
                         .frame(width: IslandGridMetrics.approvalGuardWidth, height: 16)
                 }
-                PhaseIndicatorView(
-                    kind: agent.phase.d62IconKind(compact: true),
-                    size: iconSize,
-                    u: phaseU,
-                    isDark: true,
-                    themeMode: .standardDark
-                )
-                .offset(x: IslandGridMetrics.phaseIconOffsetX)
+                if let fixedU = phaseU {
+                    PhaseIndicatorView(
+                        kind: agent.phase.d62IconKind(compact: true),
+                        size: iconSize,
+                        u: fixedU,
+                        isDark: true,
+                        themeMode: .standardDark,
+                        staticOnly: true
+                    )
+                    .offset(x: IslandGridMetrics.phaseIconOffsetX)
+                } else {
+                    PhaseAnimatedIndicatorView(
+                        phase: agent.phase,
+                        size: iconSize,
+                        mode: .standardDark,
+                        compact: true,
+                        reduceMotion: reduceMotion,
+                        forceStatic: forceStaticPhases
+                    )
+                    .offset(x: IslandGridMetrics.phaseIconOffsetX)
+                }
             } else {
-                PhaseIndicatorView(
-                    kind: agent.phase.d62IconKind(compact: nested),
-                    size: iconSize,
-                    u: phaseU,
-                    isDark: theme.isDark,
-                    themeMode: theme.mode,
-                    errorColorOverride: PhaseIconSpec.errorColor(for: theme.mode)
-                )
+                if let fixedU = phaseU {
+                    PhaseIndicatorView(
+                        kind: agent.phase.d62IconKind(compact: nested),
+                        size: iconSize,
+                        u: fixedU,
+                        isDark: theme.isDark,
+                        themeMode: theme.mode,
+                        staticOnly: true,
+                        errorColorOverride: PhaseIconSpec.errorColor(for: theme.mode)
+                    )
+                } else {
+                    PhaseAnimatedIndicatorView(
+                        phase: agent.phase,
+                        size: iconSize,
+                        mode: theme.mode,
+                        compact: nested,
+                        reduceMotion: reduceMotion,
+                        forceStatic: forceStaticPhases,
+                        errorColorOverride: PhaseIconSpec.errorColor(for: theme.mode)
+                    )
+                }
             }
         }
         .frame(
@@ -423,7 +451,7 @@ struct AgentGroupRowsView: View {
     let mode: AgentRowMode
     let theme: ResolvedTheme
     let rowWidth: CGFloat
-    let clock: PhaseAnimationClock?
+    var forceStaticPhases: Bool = false
     var staticReduceMotion: Bool = false
     var elapsedTickSeconds: Int = 0
 
@@ -485,23 +513,16 @@ struct AgentGroupRowsView: View {
                 remoteHost: agent.remoteHost
             )
         }
-        let kind = Self.resolvedIconKind(phase: model.phase, nested: nested, mode: mode)
-        let u: CGFloat
-        if staticReduceMotion {
-            u = PhaseIconSpec.snapU(for: kind)
-        } else if let clock = clock {
-            u = clock.phaseU(for: kind)
-        } else {
-            u = PhaseIconSpec.snapU(for: kind)
-        }
         return AgentRowGridView(
             agent: model,
             mode: mode,
             theme: theme,
             rowWidth: rowWidth,
             nested: nested,
-            phaseU: u,
-            elapsedTickSeconds: elapsedTickSeconds
+            phaseU: nil,
+            elapsedTickSeconds: elapsedTickSeconds,
+            reduceMotion: staticReduceMotion,
+            forceStaticPhases: forceStaticPhases
         )
     }
 }

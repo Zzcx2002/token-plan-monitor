@@ -66,18 +66,14 @@ import Testing
         let waitingParent = AgentModel(id: "w-p", title: "OpenCode", brandId: "opencode", role: "执行", phase: .waiting)
         let waitingChild = AgentModel(id: "w-c", title: "Codex", brandId: "codex", role: "验证", phase: .waiting, isSubagent: true)
         let waitingGroup = PreviewM2Fixtures.makeGroup(parent: waitingParent, children: [waitingChild], id: "g-wait")
-        #expect(PhaseAnimationClock.pulsingAgentCount(in: [waitingGroup]) == 0)
-
-        let clock = PhaseAnimationClock()
-        clock.update(activeAgentCount: PhaseAnimationClock.pulsingAgentCount(in: [waitingGroup]), reduceMotion: false)
-        #expect(!clock.isRunning)
+        #expect(PhaseAnimatedIndicatorView.pulsingAgentCount(in: [waitingGroup]) == 0)
+        #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .waiting, reduceMotion: false))
 
         let runningParent = AgentModel(id: "r-p", title: "Claude Code", brandId: "claude_code", role: "主代理", phase: .running)
         let runningGroup = PreviewM2Fixtures.makeGroup(parent: runningParent, children: [], id: "g-run")
-        #expect(PhaseAnimationClock.pulsingAgentCount(in: [runningGroup]) == 1)
-        clock.update(activeAgentCount: PhaseAnimationClock.pulsingAgentCount(in: [runningGroup]), reduceMotion: false)
-        #expect(clock.isRunning)
-        clock.stop()
+        #expect(PhaseAnimatedIndicatorView.pulsingAgentCount(in: [runningGroup]) == 1)
+        #expect(PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .running, reduceMotion: false))
+        #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .running, reduceMotion: true))
 
         let compactOverviewKind = AgentGroupRowsView.resolvedIconKind(phase: .waitingApproval, nested: true, mode: .overview)
         let compactIslandKind = AgentGroupRowsView.resolvedIconKind(phase: .waitingApproval, nested: false, mode: .island)

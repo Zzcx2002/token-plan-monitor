@@ -303,10 +303,11 @@ struct MainWindowView: View {
                 contentWidth: contentWidth,
                 selectedDensity: activeDensity,
                 selectedPalette: activePalette,
+                runtime: runtime,
                 onSelectDensity: { setDensity($0) }
             )
         case .history:
-            HistoryPage(snapshot: snapshot)
+            HistoryPage(snapshot: snapshot, runtime: runtime)
         case .hookup:
             HookupPage(
                 snapshot: snapshot,
