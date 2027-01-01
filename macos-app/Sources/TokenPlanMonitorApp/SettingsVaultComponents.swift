@@ -211,6 +211,32 @@ struct SavedBadgeView: View {
     }
 }
 
+/// Inline `key_pool_hint` banner placed directly below API Key inputs (`M1` / `AC-H1-01`).
+struct KeyPoolHintBar: View {
+    let text: String
+    let theme: ResolvedTheme
+
+    var body: some View {
+        let style = HookupBannerTokens.keyPoolHint(for: theme.mode)
+        Text(text)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(style.foreground.color)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(style.background.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(style.border?.color ?? Color.clear, lineWidth: style.border != nil ? 1 : 0)
+            )
+            .accessibilityIdentifier("key_pool_hint_bar")
+    }
+}
+
 /// Two-step inline clear confirmation bar rendered directly below the input row.
 struct ClearConfirmBar: View {
     let theme: ResolvedTheme
@@ -226,30 +252,36 @@ struct ClearConfirmBar: View {
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 6)
-            Button(action: onCancel) {
+            Button(role: .cancel, action: onCancel) {
                 Text(VaultUXTokens.clearCancelLabel)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(tokens.text.color)
                     .padding(.horizontal, 8)
-                    .frame(height: 26)
+                    .frame(minHeight: 26)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .contentShape(Rectangle())
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(Color.clear)
             )
-            Button(action: onConfirm) {
+            .accessibilityLabel(VaultUXTokens.clearCancelLabel)
+            Button(role: .destructive, action: onConfirm) {
                 Text(VaultUXTokens.clearConfirmLabel)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(tokens.primaryButtonText.color)
                     .padding(.horizontal, 10)
-                    .frame(height: 26)
+                    .frame(minHeight: 26)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .fill(tokens.primaryButtonBackground.color)
                     )
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .contentShape(Rectangle())
+            .accessibilityLabel(VaultUXTokens.clearConfirmLabel)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -265,7 +297,7 @@ struct ClearConfirmBar: View {
                     lineWidth: 1
                 )
         )
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel(VaultUXTokens.clearConfirmQuestion)
     }
 }
@@ -310,6 +342,8 @@ struct VaultKeyFieldView: View {
     @ObservedObject var model: VaultKeyFieldModel
     let theme: ResolvedTheme
     var label: String = "API Key"
+    var unsavedPlaceholder: String = "请输入 API Key"
+    var keyPoolHint: String? = nil
     var onConfirmClear: (() -> Void)? = nil
     @FocusState private var focused: Bool
     @Environment(\.tpmPreviewRendering) private var previewRendering
@@ -322,6 +356,9 @@ struct VaultKeyFieldView: View {
     }
 
     var body: some View {
+        let unsavedStyle = VaultUXTokens.unsavedPlaceholderStyle(for: theme.mode)
+        let placeholderColor = model.saved ? theme.tokens.sub.color : unsavedStyle.foreground.color
+        let wellColor = model.saved ? theme.tokens.well.color : unsavedStyle.background.color
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(label)
@@ -353,13 +390,19 @@ struct VaultKeyFieldView: View {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         if model.draft.isEmpty {
-                            Text(VaultUXTokens.placeholder(forWidth: geo.size.width))
-                                .font(.system(size: 12))
-                                .foregroundStyle(theme.tokens.sub.color)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .padding(.horizontal, 10)
-                                .allowsHitTesting(false)
+                            Text(
+                                VaultUXTokens.displayPlaceholder(
+                                    saved: model.saved,
+                                    unsavedPlaceholder: unsavedPlaceholder,
+                                    width: geo.size.width
+                                )
+                            )
+                            .font(.system(size: 12))
+                            .foregroundStyle(placeholderColor)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .padding(.horizontal, 10)
+                            .allowsHitTesting(false)
                         }
                         if previewRendering {
                             if !model.draft.isEmpty {
@@ -392,7 +435,7 @@ struct VaultKeyFieldView: View {
                     .frame(height: VaultFieldLayout.inputHeight)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(theme.tokens.well.color)
+                            .fill(wellColor)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -402,6 +445,9 @@ struct VaultKeyFieldView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: VaultFieldLayout.inputHeight)
                 DraftRevealToggle(model: model, theme: theme)
+            }
+            if let hint = keyPoolHint, !hint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                KeyPoolHintBar(text: hint, theme: theme)
             }
             if model.confirmClearVisible {
                 ClearConfirmBar(

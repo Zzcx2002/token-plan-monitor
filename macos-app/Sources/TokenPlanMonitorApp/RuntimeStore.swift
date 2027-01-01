@@ -87,6 +87,13 @@ final class RuntimeStore: ObservableObject {
         }
     }
 
+    func startIfNeeded() {
+        guard !isShutDownMain, !started, let runtime = runtime else { return }
+        if runtime.start() == 0 {
+            started = true
+        }
+    }
+
     func reload() {
         guard !isShutDownMain, let runtime = runtime else { return }
         _ = runtime.refresh()

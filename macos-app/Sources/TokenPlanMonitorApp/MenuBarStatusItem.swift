@@ -82,10 +82,11 @@ final class MenuBarStatusItemController: NSObject {
         menu.addItem(cardItem)
 
         let settingsItem = NSMenuItem(
-            title: "设置...",
+            title: "设置…",
             action: #selector(handleOpenSettings),
-            keyEquivalent: ""
+            keyEquivalent: ","
         )
+        settingsItem.keyEquivalentModifierMask = [.command]
         settingsItem.target = self
         menu.addItem(settingsItem)
 
@@ -94,8 +95,9 @@ final class MenuBarStatusItemController: NSObject {
         let quitItem = NSMenuItem(
             title: "退出 Token Plan Monitor",
             action: #selector(handleQuit),
-            keyEquivalent: ""
+            keyEquivalent: "q"
         )
+        quitItem.keyEquivalentModifierMask = [.command]
         quitItem.target = self
         menu.addItem(quitItem)
 

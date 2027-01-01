@@ -129,6 +129,7 @@ final class SettingsAgentsStore: ObservableObject {
     @Published var islandShowIdle: Bool = true
     @Published var monitorOrca: Bool = true
     @Published var customKeywords: String = ""
+    @Published var existingCustomAgents: [CustomAgentConfigModel] = []
     @Published var statusFeedback: String? = nil
     @Published var statusFeedbackIsError: Bool = false
     @Published var isScanning: Bool = false
@@ -161,6 +162,7 @@ final class SettingsAgentsStore: ObservableObject {
         islandShowIdle = config.islandShowIdle
         monitorOrca = config.monitorOrcaSessions
         customKeywords = config.customKeywordsCSV
+        existingCustomAgents = config.customAgents
         if !config.enabledAgents.isEmpty {
             enabledAgents = Set(config.enabledAgents)
         }
@@ -426,7 +428,8 @@ final class SettingsAgentsStore: ObservableObject {
             showOnCard: showOnCard,
             islandShowIdle: islandShowIdle,
             monitorOrca: monitorOrca,
-            customKeywords: customKeywords
+            customKeywords: customKeywords,
+            existingCustomAgents: existingCustomAgents
         )
         if (resp["ok"] as? Bool) == true {
             statusFeedback = "已保存监控设置。"

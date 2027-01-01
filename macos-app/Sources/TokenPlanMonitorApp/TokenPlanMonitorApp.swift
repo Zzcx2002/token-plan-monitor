@@ -53,6 +53,19 @@ struct TokenPlanMonitorApp {
 
     @MainActor
     static func main() {
+        switch AppCLIRouter.classify(arguments: CommandLine.arguments) {
+        case .agentHook(let args):
+            let rc = AppCLIRouter.runAgentHookHeadless(args: args)
+            Darwin.exit(rc)
+        case .selfCheck(let skipVault):
+            let dataDir = FFIBridge.defaultDataDirectory()
+            let (rc, json) = AppCLIRouter.runSelfCheckHeadless(dataDir: dataDir, skipVault: skipVault)
+            print(json)
+            fflush(stdout)
+            Darwin.exit(rc)
+        case .exportPreviews, .gui:
+            break
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         retainedDelegate = delegate
@@ -96,7 +109,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if AppActivationPolicy.shouldRunFFIExercise(env: env) {
             ffiSnapshot = try? FFIBridge.exercise(dataDir: dataDir)
         }
-        let store = RuntimeStore(dataDir: dataDir, autoStart: !noActivate)
+        let store = RuntimeStore(dataDir: dataDir, autoStart: false)
+        if AppCLIRouter.shouldAcquireInstanceLock(arguments: CommandLine.arguments, env: env),
+           let runtime = store.runtime
+        {
+            let outcome = AppCLIRouter.parseInstanceLockResponse(
+                runtime.dispatchJSON(["cmd": "acquire_instance_lock"])
+            )
+            if outcome == .alreadyRunning {
+                store.shutdown()
+                Darwin.exit(0)
+            }
+        }
+        if !noActivate {
+            store.startIfNeeded()
+        }
         runtimeStore = store
         let snapshot = store.snapshot
         AppActivationPolicy.applyAppearance(theme: snapshot.appearanceTheme)
@@ -234,48 +261,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func installMainMenu() {
-        let mainMenu = NSMenu()
-        let appMenuItem = NSMenuItem()
-        let appMenu = NSMenu(title: "Token Plan Monitor")
-        appMenu.addItem(
-            withTitle: "关于 Token Plan Monitor",
-            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
-            keyEquivalent: ""
+        let built = AppMenuBuilder.buildMainMenu(
+            target: self,
+            openSettingsAction: #selector(openSettings(_:)),
+            showMainWindowAction: #selector(showMainWindow(_:)),
+            toggleSidebarAction: #selector(toggleSidebar(_:))
         )
-        appMenu.addItem(.separator())
-        let settingsItem = NSMenuItem(
-            title: "设置…",
-            action: #selector(openSettings(_:)),
-            keyEquivalent: ","
-        )
-        settingsItem.target = self
-        settingsItem.keyEquivalentModifierMask = [.command]
-        appMenu.addItem(settingsItem)
-        appMenu.addItem(.separator())
-        appMenu.addItem(
-            withTitle: "退出 Token Plan Monitor",
-            action: #selector(NSApplication.terminate(_:)),
-            keyEquivalent: "q"
-        )
-        appMenuItem.submenu = appMenu
-        mainMenu.addItem(appMenuItem)
-
-        let windowMenuItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "窗口")
-        let mainItem = NSMenuItem(
-            title: "Token Plan Monitor",
-            action: #selector(showMainWindow(_:)),
-            keyEquivalent: "1"
-        )
-        mainItem.target = self
-        windowMenu.addItem(mainItem)
-        windowMenuItem.submenu = windowMenu
-        mainMenu.addItem(windowMenuItem)
-        NSApp.mainMenu = mainMenu
+        NSApp.mainMenu = built.mainMenu
+        NSApp.windowsMenu = built.windowsMenu
     }
 
     @objc func openSettings(_ sender: Any?) { showSettingsWindow() }
     @objc func showMainWindow(_ sender: Any?) { showMainWindowInteractive() }
+    @objc func toggleSidebar(_ sender: Any?) {
+        NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: sender)
+    }
 
     private func showMainWindowInteractive() {
         _ = mainWindowController?.showInteractive(noActivate: noActivateMode)

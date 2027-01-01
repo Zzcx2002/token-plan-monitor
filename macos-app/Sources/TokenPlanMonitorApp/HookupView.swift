@@ -8,6 +8,9 @@ struct HookupPage: View {
     var previewForceZCodeRunning: Bool = true
     var preselectedTargetIds: [String]? = nil
     var preselectionRevision: Int = 0
+    var previewDiffLines: [HookupDiffLineModel]? = nil
+    var previewConfirmDisclosure: (title: String, message: String)? = nil
+    var previewProbeBlockMessage: String? = nil
     @TPMTheme private var theme
     @StateObject private var store: HookupStore
     @State private var closedIDEsExpanded: Bool = false
@@ -19,7 +22,10 @@ struct HookupPage: View {
         previewMode: Bool = false,
         previewForceZCodeRunning: Bool = true,
         preselectedTargetIds: [String]? = nil,
-        preselectionRevision: Int = 0
+        preselectionRevision: Int = 0,
+        previewDiffLines: [HookupDiffLineModel]? = nil,
+        previewConfirmDisclosure: (title: String, message: String)? = nil,
+        previewProbeBlockMessage: String? = nil
     ) {
         self.snapshot = snapshot
         self.runtime = runtime
@@ -27,23 +33,64 @@ struct HookupPage: View {
         self.previewForceZCodeRunning = previewForceZCodeRunning
         self.preselectedTargetIds = preselectedTargetIds
         self.preselectionRevision = preselectionRevision
+        self.previewDiffLines = previewDiffLines
+        self.previewConfirmDisclosure = previewConfirmDisclosure
+        self.previewProbeBlockMessage = previewProbeBlockMessage
         let initialStore = HookupStore(
             runtime: runtime,
             previewMode: previewMode,
             forceZCodeRunning: previewMode && previewForceZCodeRunning
         )
+        if let previewDiffLines {
+            initialStore.diffLines = previewDiffLines
+        }
+        if let previewProbeBlockMessage {
+            initialStore.probeAuthResult = HookupProbeAuthResult(
+                status: "auth_failed",
+                httpStatus: 401,
+                endpointProbed: nil,
+                latencyMs: 120,
+                messageZh: previewProbeBlockMessage
+            )
+        }
         initialStore.applyPreselection(preselectedTargetIds)
         _store = StateObject(wrappedValue: initialStore)
+    }
+
+    private var confirmTitle: String {
+        guard let action = store.pendingConfirmAction else { return "" }
+        return store.confirmationSummary(for: action).title
+    }
+
+    private var confirmMessage: String {
+        guard let action = store.pendingConfirmAction else { return "" }
+        return store.confirmationSummary(for: action).message
+    }
+
+    private var confirmButtonLabel: String {
+        guard let action = store.pendingConfirmAction else { return "确认" }
+        return store.confirmationSummary(for: action).confirmLabel
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
             sourceCard
+            if let probe = store.probeAuthResult, probe.isBlockingFailure {
+                HookupProbeBlockBanner(message: probe.messageZh, theme: theme)
+            } else if let readErr = store.vaultReadError, !readErr.isEmpty {
+                HookupProbeBlockBanner(message: "凭据库读取失败：\(readErr)", theme: theme)
+            }
             if store.zcodeRunning {
                 zcodeBlockBar
             }
             d39Notice
+            if !store.diffLines.isEmpty {
+                HookupDiffPreviewPanel(lines: store.diffLines, theme: theme)
+            }
+            if let disc = previewConfirmDisclosure {
+                HookupConfirmDisclosureCard(title: disc.title, message: disc.message, theme: theme)
+            }
             targetGrid
             if let drawerId = store.expandedDrawerId,
                let target = store.targets.first(where: { $0.id == drawerId })
@@ -62,6 +109,30 @@ struct HookupPage: View {
                     .textSelection(.enabled)
             }
             closedIDESection
+        }
+        .confirmationDialog(
+            confirmTitle,
+            isPresented: Binding(
+                get: { store.pendingConfirmAction != nil },
+                set: { if !$0 { store.pendingConfirmAction = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(confirmButtonLabel, role: .destructive) {
+                let action = store.pendingConfirmAction
+                store.pendingConfirmAction = nil
+                switch action {
+                case .apply: _ = store.applyBatch()
+                case .rollback: _ = store.rollbackBatch()
+                case .restoreClaude: _ = store.restoreClaude()
+                case .none: break
+                }
+            }
+            Button("取消", role: .cancel) {
+                store.pendingConfirmAction = nil
+            }
+        } message: {
+            Text(confirmMessage)
         }
         .onAppear {
             if !previewMode {
@@ -123,6 +194,8 @@ struct HookupPage: View {
                     model: store.keyVault,
                     theme: theme,
                     label: "推理 API Key",
+                    unsavedPlaceholder: store.keyPlaceholder,
+                    keyPoolHint: store.keyPoolHint,
                     onConfirmClear: { _ = store.clearSavedInferenceKey() }
                 )
             }
@@ -258,18 +331,19 @@ struct HookupPage: View {
                 store.previewBatch()
             }
             .buttonStyle(SecondaryButtonStyle(theme: theme))
-            .disabled(store.writableSelectedCount == 0)
+            .disabled(store.writableSelectedCount == 0 || store.isFullBatchBlockedByZCode)
             Button("确认写入") {
-                store.applyBatch()
+                store.pendingConfirmAction = .apply
             }
             .buttonStyle(PrimaryButtonStyle(theme: theme))
-            .disabled(store.writableSelectedCount == 0)
+            .disabled(!store.canWriteBatch)
             Button("回滚上次写入") {
-                store.rollbackBatch()
+                store.pendingConfirmAction = .rollback
             }
             .buttonStyle(SecondaryButtonStyle(theme: theme))
+            .disabled(!store.canRollback)
             Button("恢复 Claude 默认") {
-                store.restoreClaude()
+                store.pendingConfirmAction = .restoreClaude
             }
             .buttonStyle(SecondaryButtonStyle(theme: theme))
             Spacer(minLength: 0)
@@ -449,51 +523,12 @@ struct HookupTargetCard: View {
         .frame(height: HookupGridMetrics.cardHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: HookupGridMetrics.cardCornerRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(fillColor)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: HookupGridMetrics.cardCornerRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(borderColor, lineWidth: 1)
         )
     }
-}
-
-struct HookupDrawerPanel: View {
-    @ObservedObject var store: HookupStore
-    let target: HookupTargetModel
-    let theme: ResolvedTheme
-
-    var body: some View {
-        WellContainer(theme: theme, cornerRadius: 10, padding: 10) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Text("\(target.displayName) 高级选项")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(theme.tokens.text.color)
-                    Spacer()
-                    Text("路径覆写 \(target.envOverrideHint)")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(theme.tokens.sub.color)
-                }
-                HStack(spacing: 8) {
-                    TPMPreviewTextField(title: "模型", text: $store.model, theme: theme)
-                    TPMPreviewTextField(title: "Base URL", text: $store.baseUrl, theme: theme)
-                    if target.showsEnvKeyField {
-                        TPMPreviewTextField(title: "环境变量名", text: $store.envKey, theme: theme)
-                    }
-                }
-                if store.mimoProviderSelected {
-                    Text(HookupNotices.mimoDHM3SingleLine)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(theme.tokens.sub.color)
-                        .lineLimit(1)
-                }
-                Text("协议模式与鉴权方式按目标 CLI 自动匹配；推理 Key 仅经只写凭据入口保存。")
-                    .font(.system(size: 10))
-                    .foregroundStyle(theme.tokens.sub.color)
-            }
-        }
-    }
-
 }

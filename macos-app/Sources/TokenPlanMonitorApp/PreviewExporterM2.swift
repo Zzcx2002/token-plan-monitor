@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 enum PreviewExporterM2 {
-    static let expectedFileNames: [String] = [
+    nonisolated static let expectedFileNames: [String] = [
         "m2_overview_bento_light.png",
         "m2_overview_bento_dark.png",
         "m2_overview_ultrawide_1440_dark.png",
@@ -31,7 +31,7 @@ enum PreviewExporterM2 {
         "m2_hookup_zcode_blocked_dark.png"
     ]
 
-    static let commit5ChangedFileNames: [String] = [
+    nonisolated static let commit5ChangedFileNames: [String] = [
         "m2_island_notch_dormant_dark.png",
         "m2_island_notch_compact_r12_dark.png",
         "m2_island_notch_expanded_empty_dark.png",
@@ -43,7 +43,9 @@ enum PreviewExporterM2 {
         "m2_rt_dark.png"
     ]
 
-    static let mbaNotchMetrics = ScreenNotchMetrics(
+    nonisolated static let waveH1ChangedFileNames: [String] = PreviewExporterH1.expectedFileNames
+
+    nonisolated static let mbaNotchMetrics = ScreenNotchMetrics(
         hasNotch: true,
         notchWidth: 179.0,
         notchHeight: 32.0,
@@ -51,46 +53,50 @@ enum PreviewExporterM2 {
     )
 
     static func exportAll(to directory: URL, fixturePath: String? = nil, diffOnly: Bool = false) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let manifestURL = directory.appendingPathComponent("manifest.json")
-        let targetSet: Set<String>? = diffOnly ? Set(commit5ChangedFileNames) : nil
-        var entriesByFile: [String: [String: Any]] = [:]
+        try PreviewDeterministicClock.withFixedClock {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let manifestURL = directory.appendingPathComponent("manifest.json")
+            let targetSet: Set<String>? = diffOnly ? Set(waveH1ChangedFileNames) : nil
+            var entriesByFile: [String: [String: Any]] = [:]
 
-        func shouldRender(_ fileName: String) -> Bool {
-            guard let targetSet else { return true }
-            if targetSet.contains(fileName) { return true }
-            return !FileManager.default.fileExists(atPath: directory.appendingPathComponent(fileName).path)
-        }
-
-        try exportOverviewGroup(to: directory, fixturePath: fixturePath, shouldRender: shouldRender, into: &entriesByFile)
-        try exportTokensAndPaletteGroup(to: directory, fixturePath: fixturePath, shouldRender: shouldRender, into: &entriesByFile)
-        try exportRemoteAndIslandGroup(to: directory, shouldRender: shouldRender, into: &entriesByFile)
-        try exportDesktopCardGroup(to: directory, shouldRender: shouldRender, into: &entriesByFile)
-        try exportSettingsAgentsGroup(to: directory, shouldRender: shouldRender, into: &entriesByFile)
-        try exportHookupBlockedGroup(to: directory, shouldRender: shouldRender, into: &entriesByFile)
-
-        var entries: [[String: Any]] = []
-        for fileName in expectedFileNames {
-            if let entry = entriesByFile[fileName] {
-                entries.append(entry)
-            } else {
-                entries.append(try existingEntry(directory: directory, fileName: fileName))
+            func shouldRender(_ fileName: String) -> Bool {
+                guard let targetSet else { return true }
+                if targetSet.contains(fileName) { return true }
+                return !FileManager.default.fileExists(atPath: directory.appendingPathComponent(fileName).path)
             }
-        }
 
-        let manifest: [String: Any] = [
-            "phase": "Phase M2 Commit 5",
-            "abi_version": FFIBridge.expectedABIVersion,
-            "generated_at": ISO8601DateFormatter().string(from: Date()),
-            "preview_count": entries.count,
-            "changed_pngs": commit5ChangedFileNames,
-            "previews": entries
-        ]
-        let data = try JSONSerialization.data(
-            withJSONObject: manifest,
-            options: [.prettyPrinted, .sortedKeys]
-        )
-        try data.write(to: manifestURL)
+            try exportOverviewGroup(to: directory, fixturePath: fixturePath, shouldRender: shouldRender, into: &entriesByFile)
+            try exportTokensAndPaletteGroup(to: directory, fixturePath: fixturePath, shouldRender: shouldRender, into: &entriesByFile)
+            try exportRemoteAndIslandGroup(to: directory, shouldRender: shouldRender, into: &entriesByFile)
+            try exportDesktopCardGroup(to: directory, shouldRender: shouldRender, into: &entriesByFile)
+            try exportSettingsAgentsGroup(to: directory, shouldRender: shouldRender, into: &entriesByFile)
+            try exportHookupBlockedGroup(to: directory, shouldRender: shouldRender, into: &entriesByFile)
+            try PreviewExporterH1.exportAll(to: directory, shouldRender: shouldRender, into: &entriesByFile)
+
+            let allFiles = expectedFileNames + waveH1ChangedFileNames
+            var entries: [[String: Any]] = []
+            for fileName in allFiles {
+                if let entry = entriesByFile[fileName] {
+                    entries.append(entry)
+                } else {
+                    entries.append(try existingEntry(directory: directory, fileName: fileName))
+                }
+            }
+
+            let manifest: [String: Any] = [
+                "phase": "Wave H1 Stage 3 (macOS)",
+                "abi_version": FFIBridge.expectedABIVersion,
+                "generated_at": PreviewDeterministicClock.iso8601String(),
+                "preview_count": entries.count,
+                "changed_pngs": waveH1ChangedFileNames,
+                "previews": entries
+            ]
+            let data = try JSONSerialization.data(
+                withJSONObject: manifest,
+                options: [.prettyPrinted, .sortedKeys]
+            )
+            try data.write(to: manifestURL)
+        }
     }
 
     private static func existingEntry(directory: URL, fileName: String) throws -> [String: Any] {

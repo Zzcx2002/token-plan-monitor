@@ -181,7 +181,7 @@ fn h1_dispatch_probe_auth_resolve_context_and_instance_lock(
         assert_eq!(lock2_after["acquired"], true);
         unsafe { tpm_runtime_free(rt2) };
         assert_eq!(tpm_ffi_active_allocations(), 0);
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(not(target_os = "macos"))]

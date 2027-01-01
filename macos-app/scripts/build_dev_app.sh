@@ -74,7 +74,7 @@ cat > "$APP_OUT/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>com.tokenplanmonitor.macos</string>
+  <string>com.zzcx2002.tokenplanmonitor</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>

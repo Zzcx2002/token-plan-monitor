@@ -211,6 +211,29 @@ struct AccountSnapshot: Decodable, Equatable, Identifiable {
     }
 }
 
+struct MeteredAccountDetailModel: Equatable, Identifiable {
+    let name: String
+    let brandId: String
+    let todayCost: String
+    let todayTokens: Int
+    let balance: String?
+    let pointsBalance: String?
+    let isEstimated: Bool
+
+    var id: String { "\(brandId):\(name)" }
+}
+
+struct MeteredVaultStatusModel: Equatable, Identifiable {
+    let accountId: String
+    let provider: String
+    let label: String
+    let enabled: Bool
+    let vaultSaved: Bool
+    let vaultMaskedSuffix: String?
+
+    var id: String { accountId }
+}
+
 struct MeteredSummary: Equatable {
     var enabled: Bool
     var todayCost: String
@@ -220,6 +243,8 @@ struct MeteredSummary: Equatable {
     var todayTokens: Int
     var liveTokS: Int
     var accounts: [String]
+    var accountDetails: [MeteredAccountDetailModel] = []
+    var vaultStatuses: [MeteredVaultStatusModel] = []
 }
 
 struct DashboardSnapshot: Decodable, Equatable {
@@ -249,6 +274,8 @@ struct DashboardSnapshot: Decodable, Equatable {
     var agentsConfig: AgentsConfigModel?
     var appearancePalette: DashboardPaletteKind
     var appearanceDensity: DashboardDensityKind
+    var appearanceShowOfflineBadge: Bool
+    var appearanceReduceMotionInApp: Bool
     var tokenModelRows: [TokenModelRowModel]
     var tokenModelsByRange: [[TokenModelRowModel]]
     var widgetVisible: Bool
@@ -303,6 +330,8 @@ struct DashboardSnapshot: Decodable, Equatable {
         agentsConfig = nil
         appearancePalette = .blue
         appearanceDensity = .bento
+        appearanceShowOfflineBadge = true
+        appearanceReduceMotionInApp = false
         tokenModelRows = []
         tokenModelsByRange = []
         widgetVisible = true
@@ -337,6 +366,8 @@ struct DashboardSnapshot: Decodable, Equatable {
         agentsConfig: AgentsConfigModel? = nil,
         appearancePalette: DashboardPaletteKind = .blue,
         appearanceDensity: DashboardDensityKind = .bento,
+        appearanceShowOfflineBadge: Bool = true,
+        appearanceReduceMotionInApp: Bool = false,
         tokenModelRows: [TokenModelRowModel] = [],
         tokenModelsByRange: [[TokenModelRowModel]] = [],
         widgetVisible: Bool = true,
@@ -369,6 +400,8 @@ struct DashboardSnapshot: Decodable, Equatable {
         self.agentsConfig = agentsConfig
         self.appearancePalette = appearancePalette
         self.appearanceDensity = appearanceDensity
+        self.appearanceShowOfflineBadge = appearanceShowOfflineBadge
+        self.appearanceReduceMotionInApp = appearanceReduceMotionInApp
         self.tokenModelRows = tokenModelRows
         self.tokenModelsByRange = tokenModelsByRange
         self.widgetVisible = widgetVisible
@@ -421,28 +454,7 @@ struct DashboardSnapshot: Decodable, Equatable {
     var resetPendingLabel: String { "重置待确认" }
 
     func quotaWindows() -> [QuotaWindowModel] {
-        if let acc = accounts.first, !acc.windows.isEmpty {
-            return acc.windows
-        }
-        let remaining = max(0, min(100, (1.0 - quotaFraction) * 100))
-        return [
-            QuotaWindowModel(
-                id: "5h", label: "5 小时", remainingPercent: remaining,
-                usedPercent: 100 - remaining, resetLabel: "重置待确认",
-                resetPending: resetPending, tone: "ok", risk: remaining < 20 ? "warning" : "ok",
-                thresholdPercent: 10
-            ),
-            QuotaWindowModel(
-                id: "7d", label: "每周", remainingPercent: max(0, remaining - 12),
-                usedPercent: min(100, 100 - max(0, remaining - 12)), resetLabel: "重置待确认",
-                resetPending: resetPending, tone: "ok", risk: "ok", thresholdPercent: 10
-            ),
-            QuotaWindowModel(
-                id: "30d", label: "每月", remainingPercent: max(0, remaining - 24),
-                usedPercent: min(100, 100 - max(0, remaining - 24)), resetLabel: "重置待确认",
-                resetPending: resetPending, tone: "ok", risk: "ok", thresholdPercent: 10
-            )
-        ]
+        accounts.first?.windows ?? []
     }
 
     var effectiveAgentGroups: [AgentGroupModel] {
@@ -480,7 +492,7 @@ enum DateLabelFormat {
         if let date = iso.date(from: trimmed) { return date }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone.current
+        formatter.timeZone = PreviewDeterministicClock.currentTimeZone()
         for format in inputFormats {
             formatter.dateFormat = format
             if let date = formatter.date(from: trimmed) { return date }
@@ -492,7 +504,7 @@ enum DateLabelFormat {
         guard let date = parse(raw) else { return raw.isEmpty ? "-- --:--" : raw }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone.current
+        formatter.timeZone = PreviewDeterministicClock.currentTimeZone()
         formatter.dateFormat = "MM-dd HH:mm"
         return formatter.string(from: date)
     }
@@ -501,7 +513,7 @@ enum DateLabelFormat {
         guard let date = parse(raw) else { return "--:--" }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone.current
+        formatter.timeZone = PreviewDeterministicClock.currentTimeZone()
         formatter.dateFormat = "HH:mm"
         return formatter.string(from: date)
     }

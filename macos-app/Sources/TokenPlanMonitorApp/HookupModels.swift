@@ -19,6 +19,98 @@ struct HookupTargetModel: Equatable, Identifiable {
     }
 }
 
+struct ResolvedHookupTargetModel: Equatable, Identifiable {
+    let cliTarget: String
+    let configPath: String
+    let authProfilesPath: String?
+    let modelsPath: String?
+    let apiMode: String
+    let baseUrl: String
+    let envOverrideUsed: String?
+    let supportsRestoreDefault: Bool
+
+    var id: String { cliTarget }
+}
+
+struct HookupResolvedContextModel: Equatable {
+    let canonicalScopeSlug: String
+    let keyPoolHint: String
+    let keyPlaceholder: String
+    let vaultSaved: Bool
+    let vaultMaskedSuffix: String?
+    let vaultReadError: String?
+    let defaultModel: String
+    let knownAllowlist: [String]
+    let resolvedTargets: [ResolvedHookupTargetModel]
+}
+
+struct HookupProbeAuthResult: Equatable {
+    let status: String
+    let httpStatus: Int?
+    let endpointProbed: String?
+    let latencyMs: Int?
+    let messageZh: String
+
+    var isVerifiedOrSkipped: Bool {
+        status == "verified" || status == "skipped_env_key"
+    }
+
+    var isBlockingFailure: Bool {
+        switch status {
+        case "auth_failed", "wrong_key_pool", "blocked_url", "network_error":
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+struct HookupDiffLineModel: Equatable, Identifiable {
+    enum Kind: Equatable {
+        case neutral
+        case added
+    }
+
+    let id: Int
+    let kind: Kind
+    let text: String
+}
+
+enum HookupConfirmAction: Equatable, Identifiable {
+    case apply
+    case rollback
+    case restoreClaude
+
+    var id: String {
+        switch self {
+        case .apply: return "apply"
+        case .rollback: return "rollback"
+        case .restoreClaude: return "restoreClaude"
+        }
+    }
+}
+
+enum HookupRedactor {
+    static func redactKey(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "****" }
+        if trimmed.contains("•••") || trimmed.hasPrefix("****") {
+            let tail = String(trimmed.suffix(4))
+            return "****\(tail)"
+        }
+        if trimmed.count <= 4 { return "****" }
+        return "****\(trimmed.suffix(4))"
+    }
+
+    static func redactPath(_ path: String, home: URL) -> String {
+        let homePath = home.path
+        if !homePath.isEmpty && path.hasPrefix(homePath) {
+            return "~" + String(path.dropFirst(homePath.count))
+        }
+        return path
+    }
+}
+
 enum HookupTargets {
     static let ordered: [HookupTargetModel] = [
         HookupTargetModel(
@@ -133,60 +225,104 @@ enum HookupNotices {
 }
 
 enum HookupPayloadBuilder {
-    static func configPath(for targetId: String, home: URL) -> URL {
-        switch targetId {
-        case "claude": return home.appendingPathComponent(".claude/settings.json")
-        case "codex": return home.appendingPathComponent(".codex/config.toml")
-        case "hermes": return home.appendingPathComponent(".hermes/config.yaml")
-        case "openclaw": return home.appendingPathComponent(".openclaw/openclaw.json")
-        case "opencode": return home.appendingPathComponent(".config/opencode/opencode.json")
-        case "kimi_code": return home.appendingPathComponent(".kimi-code/config.toml")
-        case "zcode": return home.appendingPathComponent(".zcode/v2/provider_config.json")
-        case "minimax_code": return home.appendingPathComponent(".minimax/config.yaml")
-        case "qwen_code": return home.appendingPathComponent(".qwen/settings.json")
-        default: return home.appendingPathComponent(".config/\(targetId).json")
+    static func parseResolvedContext(_ dict: [String: Any]) -> HookupResolvedContextModel? {
+        guard (dict["ok"] as? Bool) == true else { return nil }
+        let rawTargets = dict["resolved_targets"] as? [[String: Any]] ?? []
+        let targets = rawTargets.compactMap { t -> ResolvedHookupTargetModel? in
+            guard let id = t["cli_target"] as? String,
+                  let cfg = t["config_path"] as? String
+            else { return nil }
+            return ResolvedHookupTargetModel(
+                cliTarget: id,
+                configPath: cfg,
+                authProfilesPath: t["auth_profiles_path"] as? String,
+                modelsPath: t["models_path"] as? String,
+                apiMode: (t["api_mode"] as? String) ?? "",
+                baseUrl: (t["base_url"] as? String) ?? "",
+                envOverrideUsed: t["env_override_used"] as? String,
+                supportsRestoreDefault: (t["supports_restore_default"] as? Bool) ?? false
+            )
         }
+        return HookupResolvedContextModel(
+            canonicalScopeSlug: (dict["canonical_scope_slug"] as? String) ?? "",
+            keyPoolHint: (dict["key_pool_hint"] as? String) ?? "",
+            keyPlaceholder: (dict["key_placeholder"] as? String) ?? "请输入 API Key",
+            vaultSaved: (dict["vault_saved"] as? Bool) ?? false,
+            vaultMaskedSuffix: dict["vault_masked_suffix"] as? String,
+            vaultReadError: dict["vault_read_error"] as? String,
+            defaultModel: (dict["default_model"] as? String) ?? "",
+            knownAllowlist: (dict["known_allowlist"] as? [String]) ?? [],
+            resolvedTargets: targets
+        )
     }
 
-    static func targetInput(
-        targetId: String,
-        home: URL,
-        model: String,
-        apiKey: String,
-        baseUrl: String,
+    static func parseProbeAuthResult(_ dict: [String: Any]) -> HookupProbeAuthResult {
+        let status = (dict["status"] as? String) ?? "network_error"
+        let msg = HookupErrorText.clean(dict["message_zh"] as? String)
+            ?? HookupErrorText.clean(dict["error_zh"] as? String)
+            ?? "鉴权探活未完成，已阻止写入。"
+        return HookupProbeAuthResult(
+            status: status,
+            httpStatus: dict["http_status"] as? Int,
+            endpointProbed: dict["endpoint_probed"] as? String,
+            latencyMs: (dict["latency_ms"] as? NSNumber)?.intValue,
+            messageZh: msg
+        )
+    }
+
+    static func resolveContextCommand(
         provider: String,
-        accountId: String,
         planScope: String,
-        envKey: String,
-        apiMode: String,
-        authStyle: String
+        accountId: String? = nil,
+        accountPlanScope: String? = nil,
+        region: String? = nil,
+        isTeam: Bool? = nil,
+        cliTargets: [String] = [],
+        homeOverride: String? = nil
     ) -> [String: Any] {
-        let path = configPath(for: targetId, home: home)
-        var input: [String: Any] = [
-            "cli_target": targetId,
-            "config_path": path.path,
-            "model": model,
+        var payload: [String: Any] = [
             "provider": provider,
-            "account_id": accountId,
-            "account_plan_scope": planScope
+            "plan_scope": planScope
         ]
-        if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            input["api_key"] = apiKey
+        if let accountId, !accountId.isEmpty { payload["account_id"] = accountId }
+        if let accountPlanScope, !accountPlanScope.isEmpty {
+            payload["account_plan_scope"] = accountPlanScope
         }
-        let trimmedBase = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedBase.isEmpty {
-            input["base_url"] = trimmedBase
+        if let region, !region.isEmpty { payload["region"] = region }
+        if let isTeam { payload["is_team"] = isTeam }
+        if !cliTargets.isEmpty { payload["cli_targets"] = cliTargets }
+        if let homeOverride, !homeOverride.isEmpty { payload["home_override"] = homeOverride }
+        return ["cmd": "hookup_resolve_context", "payload": payload]
+    }
+
+    static func probeAuthCommand(
+        provider: String,
+        planScope: String,
+        accountId: String? = nil,
+        accountPlanScope: String? = nil,
+        apiMode: String,
+        baseUrl: String,
+        apiKey: String = "",
+        envKey: String = "",
+        model: String = ""
+    ) -> [String: Any] {
+        var payload: [String: Any] = [
+            "provider": provider,
+            "plan_scope": planScope,
+            "api_mode": apiMode,
+            "base_url": baseUrl
+        ]
+        if let accountId, !accountId.isEmpty { payload["account_id"] = accountId }
+        if let accountPlanScope, !accountPlanScope.isEmpty {
+            payload["account_plan_scope"] = accountPlanScope
         }
-        if !envKey.isEmpty { input["env_key"] = envKey }
-        if !apiMode.isEmpty { input["api_mode"] = apiMode }
-        if !authStyle.isEmpty { input["auth_style"] = authStyle }
-        if targetId == "openclaw" {
-            input["auth_profiles_path"] = home
-                .appendingPathComponent(".openclaw/agents/main/agent/auth-profiles.json").path
-            input["models_path"] = home.appendingPathComponent(".openclaw/models.json").path
-            input["agent_id"] = "main"
-        }
-        return input
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKey.isEmpty { payload["api_key"] = trimmedKey }
+        let trimmedEnv = envKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedEnv.isEmpty { payload["env_key"] = trimmedEnv }
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedModel.isEmpty { payload["model"] = trimmedModel }
+        return ["cmd": "hookup_probe_auth", "payload": payload]
     }
 
     static func probeCommand(zcodeConfigPath: String? = nil) -> [String: Any] {
@@ -199,33 +335,43 @@ enum HookupPayloadBuilder {
 
     static func batchPayload(
         targetIds: [String],
-        home: URL,
+        resolvedTargets: [String: ResolvedHookupTargetModel],
         provider: String,
         accountId: String,
         planScope: String,
         region: String,
         model: String,
         apiKey: String,
-        baseUrl: String,
+        baseUrlOverride: String = "",
         envKey: String,
-        apiMode: String,
-        authStyle: String
+        apiModeOverride: String = "",
+        authStyle: String = ""
     ) -> [String: Any] {
         let ordered = HookupTargets.ordered.map(\.id).filter { targetIds.contains($0) }
-        let targets = ordered.map { targetId in
-            targetInput(
-                targetId: targetId,
-                home: home,
-                model: model,
-                apiKey: apiKey,
-                baseUrl: routeAdjustedBaseUrl(baseUrl, targetId: targetId, provider: provider),
-                provider: provider,
-                accountId: accountId,
-                planScope: planScope,
-                envKey: envKey,
-                apiMode: apiMode,
-                authStyle: authStyle
-            )
+        let targets: [[String: Any]] = ordered.compactMap { targetId in
+            guard let resolved = resolvedTargets[targetId] else { return nil }
+            var input: [String: Any] = [
+                "cli_target": targetId,
+                "config_path": resolved.configPath,
+                "model": model,
+                "provider": provider,
+                "account_id": accountId,
+                "account_plan_scope": planScope
+            ]
+            let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedKey.isEmpty { input["api_key"] = trimmedKey }
+            let trimmedBase = baseUrlOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            input["base_url"] = trimmedBase.isEmpty ? resolved.baseUrl : trimmedBase
+            if !envKey.isEmpty { input["env_key"] = envKey }
+            let effMode = apiModeOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            input["api_mode"] = effMode.isEmpty ? resolved.apiMode : effMode
+            if !authStyle.isEmpty { input["auth_style"] = authStyle }
+            if targetId == "openclaw" {
+                if let authPath = resolved.authProfilesPath { input["auth_profiles_path"] = authPath }
+                if let modelsPath = resolved.modelsPath { input["models_path"] = modelsPath }
+                input["agent_id"] = "main"
+            }
+            return input
         }
         return [
             "provider": provider,
@@ -236,23 +382,38 @@ enum HookupPayloadBuilder {
         ]
     }
 
-    /// Keep the visible default Anthropic endpoint compatible with non-Anthropic targets.
-    static func routeAdjustedBaseUrl(_ raw: String, targetId: String, provider: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        if targetId == "claude" { return trimmed }
-        if trimmed.hasSuffix("/api/coding") { return trimmed + "/v3" }
-        if trimmed.hasSuffix("/api/plan") { return trimmed + "/v3" }
-        if trimmed.hasSuffix("/apps/anthropic") {
-            if trimmed.contains("token-plan") || trimmed.contains("qianwenaiapi") {
-                return trimmed.replacingOccurrences(of: "/apps/anthropic", with: "/compatible-mode/v1")
+    static func buildDiffLines(from entries: [[String: Any]], home: URL) -> [HookupDiffLineModel] {
+        var lines: [HookupDiffLineModel] = []
+        var nextId = 0
+        for entry in entries {
+            let cli = (entry["cli_target"] as? String) ?? "cli"
+            let rawPath = (entry["resolved_path"] as? String) ?? ""
+            let path = HookupRedactor.redactPath(rawPath, home: home)
+            let willCreate = (entry["will_create"] as? Bool) ?? false
+            lines.append(HookupDiffLineModel(
+                id: nextId, kind: .neutral,
+                text: "[\(cli)] \(willCreate ? "新建" : "更新") \(path)"
+            ))
+            nextId += 1
+            if let oldModel = entry["old_model"] as? String, !oldModel.isEmpty {
+                lines.append(HookupDiffLineModel(id: nextId, kind: .neutral, text: "  - model = \(oldModel)"))
+                nextId += 1
             }
-            return trimmed.replacingOccurrences(of: "/apps/anthropic", with: "/v1")
+            if let newModel = entry["new_model"] as? String, !newModel.isEmpty {
+                lines.append(HookupDiffLineModel(id: nextId, kind: .added, text: "  + model = \(newModel)"))
+                nextId += 1
+            }
+            if let url = entry["normalized_base_url"] as? String, !url.isEmpty {
+                lines.append(HookupDiffLineModel(id: nextId, kind: .added, text: "  + base_url = \(url)"))
+                nextId += 1
+            }
+            if let rawKey = entry["masked_key"] as? String, !rawKey.isEmpty {
+                let redacted = HookupRedactor.redactKey(rawKey)
+                lines.append(HookupDiffLineModel(id: nextId, kind: .added, text: "  + api_key = \(redacted)"))
+                nextId += 1
+            }
         }
-        if provider == "xiaomi_mimo" && trimmed.hasSuffix("/anthropic") {
-            return trimmed.replacingOccurrences(of: "/anthropic", with: "/v1")
-        }
-        return trimmed
+        return lines
     }
 
     static func previewCommand(_ payload: [String: Any]) -> [String: Any] {

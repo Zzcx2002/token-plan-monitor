@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 enum PreviewExporter {
-    static let expectedFileNames: [String] = [
+    nonisolated static let expectedFileNames: [String] = [
         "m1_overview_dark_openclaw.png",
         "m1_overview_light_stale.png",
         "m1_compact_480x338_stale.png",
@@ -195,7 +195,7 @@ enum PreviewExporter {
         let manifest: [String: Any] = [
             "phase": "Phase M1-B",
             "abi_version": FFIBridge.expectedABIVersion,
-            "generated_at": ISO8601DateFormatter().string(from: Date()),
+            "generated_at": PreviewDeterministicClock.iso8601String(),
             "preview_count": previewEntries.count,
             "expected_preview_names": expectedFileNames,
             "previews": previewEntries,

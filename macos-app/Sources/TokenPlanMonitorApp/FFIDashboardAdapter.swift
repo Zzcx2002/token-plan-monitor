@@ -318,7 +318,30 @@ enum FFIDashboardAdapter {
 
     static func parseMeteredSummary(_ dict: [String: Any]?) -> MeteredSummary? {
         guard let dict = dict else { return nil }
-        let accounts = (dict["accounts"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+        let rawAccounts = dict["accounts"] as? [[String: Any]] ?? []
+        let accounts = rawAccounts.compactMap { $0["name"] as? String }
+        let details: [MeteredAccountDetailModel] = rawAccounts.map { item in
+            MeteredAccountDetailModel(
+                name: (item["name"] as? String) ?? "按量账号",
+                brandId: (item["brand_id"] as? String) ?? "openai_compatible",
+                todayCost: (item["today_cost"] as? String) ?? "0",
+                todayTokens: (item["today_tokens"] as? Int) ?? 0,
+                balance: item["balance"] as? String,
+                pointsBalance: item["points_balance"] as? String,
+                isEstimated: (item["is_estimated"] as? Bool) ?? false
+            )
+        }
+        let vaultStatuses: [MeteredVaultStatusModel] = (dict["vault_status"] as? [[String: Any]] ?? []).compactMap { v in
+            guard let id = v["account_id"] as? String else { return nil }
+            return MeteredVaultStatusModel(
+                accountId: id,
+                provider: (v["provider"] as? String) ?? "openai_compatible",
+                label: (v["label"] as? String) ?? "",
+                enabled: (v["enabled"] as? Bool) ?? true,
+                vaultSaved: (v["vault_saved"] as? Bool) ?? false,
+                vaultMaskedSuffix: v["vault_masked_suffix"] as? String
+            )
+        }
         return MeteredSummary(
             enabled: (dict["enabled"] as? Bool) ?? false,
             todayCost: (dict["today_cost"] as? String) ?? "0",
@@ -327,7 +350,9 @@ enum FFIDashboardAdapter {
             currencyCode: (dict["currency_code"] as? String) ?? "CNY",
             todayTokens: (dict["today_tokens"] as? Int) ?? 0,
             liveTokS: (dict["live_tok_s"] as? NSNumber)?.intValue ?? 0,
-            accounts: accounts
+            accounts: accounts,
+            accountDetails: details,
+            vaultStatuses: vaultStatuses
         )
     }
 }
