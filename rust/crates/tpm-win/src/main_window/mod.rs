@@ -7,7 +7,7 @@ pub mod actions;
 pub mod anim;
 pub(crate) mod anim_keys;
 pub(crate) mod bento_heatmap;
-mod bento_heatmap_fast;
+pub(crate) mod bento_heatmap_fast;
 pub(crate) mod bento_overview;
 pub(crate) mod bento_overview_hero;
 pub(crate) mod bento_overview_hero_right;
@@ -20,6 +20,8 @@ pub(crate) mod bento_tokens_trend;
 pub(crate) mod body_clip;
 pub(crate) mod chrome;
 pub mod controls;
+#[cfg(all(test, feature = "ui-snapshot"))]
+mod h1_snapshot_tests;
 mod history_filters;
 mod history_metered;
 mod history_plan;
@@ -135,10 +137,11 @@ pub struct MainWindowSurface {
     pending_hotkey_tab: Option<MainTab>,
     pending_hotkey_toggle_theme: bool,
     pub(crate) pending_scroll_to_bottom: bool,
+    pub(crate) pending_key_action: Option<controls::HitAction>,
     edit_host: EditHost,
     edits_buf: Vec<EditFieldSpec>,
-    data_dir: Option<PathBuf>,
-    hits: Vec<HitRegion>,
+    pub(crate) data_dir: Option<PathBuf>,
+    pub(crate) hits: Vec<HitRegion>,
     texts: Vec<TextBufItem>,
     overlay_texts: Vec<TextBufItem>,
     overlay_popup_scroll: f32,
@@ -238,6 +241,7 @@ impl MainWindowSurface {
             pending_hotkey_tab: None,
             pending_hotkey_toggle_theme: false,
             pending_scroll_to_bottom: false,
+            pending_key_action: None,
             edit_host: EditHost::new(),
             edits_buf: Vec::with_capacity(16),
             data_dir: None,
@@ -503,6 +507,10 @@ impl MainWindowSurface {
 
     pub fn take_hotkey_toggle_theme(&mut self) -> bool {
         std::mem::take(&mut self.pending_hotkey_toggle_theme)
+    }
+
+    pub fn take_pending_key_action(&mut self) -> Option<controls::HitAction> {
+        self.pending_key_action.take()
     }
 
     pub fn take_sidebar_collapsed_dirty(&mut self) -> Option<bool> {

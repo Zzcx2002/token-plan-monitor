@@ -9,7 +9,6 @@
 
 use std::path::Path;
 
-use tpm_core::schema::agents::CustomAgentSpec;
 use tpm_core::schema::config::{ConfigFile, PlanAccountConfig};
 use tpm_core::schema::metered::MeteredPreferences;
 use tpm_core::schema::{read_json_value, write_schema_json};
@@ -477,33 +476,8 @@ pub fn save_agents_action(st: &mut SettingsState, data_dir: &Path) -> bool {
         af.agents.enabled_agents = st.enabled_agents.iter().cloned().collect();
         tpm_core::small_sort::sort_by(&mut af.agents.enabled_agents, |a, b| a.cmp(b));
         let prev_custom = std::mem::take(&mut af.agents.custom_agents);
-        let mut next_custom = Vec::new();
-        for (i, pat) in st
-            .agent_custom_keywords
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .enumerate()
-        {
-            if let Some(ex) = prev_custom
-                .iter()
-                .find(|c| c.pattern.eq_ignore_ascii_case(pat))
-            {
-                next_custom.push(ex.clone());
-            } else {
-                next_custom.push(CustomAgentSpec {
-                    agent_id: {
-                        let mut id = String::from("custom_");
-                        crate::render::layout_kit::push_u64_dec(&mut id, i as u64);
-                        id
-                    },
-                    label: pat.to_string(),
-                    pattern: pat.to_string(),
-                    extra: Default::default(),
-                });
-            }
-        }
-        af.agents.custom_agents = next_custom;
+        af.agents.custom_agents =
+            tpm_core::agent::reconcile_custom_agents_csv(&prev_custom, &st.agent_custom_keywords);
     });
     match res {
         Ok(_) => {

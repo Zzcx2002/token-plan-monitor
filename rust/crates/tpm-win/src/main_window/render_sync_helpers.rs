@@ -68,6 +68,38 @@ impl Drop for MainWindowSurface {
     }
 }
 
+/// Exact `§2.1` `2.0dp` concentric focus ring colors (`+2.0dp` outset).
+pub(crate) const fn content_focus_ring_hex(is_dark: bool, is_hc: bool) -> &'static str {
+    match (is_dark, is_hc) {
+        (false, false) => "#0060D1",
+        (true, false) => "#60A5FA",
+        (false, true) => "#083EA0",
+        (true, true) => "#78C8FF",
+    }
+}
+
+/// Draw a real `2.0dp * scale` concentric `+2.0dp` rounded focus ring on the active `HitRegion`.
+pub(crate) fn draw_content_focus_ring(
+    pm: &mut tiny_skia::PixmapMut<'_>,
+    rect: [f32; 4],
+    scale: f32,
+    is_dark: bool,
+    is_hc: bool,
+) {
+    let [x, y, w, h] = rect;
+    let color = crate::render::canvas::hex_color(content_focus_ring_hex(is_dark, is_hc), 255);
+    crate::render::canvas::stroke_rounded_rect(
+        pm,
+        (x - 2.0) * scale,
+        (y - 2.0) * scale,
+        (w + 4.0) * scale,
+        (h + 4.0) * scale,
+        8.0 * scale,
+        2.0 * scale,
+        color,
+    );
+}
+
 pub(crate) fn l0_bottom_color(is_dark: bool) -> tiny_skia::Color {
     rgba_color(resolve_l0_bottom(is_dark, active_frame_palette()))
 }

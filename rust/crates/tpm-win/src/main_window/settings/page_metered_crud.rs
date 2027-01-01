@@ -148,7 +148,13 @@ pub fn render_metered_editor_card(
         EDIT_MET_KEY,
         "API Key（仅存 Windows 凭据管理器）",
         &st.met_edit_key,
-        "sk-...",
+        crate::main_window::settings::page_hookup_banners::metered_key_placeholder(
+            if st.met_edit_base_url.trim().is_empty() {
+                &st.met_edit_label
+            } else {
+                &st.met_edit_base_url
+            },
+        ),
         met_meta,
         ix,
         fy,

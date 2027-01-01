@@ -119,7 +119,7 @@ pub(super) use crate::main_window::action_types::update_hover_state;
 pub use crate::main_window::action_types::MainWindowAction;
 
 #[inline(never)]
-pub(super) fn apply_hit_action(
+pub(crate) fn apply_hit_action(
     mw: &mut MainWindowSurface,
     hit: HitAction,
     _y_dp: f32,
@@ -514,6 +514,9 @@ pub(super) fn apply_hit_action(
                     },
                     SettingsEffect::FetchModelsAsync { gen, req } => {
                         MainWindowAction::FetchModelsAsync { gen, req }
+                    }
+                    SettingsEffect::ProbeHookupAuthAsync { gen, req } => {
+                        MainWindowAction::ProbeHookupAuthAsync { gen, req }
                     }
                     SettingsEffect::ProbeAgentsAsync { gen } => {
                         MainWindowAction::ProbeAgentsAsync { gen }

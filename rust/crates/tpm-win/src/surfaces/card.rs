@@ -571,4 +571,4 @@ impl DesktopCardSurface {
 mod tests;
 
 #[path = "card_input.rs"]
-mod card_input;
+pub(crate) mod card_input;

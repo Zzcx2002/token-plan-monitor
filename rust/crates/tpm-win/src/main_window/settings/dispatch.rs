@@ -37,6 +37,10 @@ pub enum SettingsEffect {
         gen: u64,
         req: Box<tpm_core::hookup::catalog::CatalogFetchRequest>,
     },
+    ProbeHookupAuthAsync {
+        gen: u64,
+        req: Box<tpm_core::hookup::probe_auth::HookupProbeAuthRequest>,
+    },
     ProbeAgentsAsync {
         gen: u64,
     },
@@ -66,6 +70,11 @@ impl std::fmt::Debug for SettingsEffect {
             Self::ExportConfig => f.write_str("ExportConfig"),
             Self::FetchModelsAsync { gen, req } => f
                 .debug_struct("FetchModelsAsync")
+                .field("gen", gen)
+                .field("req", req)
+                .finish(),
+            Self::ProbeHookupAuthAsync { gen, req } => f
+                .debug_struct("ProbeHookupAuthAsync")
                 .field("gen", gen)
                 .field("req", req)
                 .finish(),
@@ -120,6 +129,10 @@ impl PartialEq for SettingsEffect {
                     && r1.allow_unofficial_manual == r2.allow_unofficial_manual
             }
             (Self::ProbeAgentsAsync { gen: g1 }, Self::ProbeAgentsAsync { gen: g2 }) => g1 == g2,
+            (
+                Self::ProbeHookupAuthAsync { gen: g1, req: r1 },
+                Self::ProbeHookupAuthAsync { gen: g2, req: r2 },
+            ) => g1 == g2 && r1.provider == r2.provider && r1.base_url == r2.base_url,
             (
                 Self::CheckAgentUpdatesAsync {
                     gen: g1,

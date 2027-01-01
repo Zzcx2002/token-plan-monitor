@@ -116,7 +116,7 @@ pub(super) fn subtract_token_baseline(
 }
 
 #[cfg(test)]
-pub(super) fn export_tokens_csv(rows: &[&crate::state_m3::TokenModelRow]) -> String {
+pub(crate) fn export_tokens_csv(rows: &[&crate::state_m3::TokenModelRow]) -> String {
     export_tokens_csv_with_baseline(rows, None)
 }
 
@@ -141,7 +141,6 @@ pub(super) fn export_tokens_csv_with_baseline(
                 m.requests.to_string(),
                 d_in.to_string(),
                 d_out.to_string(),
-                dims.reasoning.to_string(),
                 d_cr.to_string(),
                 dims.total().to_string(),
             ]
@@ -153,8 +152,7 @@ pub(super) fn export_tokens_csv_with_baseline(
             "来源",
             "请求数",
             "输入",
-            "输出",
-            "推理",
+            "输出（含推理）",
             "缓存读",
             "总量",
         ],
@@ -466,9 +464,10 @@ mod tests {
         let csv = ts.export_csv(&state);
         assert!(csv.starts_with('\u{FEFF}'));
         assert!(
-            csv.contains(",0,0,0,0,0"),
+            csv.contains(",0,0,0,0"),
             "session CSV should subtract baseline: {csv}"
         );
+        assert!(!csv.contains(",推理,"));
         assert!(!csv.contains("缓存写"));
         // P1-7: Session baseline must NOT leak into Today / 7d / 30d / 90d.
         for r in [

@@ -32,6 +32,7 @@ type ProbeMailboxEntry = (
     HashMap<String, AgentProbeEntry>,
 );
 type UpdatesMailboxEntry = (u64, AgentUpdateCheckReport);
+type ProbeAuthMailboxEntry = (u64, tpm_core::hookup::probe_auth::HookupProbeAuthResponse);
 
 fn now_secs() -> f64 {
     SystemTime::now()
@@ -46,6 +47,7 @@ pub struct SettingsAsyncMailbox {
     probe: Mutex<Option<ProbeMailboxEntry>>,
     models: Mutex<Option<ModelsMailboxEntry>>,
     updates: Mutex<Option<UpdatesMailboxEntry>>,
+    probe_auth: Mutex<Option<ProbeAuthMailboxEntry>>,
 }
 
 impl SettingsAsyncMailbox {
@@ -88,6 +90,22 @@ impl SettingsAsyncMailbox {
 
     pub fn take_models(&self) -> Option<ModelsMailboxEntry> {
         self.models.lock().ok().and_then(|mut g| g.take())
+    }
+
+    pub fn push_probe_auth(
+        &self,
+        gen: u64,
+        resp: tpm_core::hookup::probe_auth::HookupProbeAuthResponse,
+    ) {
+        if let Ok(mut g) = self.probe_auth.lock() {
+            if g.as_ref().is_none_or(|(prev, _)| gen >= *prev) {
+                *g = Some((gen, resp));
+            }
+        }
+    }
+
+    pub fn take_probe_auth(&self) -> Option<ProbeAuthMailboxEntry> {
+        self.probe_auth.lock().ok().and_then(|mut g| g.take())
     }
 }
 
@@ -206,6 +224,22 @@ pub fn spawn_agent_probe_async(gen: u64, wake_hwnd_key: usize, mailbox: Arc<Sett
 }
 
 /// Manual-only update check spawned strictly upon explicit user click (`0` startup/idle HTTP).
+pub fn spawn_probe_hookup_auth_async(
+    gen: u64,
+    req: Box<tpm_core::hookup::probe_auth::HookupProbeAuthRequest>,
+    wake_hwnd_key: usize,
+    mailbox: Arc<SettingsAsyncMailbox>,
+) {
+    let _ = thread::Builder::new()
+        .name("tpm-probe-auth".to_string())
+        .spawn(move || {
+            let vault = WinVaultKeyring::production();
+            let resp = tpm_core::hookup::probe_auth::probe_hookup_auth(&req, &vault);
+            mailbox.push_probe_auth(gen, resp);
+            let _ = post_wake_key(wake_hwnd_key);
+        });
+}
+
 pub fn spawn_agent_update_check_async(
     gen: u64,
     installed_versions: HashMap<String, String>,

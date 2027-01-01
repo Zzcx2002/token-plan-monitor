@@ -433,7 +433,11 @@ pub(super) fn render_hookup_context_pickers_inner(
                 HitAction::SettingsSelectHookupOpenclawAgent("main".to_string()),
             ),
         ];
-        let idx = usize::from(st.hookup_openclaw_agent_id == "main");
+        let idx = usize::from(
+            st.hookup_openclaw_agent_id.trim().is_empty()
+                || st.hookup_openclaw_agent_id
+                    == tpm_core::hookup::openclaw_cli::DEFAULT_OPENCLAW_AGENT_ID,
+        );
         draw_segmented_bar(
             pm,
             texts,

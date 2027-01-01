@@ -289,7 +289,7 @@ fn l1_l3_l4_l5_alignment_placeholder_badge_and_key_guard() -> Result<(), String>
         .find(|e| e.id == EDIT_HOOK_KEY)
         .map(|e| e.placeholder.as_str())
         .unwrap_or("");
-    assert_eq!(key_ph, "手动填写写入 CLI 的 tp-... 密钥");
+    assert_eq!(key_ph, "tp- / ttp- / tpp-...");
 
     // D-51 / H-3: proxy mode must never invoke Vault load_inf_key, and manual mode
     // must never read plan_inference slots when isolated behind execute_hookup_confirm_with_vault.

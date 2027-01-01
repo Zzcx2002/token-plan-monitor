@@ -46,6 +46,7 @@ pub(crate) struct SidebarSnapshotOpts {
     pub user_collapsed: bool,
     pub rail_tooltip_item: Option<u8>,
     pub focus_slot: Option<u8>,
+    pub focus_content_idx: Option<usize>,
     pub hover_tooltip: Option<(Vec<String>, f32, f32)>,
     pub hover_action: Option<HitAction>,
     pub hover_tooltip_match: Option<String>,
@@ -308,6 +309,21 @@ pub(crate) fn render_main_window_snapshot_with_opts(
         false,
         palette,
     );
+    if let Some(idx) = opts.focus_content_idx {
+        let focusable = crate::main_window::input::content_focusable_hit_indices(&hits);
+        if let Some(&hit_i) = focusable.get(idx) {
+            let hr = &hits[hit_i];
+            let is_hc = crate::render::palette_presets::active_frame_palette()
+                == crate::state_dashboard::PaletteId::Hc;
+            crate::main_window::render_sync::draw_content_focus_ring(
+                &mut pmut,
+                [hr.x, hr.y, hr.w, hr.h],
+                scale,
+                is_dark,
+                is_hc,
+            );
+        }
+    }
     let _ = (pmut,);
     dib.swizzle_rgba_to_bgra_in_place();
     chrome::draw_main_texts(dib, &texts, renderer.dwrite.as_ref(), scale);

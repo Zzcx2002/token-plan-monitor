@@ -81,7 +81,7 @@ fn r11_30_new_scenes_153_total_all_16_groups_and_gate7_alpha() -> Result<(), Str
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let scenes = build_snapshot_scenes();
-    assert_eq!(scenes.len(), 178);
+    assert_eq!(scenes.len(), 182);
     let mut ids = HashSet::new();
     for s in &scenes {
         assert!(ids.insert(s.id.as_str()), "duplicate scene id {}", s.id);

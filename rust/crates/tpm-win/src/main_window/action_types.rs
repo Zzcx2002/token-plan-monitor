@@ -24,6 +24,10 @@ pub enum MainWindowAction {
         gen: u64,
         req: Box<tpm_core::hookup::catalog::CatalogFetchRequest>,
     },
+    ProbeHookupAuthAsync {
+        gen: u64,
+        req: Box<tpm_core::hookup::probe_auth::HookupProbeAuthRequest>,
+    },
     ProbeAgentsAsync {
         gen: u64,
     },
@@ -45,6 +49,11 @@ impl std::fmt::Debug for MainWindowAction {
         match self {
             Self::FetchModelsAsync { gen, req } => f
                 .debug_struct("FetchModelsAsync")
+                .field("gen", gen)
+                .field("req", req)
+                .finish(),
+            Self::ProbeHookupAuthAsync { gen, req } => f
+                .debug_struct("ProbeHookupAuthAsync")
                 .field("gen", gen)
                 .field("req", req)
                 .finish(),

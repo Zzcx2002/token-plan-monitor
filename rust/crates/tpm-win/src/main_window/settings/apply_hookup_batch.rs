@@ -405,6 +405,27 @@ pub(super) fn execute_hookup_batch_confirm_dyn(
             );
         }
         let _ = persist_hookup_prefs(st, data_dir);
+        for row in &b.rows {
+            let p = tpm_core::schema::hookup::GenericHookupPrefs {
+                model: row.new_model.clone(),
+                custom_model: String::new(),
+                base_url: row.canonical_base_url.clone(),
+                api_mode: row.eff_api_mode.clone(),
+                auth_style: row.eff_auth_style.clone(),
+                env_key: row.eff_env_key.clone(),
+                reasoning_effort: row.eff_reasoning_effort.clone(),
+                extra: std::collections::BTreeMap::new(),
+            };
+            let _ = crate::main_window::settings::hookup_prefs_io::persist_batch_target_pref(
+                st,
+                data_dir,
+                row.cli_target,
+                &b.eff_provider,
+                b.plan_scope,
+                &b.region,
+                &p,
+            );
+        }
         st.hookup_api_key.clear();
         st.revealed_fields.clear();
         st.vault_status.cancel_clear();

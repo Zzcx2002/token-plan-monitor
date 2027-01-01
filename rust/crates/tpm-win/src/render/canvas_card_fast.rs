@@ -184,7 +184,7 @@ fn stamp_fill_template(
 
 /// Fast 9-slice opaque interior fill matching `draw_card`'s `fill_path` bit-for-bit.
 /// Returns `false` when parameters are outside the verified integer-aligned opaque-fill domain.
-pub(super) fn try_fill_card_fast(
+pub(crate) fn try_fill_card_fast(
     pm: &mut PixmapMut<'_>,
     x: f32,
     y: f32,
@@ -213,7 +213,7 @@ pub(super) fn try_fill_card_fast(
         return false;
     }
     let r_in = (radius - 0.5).max(0.0);
-    if r_in <= 0.01 || r_in > ((w - 1.0) * 0.5).min((h - 1.0) * 0.5) {
+    if r_in <= 0.01 || r_in > 128.0 || r_in > ((w - 1.0) * 0.5).min((h - 1.0) * 0.5) {
         return false;
     }
     let pad = (r_in.ceil() as i32 + 2).max(2);

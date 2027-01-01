@@ -91,6 +91,7 @@ fn classify_main_window_action(act: &MainWindowAction) -> &'static str {
         MainWindowAction::PrefsSaved { .. } => "prefs_saved",
         MainWindowAction::HookupMenu => "hookup_menu",
         MainWindowAction::FetchModelsAsync { .. } => "fetch_models",
+        MainWindowAction::ProbeHookupAuthAsync { .. } => "probe_hookup_auth",
         MainWindowAction::ProbeAgentsAsync { .. } => "probe_agents",
         MainWindowAction::CheckAgentUpdatesAsync { .. } => "check_agent_updates",
         MainWindowAction::ExportReady { .. } => "export_ready",

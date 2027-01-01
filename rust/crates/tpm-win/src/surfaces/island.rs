@@ -450,6 +450,26 @@ pub(super) fn clamp_island_frame_pos(
     clamp_island_position(pos.0, pos.1, content_px.0, content_px.1, work)
 }
 
+/// Keyboard actions handled on the Dynamic Island surface (`HIG-06`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IslandKeyAction {
+    None,
+    Collapse,
+    Hide,
+    OpenMainWindow,
+}
+
+/// Map a Win32 virtual key on the Island (`Esc` collapses/hides; `Enter`/`Space`/`Ctrl+M` opens main).
+pub const fn handle_island_key(vk: u16, expanded: bool, ctrl_down: bool) -> IslandKeyAction {
+    match vk {
+        0x1B if expanded => IslandKeyAction::Collapse,
+        0x1B => IslandKeyAction::Hide,
+        0x0D | 0x20 => IslandKeyAction::OpenMainWindow,
+        0x4D if ctrl_down => IslandKeyAction::OpenMainWindow,
+        _ => IslandKeyAction::None,
+    }
+}
+
 impl Drop for IslandSurface {
     fn drop(&mut self) {
         self.visible = false;

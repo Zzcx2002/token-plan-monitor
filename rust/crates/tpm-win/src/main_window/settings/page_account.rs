@@ -16,6 +16,10 @@ use crate::main_window::settings::components::{
     badge_pill_width, draw_badge_pill, draw_edit_field, draw_vault_edit_field, vault_edit_extra_h,
     BadgeTone, VaultEditMeta,
 };
+use crate::main_window::settings::page_hookup_banners::{
+    account_key_placeholder, account_key_pool_hint, draw_key_pool_hint_banner,
+    inline_banner_height, is_current_palette_hc,
+};
 use crate::main_window::settings::surface_chrome::draw_settings_group_card;
 use crate::main_window::settings::{SettingsState, EDIT_ACC_KEY, EDIT_ACC_REMARK, EDIT_ACC_SK};
 use crate::win32_sys::dwrite::TextRole;
@@ -267,6 +271,16 @@ pub fn render_account_page(
     );
     let sk_extra = vault_edit_extra_h(plan_saved_empty && st.acc_sk.is_empty(), plan_clear_armed);
     let inner_w = content_w - 28.0;
+    let key_hint = if is_local_rpc {
+        String::new()
+    } else {
+        account_key_pool_hint(st)
+    };
+    let key_hint_extra = if key_hint.is_empty() {
+        0.0
+    } else {
+        inline_banner_height(inner_w, &key_hint) + 6.0
+    };
     let (keyless_title, keyless_lines) = if is_local_rpc {
         let (t, body) = keyless_info_copy(&st.acc_provider);
         (
@@ -280,9 +294,9 @@ pub fn render_account_page(
     let rows_h = if is_local_rpc {
         53.0 + keyless_well_h + 10.0
     } else if needs_ak_sk {
-        53.0 * 3.0 + ak_extra + sk_extra
+        53.0 * 3.0 + ak_extra + sk_extra + key_hint_extra
     } else {
-        53.0 * 2.0 + ak_extra
+        53.0 * 2.0 + ak_extra + key_hint_extra
     };
     let fields_h = 12.0 + 32.0 + 30.0 + rows_h + 28.0 + 8.0 + err_extra;
     draw_settings_group_card(
@@ -438,11 +452,7 @@ pub fn render_account_page(
             EDIT_ACC_KEY,
             key_label,
             &st.acc_key,
-            if st.acc_provider == "xiaomi_mimo" {
-                "tp-..."
-            } else {
-                "AK..."
-            },
+            account_key_placeholder(&st.acc_provider, false),
             ak_meta,
             inner_x,
             fy,
@@ -473,7 +483,7 @@ pub fn render_account_page(
             EDIT_ACC_SK,
             "Secret Access Key（仅存凭据库）",
             &st.acc_sk,
-            "SK...",
+            account_key_placeholder(&st.acc_provider, true),
             sk_meta,
             inner_x,
             fy,
@@ -486,6 +496,19 @@ pub fn render_account_page(
             scale,
             palette,
         );
+    }
+    if !key_hint.is_empty() {
+        fy += draw_key_pool_hint_banner(
+            pm,
+            texts,
+            inner_x,
+            fy,
+            inner_w,
+            &key_hint,
+            is_dark,
+            is_current_palette_hc(),
+            scale,
+        ) + 6.0;
     }
 
     draw_action_button(

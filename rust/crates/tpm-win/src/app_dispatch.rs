@@ -324,6 +324,14 @@ pub(crate) fn drain_settings_async(
             res,
         );
     }
+    if let Some((gen, resp)) = mailbox.take_probe_auth() {
+        dirty |= crate::main_window::settings::apply_hookup_probe_gate::apply_probe_auth_result(
+            &mut main_win.settings,
+            gen,
+            resp,
+            main_win.data_dir.as_deref(),
+        );
+    }
     dirty |= crate::main_window::settings::connectivity::drain_connectivity_results(
         &mut main_win.settings,
     );
@@ -352,6 +360,7 @@ pub(crate) fn handle_main_window_action(
 ) -> bool {
     use crate::main_window::settings::async_ops::{
         spawn_agent_probe_async, spawn_agent_update_check_async, spawn_fetch_models_async,
+        spawn_probe_hookup_auth_async,
     };
     use crate::main_window::MainWindowAction;
 
@@ -413,6 +422,10 @@ pub(crate) fn handle_main_window_action(
                 wake_hwnd_key,
                 Arc::clone(settings_mailbox),
             );
+            false
+        }
+        MainWindowAction::ProbeHookupAuthAsync { gen, req } => {
+            spawn_probe_hookup_auth_async(gen, req, wake_hwnd_key, Arc::clone(settings_mailbox));
             false
         }
         MainWindowAction::ProbeAgentsAsync { gen } => {
