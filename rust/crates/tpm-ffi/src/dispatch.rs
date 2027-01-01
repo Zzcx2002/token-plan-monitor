@@ -142,7 +142,13 @@ fn handle_save_config(rt: &TpmRuntime, payload: &serde_json::Map<String, Value>)
         touched.push("widget");
     }
     if let Some(agents_obj) = payload.get("agents").and_then(Value::as_object) {
+        let touches_custom = agents_obj.contains_key("custom_agents")
+            || agents_obj
+                .get("agents")
+                .and_then(Value::as_object)
+                .is_some_and(|m| m.contains_key("custom_agents"));
         let res = update_agents_file_locked(&rt.data_dir, |af| {
+            let prev_custom = af.agents.custom_agents.clone();
             let mut merged = serde_json::to_value(&*af).unwrap_or_else(|_| json!({}));
             if let Some(root) = merged.as_object_mut() {
                 for (k, v) in agents_obj {
@@ -161,6 +167,12 @@ fn handle_save_config(rt: &TpmRuntime, payload: &serde_json::Map<String, Value>)
                 }
             }
             *af = tpm_core::schema::agents::AgentsFile::from_json_with_migration(&merged).0;
+            if touches_custom {
+                af.agents.custom_agents = tpm_core::agent::reconcile_incoming_custom_agents(
+                    &prev_custom,
+                    std::mem::take(&mut af.agents.custom_agents),
+                );
+            }
         });
         if let Err(e) = res {
             return err_json(&format!("保存 Agent 配置失败：{e}"));
@@ -429,6 +441,35 @@ pub(crate) fn handle_dispatch_json(rt: &TpmRuntime, raw_json: &str) -> String {
         "query_history" => handle_query_history(rt, &payload_owned),
         "export_metered_csv" => handle_export_metered_csv(rt, &payload_owned),
         "refresh_offline_provider" => handle_refresh_offline_provider(rt, &payload_owned),
+        "acquire_instance_lock" => handle_acquire_instance_lock(rt),
         _ => err_json("未知的运行时命令"),
+    }
+}
+
+fn handle_acquire_instance_lock(rt: &TpmRuntime) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(mut guard) = rt.instance_lock.lock() else {
+            return json!({"ok": false, "acquired": false, "error_zh": "实例锁状态异常"})
+                .to_string();
+        };
+        if guard.is_some() {
+            return ok_json(json!({"acquired": true}));
+        }
+        match tpm_core::sys_mac::instance_posix::PosixInstanceLock::try_acquire(&rt.data_dir) {
+            Ok(Some(lock)) => {
+                *guard = Some(lock);
+                ok_json(json!({"acquired": true}))
+            }
+            Ok(None) => ok_json(json!({"acquired": false})),
+            Err(e) => {
+                json!({"ok": false, "acquired": false, "error_zh": e.to_user_zh()}).to_string()
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = rt;
+        ok_json(json!({"acquired": true}))
     }
 }

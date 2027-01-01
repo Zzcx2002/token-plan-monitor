@@ -496,7 +496,7 @@ pub fn parse_custom_patterns(text: &str) -> CoreResult<Vec<CustomAgentSpec>> {
     Ok(specs)
 }
 
-fn make_custom_slug(token: &str) -> String {
+pub(crate) fn make_custom_slug(token: &str) -> String {
     let mut slug = String::new();
     let mut prev_dash = false;
     for ch in token.to_lowercase().chars() {

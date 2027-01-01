@@ -53,7 +53,10 @@ fn is_valid_cloud_region(s: &str) -> bool {
 
 pub fn is_valid_plan_scope(provider: &str, scope: &str) -> bool {
     match provider {
-        "volcengine" => matches!(scope, "all" | "agent_plan" | "coding_plan"),
+        "volcengine" => matches!(
+            scope,
+            "all" | "agent_plan" | "coding_plan" | "agent_plan_team" | "coding_plan_team"
+        ),
         "bailian" => matches!(scope, "all" | "token_plan" | "coding_plan"),
         "antigravity" => matches!(scope, "all" | "antigravity_plan"),
         "xiaomi_mimo" => matches!(scope, "all" | "token_plan"),
@@ -72,8 +75,6 @@ pub(crate) fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
 }
 
 // config.json
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlertSettings {
     pub enabled: bool,
@@ -537,8 +538,6 @@ impl WidgetFile {
 }
 
 // window_geometry.json (bare map, NO schema_version)
-// ---------------------------------------------------------------------------
-
 pub type WindowGeometry = BTreeMap<String, [f64; 2]>;
 
 pub fn parse_window_geometry(value: &Value) -> WindowGeometry {

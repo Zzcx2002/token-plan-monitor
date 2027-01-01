@@ -70,6 +70,16 @@ impl PlanScopeKind {
         }
     }
 
+    pub const fn canonical_scope_slug(self) -> &'static str {
+        match self {
+            Self::VolcCodingPersonal | Self::BailianCoding => "coding_plan",
+            Self::VolcCodingTeam => "coding_plan_team",
+            Self::VolcAgentPersonal => "agent_plan",
+            Self::VolcAgentTeam => "agent_plan_team",
+            Self::BailianToken | Self::MimoToken => "token_plan",
+        }
+    }
+
     pub const fn is_team(self) -> bool {
         matches!(self, Self::VolcCodingTeam | Self::VolcAgentTeam)
     }

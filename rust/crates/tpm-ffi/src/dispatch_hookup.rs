@@ -315,6 +315,9 @@ pub(crate) fn handle_hookup_cmd(
     cmd: &str,
     payload: &serde_json::Map<String, Value>,
 ) -> Option<String> {
+    if let Some(out) = crate::dispatch_hookup_h1::handle_hookup_h1_cmd(rt, cmd, payload) {
+        return Some(out);
+    }
     match cmd {
         "hookup_probe_targets" => {
             let zcode_path = opt_str(payload, "zcode_config_path").map(PathBuf::from);

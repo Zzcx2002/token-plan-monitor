@@ -324,10 +324,7 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8], fsync: bool) -> CoreResult<(
     });
 
     let write_res = (|| -> CoreResult<()> {
-        let mut handle = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)?;
+        let mut handle = crate::atomic_io_unix::open_temp_file(&temp_path)?;
         handle.write_all(data)?;
         handle.flush()?;
         if fsync {
@@ -335,6 +332,7 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8], fsync: bool) -> CoreResult<(
         }
         drop(handle);
         atomic_replace(&temp_path, path, 6)?;
+        crate::atomic_io_unix::enforce_secret_mode(path)?;
         Ok(())
     })();
 
@@ -491,6 +489,7 @@ pub fn backup_file(
         }
     }
     atomic_write_bytes(&target, payload, true)?;
+    crate::atomic_io_unix::enforce_secret_mode(&target)?;
     prune_old_backups(path, keep_count);
     Ok(Some(target))
 }

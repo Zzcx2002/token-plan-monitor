@@ -26,9 +26,12 @@ pub mod minimax_cli;
 pub mod openclaw_cli;
 pub mod openclaw_io;
 pub mod opencode_cli;
+pub mod prefs;
 pub mod presets;
 pub mod probe;
+pub mod probe_auth;
 pub mod qwen_cli;
+pub mod resolve_context;
 pub mod targets;
 pub mod url_util;
 pub mod zcode_cli;
@@ -54,3 +57,5 @@ mod tests_r10b_pict_cases;
 mod tests_r8_2_batch;
 #[cfg(test)]
 mod tests_r8_regression;
+#[cfg(test)]
+mod tests_wave_h1;
