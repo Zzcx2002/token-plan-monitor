@@ -71,7 +71,7 @@ Non-goals:
 | Floating capsule | `Windows Floating Pill`: desktop always-on-top pill (floating window, separate from the hardware notch) | `macOS Dynamic Island`: floating panel toggled by the "Agent 悬浮胶囊" menu item in the Chinese UI (desktop panel, separate from the hardware notch) |
 | CLI hookup writes | 9 CLIs: Claude Code, Codex, Hermes, OpenClaw, OpenCode, Kimi, ZCode, MiniMax, Qwen | Claude Code only (`Claude Code` settings tab); the `Agent` settings tab offers read-only copy snippets for some closed-source IDEs |
 | Credential storage | Windows Credential Manager | macOS Keychain |
-| Launch at login | Off by default, opt-in | Off by default, opt-in |
+| Launch at login | Off by default, opt-in | Not included |
 
 macOS `v0.4.0` scope is verified from tagged source (macOS 14+ live runtime not re-tested). Tier list prices (checked `2026-11-19`), Bailian Beijing-only monitoring vs Coding Plan CLI endpoints (international endpoint supported), and per-provider rules: [providers and pricing](docs/providers-and-pricing.md) and [CLI hookup guide](docs/cli-hookup.md).
 
