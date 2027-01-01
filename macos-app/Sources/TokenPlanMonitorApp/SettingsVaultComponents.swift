@@ -266,6 +266,13 @@ struct ClearConfirmBar: View {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(Color.clear)
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        tokens.hasBorder ? tokens.text.color.opacity(0.85) : Color.clear,
+                        lineWidth: 1
+                    )
+            )
             .accessibilityLabel(VaultUXTokens.clearCancelLabel)
             Button(role: .destructive, action: onConfirm) {
                 Text(VaultUXTokens.clearConfirmLabel)

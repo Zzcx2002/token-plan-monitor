@@ -116,6 +116,109 @@ struct HookupConfirmDisclosureCard: View {
     }
 }
 
+struct HookupSourceSelectorsView: View {
+    @ObservedObject var store: HookupStore
+    let theme: ResolvedTheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !store.configuredAccounts.isEmpty {
+                HStack(spacing: 8) {
+                    Text("当前账号")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(theme.tokens.text.color)
+                    Spacer(minLength: 4)
+                    Picker("当前账号", selection: Binding(
+                        get: { store.accountId },
+                        set: { id in
+                            if let acc = store.configuredAccounts.first(where: { $0.accountId == id }) {
+                                store.selectAccount(acc)
+                            }
+                        }
+                    )) {
+                        ForEach(store.configuredAccounts, id: \.accountId) { acc in
+                            let label = acc.label.isEmpty ? acc.accountId : "\(acc.label) (\(acc.accountId))"
+                            Text(label).tag(acc.accountId)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 280)
+                    .accessibilityIdentifier("hookup_account_picker")
+                }
+            }
+            HStack(spacing: 8) {
+                Text("套餐来源")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.tokens.text.color)
+                Spacer(minLength: 4)
+                providerButton("volcengine", title: "火山方舟")
+                providerButton("bailian", title: "阿里云百炼")
+                providerButton("xiaomi_mimo", title: "小米 MiMo")
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    scopeLabel
+                    Spacer(minLength: 4)
+                    scopeButtons
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    scopeLabel
+                    scopeButtons
+                }
+            }
+            .accessibilityIdentifier("hookup_plan_scope_selector")
+        }
+    }
+
+    private var scopeLabel: some View {
+        Text("套餐范围")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(theme.tokens.text.color)
+    }
+
+    private var scopeButtons: some View {
+        HStack(spacing: 6) {
+            ForEach(HookupTargets.availablePlanScopes(for: store.provider), id: \.slug) { item in
+                let selected = store.planScope == item.slug
+                Button {
+                    store.updatePlanScope(item.slug)
+                } label: {
+                    Text(item.title)
+                        .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? theme.tokens.buttonText.color : theme.tokens.text.color)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(selected ? theme.tokens.buttonFill.color : theme.tokens.well.color)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func providerButton(_ value: String, title: String) -> some View {
+        let selected = store.provider == value
+        return Button {
+            store.updateProvider(value)
+        } label: {
+            Text(title)
+                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? theme.tokens.buttonText.color : theme.tokens.text.color)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(selected ? theme.tokens.buttonFill.color : theme.tokens.well.color)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct HookupDrawerPanel: View {
     @ObservedObject var store: HookupStore
     let target: HookupTargetModel

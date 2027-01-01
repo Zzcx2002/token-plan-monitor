@@ -492,14 +492,14 @@ enum ZCodeBlockedCardTokens {
             return ZCodeBlockedCardStyle(
                 text: RGBA(hex: "#4B5563"),
                 background: RGBA(hex: "#EDEEF2"),
-                border: DesignTokens.tokens(for: mode).cardBorder,
+                border: RGBA(hex: "#7A8396"),
                 hasHighContrastBorder: false
             )
         case .standardDark:
             return ZCodeBlockedCardStyle(
                 text: RGBA(hex: "#9CA3AF"),
                 background: RGBA(hex: "#1B1D22"),
-                border: DesignTokens.tokens(for: mode).cardBorder,
+                border: RGBA(hex: "#6E7687"),
                 hasHighContrastBorder: false
             )
         case .hcLight:

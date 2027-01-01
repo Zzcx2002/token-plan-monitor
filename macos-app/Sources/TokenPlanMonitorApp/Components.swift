@@ -139,15 +139,37 @@ struct PrimaryButtonStyle: ButtonStyle {
     let theme: ResolvedTheme
 
     func makeBody(configuration: Configuration) -> some View {
+        PrimaryButtonBody(configuration: configuration, theme: theme)
+    }
+}
+
+private struct PrimaryButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let theme: ResolvedTheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        let fg = isEnabled ? theme.tokens.buttonText.color : theme.tokens.sub.color
+        let bg = isEnabled
+            ? theme.tokens.buttonFill.color.opacity(configuration.isPressed ? 0.82 : 1.0)
+            : theme.tokens.well.color
         configuration.label
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(theme.tokens.buttonText.color)
+            .foregroundStyle(fg)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(theme.tokens.buttonFill.color.opacity(configuration.isPressed ? 0.82 : 1.0))
+                    .fill(bg)
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        isEnabled ? Color.clear : theme.tokens.wellBorder.color,
+                        lineWidth: 1
+                    )
+            )
+            .opacity(isEnabled ? 1.0 : 0.68)
     }
 }
 
@@ -461,18 +483,36 @@ struct SecondaryButtonStyle: ButtonStyle {
     let theme: ResolvedTheme
 
     func makeBody(configuration: Configuration) -> some View {
+        SecondaryButtonBody(configuration: configuration, theme: theme)
+    }
+}
+
+private struct SecondaryButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let theme: ResolvedTheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        let fg = isEnabled ? theme.tokens.text.color : theme.tokens.sub.color
+        let bg = isEnabled
+            ? theme.tokens.card.color.opacity(configuration.isPressed ? 0.75 : 1.0)
+            : theme.tokens.well.color
+        let border = isEnabled
+            ? theme.tokens.wellBorder.color.opacity(0.8)
+            : theme.tokens.wellBorder.color.opacity(0.55)
         configuration.label
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(theme.tokens.text.color)
+            .foregroundStyle(fg)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(theme.tokens.card.color.opacity(configuration.isPressed ? 0.75 : 1.0))
+                    .fill(bg)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(theme.tokens.wellBorder.color.opacity(0.8), lineWidth: 1)
+                    .strokeBorder(border, lineWidth: 1)
             )
+            .opacity(isEnabled ? 1.0 : 0.60)
     }
 }

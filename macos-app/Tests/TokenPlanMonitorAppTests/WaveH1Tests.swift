@@ -246,4 +246,107 @@ import Testing
         #expect(isoA == isoB)
         #expect(PreviewExporterH1.expectedFileNames.count == 6)
     }
+
+    @Test func commit5PlanScopeHydrationEnvKeyResetRollbackAndPreviewHonesty() throws {
+        // P1-MAC-01 / HIGH-1: all 3 provider scope matrices.
+        #expect(HookupTargets.availablePlanScopes(for: "volcengine").map(\.slug) == [
+            "coding_plan", "coding_plan_team", "agent_plan", "agent_plan_team"
+        ])
+        #expect(HookupTargets.availablePlanScopes(for: "bailian").map(\.slug) == [
+            "coding_plan", "token_plan"
+        ])
+        #expect(HookupTargets.availablePlanScopes(for: "xiaomi_mimo").map(\.slug) == [
+            "token_plan"
+        ])
+
+        let cfg = ConfigSettingsModel(
+            provider: "bailian",
+            region: "cn-beijing",
+            refreshMinutes: 15,
+            alert: AlertSettingsModel(enabled: true, thresholdPercent: 10, notifyOnReset: false),
+            accounts: [
+                PlanAccountConfigModel(
+                    accountId: "bailian_tp_1",
+                    provider: "bailian",
+                    region: "cn-beijing",
+                    label: "百炼 Token",
+                    enabled: true,
+                    planScope: "token_plan",
+                    planTierOverride: nil
+                )
+            ],
+            activeTargetId: "claude",
+            overviewMode: "all",
+            rawDictionaryData: nil
+        )
+        let snap = DashboardSnapshot(
+            planName: "百炼",
+            provider: "bailian",
+            offline: false,
+            updatedAt: "",
+            quotaUsed: 0,
+            quotaTotal: 0,
+            tokens: .zero,
+            history: [],
+            agents: [],
+            models: [],
+            configSettings: cfg
+        )
+        let store = HookupStore(runtime: nil)
+        store.hydrateFromSnapshot(snap)
+        #expect(store.provider == "bailian")
+        #expect(store.accountId == "bailian_tp_1")
+        #expect(store.planScope == "token_plan")
+        #expect(store.accountPlanScope == "token_plan")
+
+        // Atomic updatePlanScope reset.
+        store.planId = "stale-plan"
+        store.diffLines = [HookupDiffLineModel(id: 0, kind: .added, text: "+ stale")]
+        store.updatePlanScope("coding_plan")
+        #expect(store.planScope == "coding_plan")
+        #expect(store.planId == nil)
+        #expect(store.diffLines.isEmpty)
+        #expect(store.keyPlaceholder == "sk-sp-...")
+
+        // P2-03: updateProvider clears envKey.
+        store.envKey = "DASHSCOPE_API_KEY"
+        store.updateProvider("volcengine")
+        #expect(store.envKey.isEmpty)
+        store.updatePlanScope("agent_plan_team")
+        #expect(store.isTeam)
+        #expect(store.baseUrl.contains("/api/plan"))
+
+        // P2-02: rollback disclosure carries concrete count and redacted paths.
+        store.lastAppliedTargets = ["claude", "openclaw"]
+        store.lastAppliedPaths = ["~/.claude/settings.json", "~/.openclaw/agents/main/agent/models.json"]
+        let rollback = store.confirmationSummary(for: .rollback)
+        #expect(rollback.message.contains("2 个"))
+        #expect(rollback.message.contains("~/.claude/settings.json"))
+        #expect(rollback.message.contains("~/.openclaw/agents/main/agent/models.json"))
+
+        // HIGH-2 & MEDIUM-2: preview honesty & OpenClaw main agent paths.
+        #expect(PreviewExporterH1.sampleSettingsSnapshot().updatedAt.isEmpty)
+        let diffText = PreviewExporterH1.sampleHookupDiffLines().map(\.text).joined(separator: "\n")
+        #expect(diffText.contains("agents/main/agent/auth-profiles.json"))
+        #expect(diffText.contains("agents/main/agent/models.json"))
+        #expect(!diffText.contains("openclaw.json"))
+        let confirmText = PreviewExporterH1.sampleConfirmDisclosure().message
+        #expect(confirmText.contains("agents/main/agent/{auth-profiles.json,models.json}"))
+        #expect(!confirmText.contains("openclaw.json"))
+
+        // P2-01 & LOW-2 source contracts.
+        let macosAppDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let compSrc = try String(contentsOf: macosAppDir.appendingPathComponent("Sources/TokenPlanMonitorApp/Components.swift"), encoding: .utf8)
+        #expect(compSrc.components(separatedBy: "@Environment(\\.isEnabled)").count - 1 >= 2)
+        let vaultSrc = try String(contentsOf: macosAppDir.appendingPathComponent("Sources/TokenPlanMonitorApp/SettingsVaultComponents.swift"), encoding: .utf8)
+        #expect(vaultSrc.contains("tokens.text.color.opacity(0.85)"))
+        let settingsSrc = try String(contentsOf: macosAppDir.appendingPathComponent("Sources/TokenPlanMonitorApp/SettingsView.swift"), encoding: .utf8)
+        #expect(!settingsSrc.contains("isOn: .constant(true)"))
+        #expect(settingsSrc.contains("已启用（系统策略）"))
+        let expSrc = try String(contentsOf: macosAppDir.appendingPathComponent("Sources/TokenPlanMonitorApp/PreviewExporterH1.swift"), encoding: .utf8)
+        #expect(!expSrc.contains("2026-12-30 09:30"))
+    }
 }

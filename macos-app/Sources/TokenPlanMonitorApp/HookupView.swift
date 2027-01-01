@@ -11,6 +11,14 @@ struct HookupPage: View {
     var previewDiffLines: [HookupDiffLineModel]? = nil
     var previewConfirmDisclosure: (title: String, message: String)? = nil
     var previewProbeBlockMessage: String? = nil
+    var previewProvider: String? = nil
+    var previewPlanScope: String? = nil
+    var previewModel: String? = nil
+    var previewBaseUrl: String? = nil
+    var previewKeyPoolHint: String? = nil
+    var previewKeyPlaceholder: String? = nil
+    var previewVaultSaved: Bool? = nil
+    var previewVaultSuffix: String? = nil
     @TPMTheme private var theme
     @StateObject private var store: HookupStore
     @State private var closedIDEsExpanded: Bool = false
@@ -25,7 +33,15 @@ struct HookupPage: View {
         preselectionRevision: Int = 0,
         previewDiffLines: [HookupDiffLineModel]? = nil,
         previewConfirmDisclosure: (title: String, message: String)? = nil,
-        previewProbeBlockMessage: String? = nil
+        previewProbeBlockMessage: String? = nil,
+        previewProvider: String? = nil,
+        previewPlanScope: String? = nil,
+        previewModel: String? = nil,
+        previewBaseUrl: String? = nil,
+        previewKeyPoolHint: String? = nil,
+        previewKeyPlaceholder: String? = nil,
+        previewVaultSaved: Bool? = nil,
+        previewVaultSuffix: String? = nil
     ) {
         self.snapshot = snapshot
         self.runtime = runtime
@@ -36,11 +52,49 @@ struct HookupPage: View {
         self.previewDiffLines = previewDiffLines
         self.previewConfirmDisclosure = previewConfirmDisclosure
         self.previewProbeBlockMessage = previewProbeBlockMessage
+        self.previewProvider = previewProvider
+        self.previewPlanScope = previewPlanScope
+        self.previewModel = previewModel
+        self.previewBaseUrl = previewBaseUrl
+        self.previewKeyPoolHint = previewKeyPoolHint
+        self.previewKeyPlaceholder = previewKeyPlaceholder
+        self.previewVaultSaved = previewVaultSaved
+        self.previewVaultSuffix = previewVaultSuffix
         let initialStore = HookupStore(
             runtime: runtime,
             previewMode: previewMode,
             forceZCodeRunning: previewMode && previewForceZCodeRunning
         )
+        initialStore.hydrateFromSnapshot(snapshot)
+        if let previewProvider {
+            let defaults = HookupTargets.defaultContext(for: previewProvider, scope: previewPlanScope)
+            initialStore.provider = previewProvider
+            initialStore.planScope = previewPlanScope ?? defaults.scope
+            initialStore.accountPlanScope = initialStore.planScope
+            initialStore.canonicalScopeSlug = initialStore.planScope
+            initialStore.accountId = defaults.accountId
+            initialStore.region = defaults.region
+            initialStore.model = previewModel ?? defaults.model
+            initialStore.baseUrl = previewBaseUrl ?? defaults.baseUrl
+            initialStore.keyPoolHint = previewKeyPoolHint ?? defaults.keyPoolHint
+            initialStore.keyPlaceholder = previewKeyPlaceholder ?? defaults.keyPlaceholder
+        } else {
+            if let previewPlanScope {
+                initialStore.planScope = previewPlanScope
+                initialStore.accountPlanScope = previewPlanScope
+                initialStore.canonicalScopeSlug = previewPlanScope
+            }
+            if let previewModel { initialStore.model = previewModel }
+            if let previewBaseUrl { initialStore.baseUrl = previewBaseUrl }
+            if let previewKeyPoolHint { initialStore.keyPoolHint = previewKeyPoolHint }
+            if let previewKeyPlaceholder { initialStore.keyPlaceholder = previewKeyPlaceholder }
+        }
+        if let previewVaultSaved {
+            initialStore.vaultSaved = previewVaultSaved
+            initialStore.keyVault.saved = previewVaultSaved
+            initialStore.vaultMaskedSuffix = previewVaultSaved ? previewVaultSuffix : nil
+            initialStore.keyVault.maskedSuffix = previewVaultSaved ? previewVaultSuffix : nil
+        }
         if let previewDiffLines {
             initialStore.diffLines = previewDiffLines
         }
@@ -135,10 +189,14 @@ struct HookupPage: View {
             Text(confirmMessage)
         }
         .onAppear {
+            store.hydrateFromSnapshot(snapshot)
             if !previewMode {
                 store.probeTargets()
             }
             store.applyPreselection(preselectedTargetIds)
+        }
+        .onChange(of: snapshot) { _, next in
+            store.hydrateFromSnapshot(next)
         }
         .onChange(of: preselectedTargetIds) { _, next in
             store.applyPreselection(next)
@@ -148,6 +206,10 @@ struct HookupPage: View {
         }
     }
 
+    private var subtitleColor: Color {
+        theme.mode == .standardDark ? RGBA(hex: "#B8C0CE").color : theme.tokens.sub.color
+    }
+
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("Agent 接入")
@@ -155,30 +217,22 @@ struct HookupPage: View {
                 .foregroundStyle(theme.tokens.text.color)
             Text("一键接入本地命令行工具")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(theme.tokens.sub.color)
+                .foregroundStyle(subtitleColor)
             Spacer(minLength: 4)
             Text("可写入 \(store.writableSelectedCount) / \(store.targets.count)")
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(theme.tokens.sub.color)
+                .foregroundStyle(subtitleColor)
         }
     }
 
     private var sourceCard: some View {
         CardContainer(theme: theme, padding: 12) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Text("套餐来源")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(theme.tokens.text.color)
-                    Spacer(minLength: 4)
-                    providerButton("volcengine", title: "火山方舟")
-                    providerButton("bailian", title: "阿里云百炼")
-                    providerButton("xiaomi_mimo", title: "小米 MiMo")
-                }
+                HookupSourceSelectorsView(store: store, theme: theme)
                 if store.mimoProviderSelected {
                     Text(HookupNotices.mimoDHM3SingleLine)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(theme.tokens.sub.color)
+                        .foregroundStyle(subtitleColor)
                         .lineLimit(1)
                 }
                 HStack(spacing: 8) {
@@ -200,24 +254,6 @@ struct HookupPage: View {
                 )
             }
         }
-    }
-
-    private func providerButton(_ value: String, title: String) -> some View {
-        let selected = store.provider == value
-        return Button {
-            store.updateProvider(value)
-        } label: {
-            Text(title)
-                .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? theme.tokens.buttonText.color : theme.tokens.text.color)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(selected ? theme.tokens.buttonFill.color : theme.tokens.well.color)
-                )
-        }
-        .buttonStyle(.plain)
     }
 
     private func labeledField(_ title: String, text: Binding<String>) -> some View {
@@ -458,7 +494,8 @@ struct HookupTargetCard: View {
         let blockedStyle = ZCodeBlockedCardTokens.style(for: theme.mode)
         let visualSelected = zcodeRunning ? false : selected
         let primaryText = zcodeRunning ? blockedStyle.text.color : theme.tokens.text.color
-        let secondaryText = zcodeRunning ? blockedStyle.text.color : theme.tokens.sub.color
+        let secondaryBase = theme.mode == .standardDark ? RGBA(hex: "#B8C0CE").color : theme.tokens.sub.color
+        let secondaryText = zcodeRunning ? blockedStyle.text.color : secondaryBase
         let fillColor = zcodeRunning ? blockedStyle.background.color : theme.tokens.card.color
         let borderColor: Color = zcodeRunning
             ? blockedStyle.border.color

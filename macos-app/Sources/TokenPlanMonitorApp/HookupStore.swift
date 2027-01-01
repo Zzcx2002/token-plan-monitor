@@ -29,6 +29,10 @@ final class HookupStore: ObservableObject {
     @Published var diffLines: [HookupDiffLineModel] = []
     @Published var skipProbeAuth: Bool = false
     @Published var pendingConfirmAction: HookupConfirmAction? = nil
+    @Published var configuredAccounts: [PlanAccountConfigModel] = []
+    @Published var lastAppliedTargets: [String] = []
+    @Published var lastAppliedPaths: [String] = []
+    private var hasHydratedFromSnapshot: Bool = false
     let keyVault = VaultKeyFieldModel()
     @Published var saveInferenceKey: Bool = true
     @Published var expandedDrawerId: String? = nil
@@ -96,30 +100,22 @@ final class HookupStore: ObservableObject {
     }
 
     static func defaultContext(for provider: String) -> (accountId: String, scope: String, region: String, model: String, baseUrl: String) {
-        switch provider {
-        case "bailian":
-            return ("default_bailian", "coding_plan", "cn-beijing", "qwen3-coder-plus", "https://coding.dashscope.aliyuncs.com/apps/anthropic")
-        case "xiaomi_mimo":
-            return ("default_xiaomi_mimo", "token_plan", "cn", "mimo-v2.6-pro", "https://token-plan-cn.xiaomimimo.com/anthropic")
-        default:
-            return ("default_volcengine", "coding_plan", "cn-beijing", "ark-code-latest", "https://ark.cn-beijing.volces.com/api/coding")
+        let ctx = HookupTargets.defaultContext(for: provider)
+        return (ctx.accountId, ctx.scope, ctx.region, ctx.model, ctx.baseUrl)
+    }
+
+    func hydrateFromSnapshot(_ snapshot: DashboardSnapshot) {
+        let accounts = snapshot.configSettings?.accounts ?? []
+        configuredAccounts = accounts
+        guard !previewMode, !accounts.isEmpty else { return }
+        if !hasHydratedFromSnapshot || !accounts.contains(where: { $0.accountId == accountId }) {
+            let preferred = accounts.first(where: { $0.enabled }) ?? accounts[0]
+            hasHydratedFromSnapshot = true
+            selectAccount(preferred, triggerResolve: runtime != nil)
         }
     }
 
-    /// Atomically resets all provider-scoped parameters and re-hydrates single-truth context from Rust.
-    func updateProvider(_ newValue: String) {
-        guard provider != newValue else { return }
-        let defaults = Self.defaultContext(for: newValue)
-        provider = newValue
-        planScope = defaults.scope
-        accountPlanScope = defaults.scope
-        canonicalScopeSlug = defaults.scope
-        isTeam = false
-        apiMode = ""
-        baseUrl = defaults.baseUrl
-        model = defaults.model
-        accountId = defaults.accountId
-        region = defaults.region
+    private func resetTransientState() {
         planId = nil
         previewEntries = []
         previewDisclosures = []
@@ -129,7 +125,78 @@ final class HookupStore: ObservableObject {
         lastError = nil
         resultBannerText = nil
         resolvedTargets = [:]
+    }
+
+    func selectAccount(_ account: PlanAccountConfigModel, triggerResolve: Bool = true) {
+        let defaults = HookupTargets.defaultContext(for: account.provider, scope: account.planScope)
+        if provider != account.provider {
+            envKey = ""
+        }
+        provider = account.provider
+        accountId = account.accountId
+        region = account.region.isEmpty ? defaults.region : account.region
+        accountPlanScope = account.planScope.isEmpty ? defaults.scope : account.planScope
+        let effScope = (account.planScope.isEmpty || account.planScope == "all") ? defaults.scope : account.planScope
+        planScope = effScope
+        canonicalScopeSlug = effScope
+        isTeam = effScope.hasSuffix("_team")
+        let scopedDefaults = HookupTargets.defaultContext(for: account.provider, scope: effScope)
+        apiMode = ""
+        baseUrl = scopedDefaults.baseUrl
+        model = scopedDefaults.model
+        keyPoolHint = scopedDefaults.keyPoolHint
+        keyPlaceholder = scopedDefaults.keyPlaceholder
+        resetTransientState()
+        keyVault.switchContext(to: "account:\(account.accountId):\(effScope)")
+        if triggerResolve && !previewMode {
+            resolveContext()
+        }
+    }
+
+    /// Atomically resets all provider-scoped parameters (including `envKey`) and re-hydrates context from Rust.
+    func updateProvider(_ newValue: String) {
+        guard provider != newValue else { return }
+        envKey = ""
+        if let matched = configuredAccounts.first(where: { $0.provider == newValue && $0.enabled })
+            ?? configuredAccounts.first(where: { $0.provider == newValue })
+        {
+            selectAccount(matched, triggerResolve: runtime != nil)
+            return
+        }
+        let defaults = HookupTargets.defaultContext(for: newValue)
+        provider = newValue
+        planScope = defaults.scope
+        accountPlanScope = defaults.scope
+        canonicalScopeSlug = defaults.scope
+        isTeam = defaults.scope.hasSuffix("_team")
+        apiMode = ""
+        baseUrl = defaults.baseUrl
+        model = defaults.model
+        accountId = defaults.accountId
+        region = defaults.region
+        keyPoolHint = defaults.keyPoolHint
+        keyPlaceholder = defaults.keyPlaceholder
+        resetTransientState()
         keyVault.switchContext(to: "provider:\(newValue)")
+        if !previewMode {
+            resolveContext()
+        }
+    }
+
+    /// Atomically switches `planScope` and resets preview/diff/probe/Vault state before re-resolving context.
+    func updatePlanScope(_ newScope: String) {
+        guard planScope != newScope else { return }
+        let defaults = HookupTargets.defaultContext(for: provider, scope: newScope)
+        planScope = newScope
+        canonicalScopeSlug = newScope
+        isTeam = newScope.hasSuffix("_team")
+        apiMode = ""
+        baseUrl = defaults.baseUrl
+        model = defaults.model
+        keyPoolHint = defaults.keyPoolHint
+        keyPlaceholder = defaults.keyPlaceholder
+        resetTransientState()
+        keyVault.switchContext(to: "scope:\(provider):\(newScope)")
         if !previewMode {
             resolveContext()
         }
@@ -425,152 +492,14 @@ final class HookupStore: ObservableObject {
     }
 
     func confirmationSummary(for action: HookupConfirmAction) -> (title: String, message: String, confirmLabel: String) {
-        switch action {
-        case .apply:
-            let paths = previewEntries.compactMap { $0["resolved_path"] as? String }
-                .map { HookupRedactor.redactPath($0, home: homeDirectory) }
-            let joined = paths.isEmpty ? "（未解析目标路径）" : paths.joined(separator: "\n")
-            return (
-                "确认写入 \(writableSelectedCount) 个 CLI 配置",
-                "1. 受影响 CLI 数量：\(writableSelectedCount) 个\n2. 目标路径（已脱敏）：\n\(joined)\n3. 备份策略：写入前自动生成 .bak.<时间戳> 备份（保留最近 5 份）",
-                "确认执行写入"
-            )
-        case .rollback:
-            return (
-                "确认回滚上次批量写入",
-                "1. 受影响 CLI 数量：最近一次写入日志中的全部目标\n2. 目标路径：按回滚日志逐项恢复\n3. 备份策略：保留现有自动备份副本，可再次复核",
-                "确认回滚"
-            )
-        case .restoreClaude:
-            let path = resolvedTargets["claude"]?.configPath ?? "~/.claude/settings.json"
-            let redacted = HookupRedactor.redactPath(path, home: homeDirectory)
-            return (
-                "确认恢复 Claude Code 默认配置",
-                "1. 受影响 CLI 数量：1 个（Claude Code）\n2. 目标路径（已脱敏）：\(redacted)\n3. 备份策略：恢复前自动备份当前配置",
-                "确认恢复默认"
-            )
-        }
-    }
-
-    @discardableResult
-    func previewBatch() -> Bool {
-        lastError = nil
-        resultBannerText = nil
-        if isFullBatchBlockedByZCode {
-            lastError = HookupNotices.zcodeBlockMessage
-            resultBannerText = HookupNotices.zcodeBlockMessage
-            resultBannerTone = "blocked"
-            planId = nil
-            return false
-        }
-        guard !writableSelectedIds.isEmpty else {
-            lastError = "请至少选择一个可写入的 CLI 目标"
-            return false
-        }
-        guard let runtime = runtime else {
-            lastError = "隔离运行时不可用"
-            return false
-        }
-        if resolvedTargets.isEmpty {
-            _ = resolveContext()
-        }
-        guard persistInferenceKeyIfNeeded() else { return false }
-        let command = HookupPayloadBuilder.previewCommand(payloadForSelection())
-        let response = runtime.dispatchJSON(command)
-        if (response["ok"] as? Bool) == true {
-            planId = response["plan_id"] as? String
-            previewEntries = (response["entries"] as? [[String: Any]]) ?? []
-            previewDisclosures = (response["disclosures"] as? [String]) ?? []
-            diffLines = Self.buildDiffLines(from: previewEntries, home: homeDirectory)
-            return true
-        }
-        lastError = HookupErrorText.clean(response["error_zh"] as? String) ?? "预览失败"
-        previewEntries = []
-        previewDisclosures = []
-        diffLines = []
-        planId = nil
-        return false
-    }
-
-    @discardableResult
-    func applyBatch() -> Bool {
-        lastError = nil
-        if isFullBatchBlockedByZCode {
-            lastError = HookupNotices.zcodeBlockMessage
-            resultBannerText = HookupNotices.zcodeBlockMessage
-            resultBannerTone = "blocked"
-            return false
-        }
-        guard let planId = planId, !planId.isEmpty else {
-            lastError = "请先执行配置预览并核对变更后再写入"
-            return false
-        }
-        guard !writableSelectedIds.isEmpty else {
-            lastError = "请至少选择一个可写入的 CLI 目标"
-            return false
-        }
-        guard let runtime = runtime else {
-            lastError = "隔离运行时不可用"
-            return false
-        }
-        if envKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !skipProbeAuth {
-            guard runProbeAuth() else { return false }
-        }
-        guard persistInferenceKeyIfNeeded() else { return false }
-        isApplying = true
-        defer { isApplying = false }
-        let response = runtime.dispatchJSON(HookupPayloadBuilder.applyCommand(planId: planId))
-        journalId = response["journal_id"] as? String
-        if (response["ok"] as? Bool) == true {
-            resultBannerText = "已按固定锁序写入所选 CLI 配置"
-            resultBannerTone = "ok"
-            return true
-        }
-        if (response["rolled_back"] as? Bool) == true {
-            resultBannerText = "写入失败，已自动逆序回滚"
-            resultBannerTone = "rolled_back"
-        } else {
-            resultBannerText = "写入未完成"
-            resultBannerTone = "error"
-        }
-        lastError = HookupErrorText.clean(response["error_zh"] as? String) ?? "写入失败"
-        return false
-    }
-
-    @discardableResult
-    func rollbackBatch() -> Bool {
-        guard canRollback, let runtime = runtime else { return false }
-        let response = runtime.dispatchJSON(
-            HookupPayloadBuilder.rollbackCommand(journalId: journalId)
+        HookupPayloadBuilder.confirmationSummary(
+            for: action,
+            writableSelectedCount: writableSelectedCount,
+            previewEntries: previewEntries,
+            lastAppliedTargets: lastAppliedTargets,
+            lastAppliedPaths: lastAppliedPaths,
+            resolvedTargets: resolvedTargets,
+            home: homeDirectory
         )
-        if (response["ok"] as? Bool) == true {
-            resultBannerText = "已逆序恢复批量写入前的配置"
-            resultBannerTone = "ok"
-            return true
-        }
-        lastError = HookupErrorText.clean(response["error_zh"] as? String) ?? "回滚失败"
-        return false
-    }
-
-    @discardableResult
-    func restoreClaude() -> Bool {
-        guard let runtime = runtime else { return false }
-        if resolvedTargets["claude"] == nil {
-            _ = resolveContext()
-        }
-        guard let settingsPath = resolvedTargets["claude"]?.configPath, !settingsPath.isEmpty else {
-            lastError = "未能解析 Claude 配置路径"
-            return false
-        }
-        let response = runtime.dispatchJSON(
-            HookupPayloadBuilder.claudeRestoreCommand(settingsPath: settingsPath)
-        )
-        if (response["ok"] as? Bool) == true {
-            resultBannerText = "已恢复 Claude 默认配置"
-            resultBannerTone = "ok"
-            return true
-        }
-        lastError = HookupErrorText.clean(response["error_zh"] as? String) ?? "恢复默认失败"
-        return false
     }
 }

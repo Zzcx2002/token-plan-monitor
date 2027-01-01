@@ -183,6 +183,92 @@ enum HookupTargets {
     static func target(id: String) -> HookupTargetModel? {
         ordered.first { $0.id == id }
     }
+
+    static func availablePlanScopes(for provider: String) -> [(slug: String, title: String)] {
+        switch provider {
+        case "volcengine":
+            return [
+                ("coding_plan", "Coding Plan"),
+                ("coding_plan_team", "Coding 企业席位"),
+                ("agent_plan", "Agent Plan"),
+                ("agent_plan_team", "Agent 企业席位")
+            ]
+        case "bailian":
+            return [
+                ("coding_plan", "Coding Plan"),
+                ("token_plan", "Token Plan")
+            ]
+        case "xiaomi_mimo":
+            return [("token_plan", "Token Plan")]
+        default:
+            return [("coding_plan", "Coding Plan")]
+        }
+    }
+
+    static func defaultContext(
+        for provider: String,
+        scope: String? = nil
+    ) -> (accountId: String, scope: String, region: String, model: String, baseUrl: String, keyPoolHint: String, keyPlaceholder: String) {
+        switch provider {
+        case "bailian":
+            let effScope = (scope == "token_plan") ? "token_plan" : "coding_plan"
+            if effScope == "token_plan" {
+                return (
+                    "default_bailian",
+                    "token_plan",
+                    "cn-beijing",
+                    "qwen3-coder-plus",
+                    "https://token-plan.dashscope.aliyuncs.com/apps/anthropic",
+                    "请填入阿里云百炼 Token Plan 专属密钥，避免混用 Coding Plan 或按量 Key。",
+                    "阿里云百炼 Token Plan 专属密钥"
+                )
+            }
+            return (
+                "default_bailian",
+                "coding_plan",
+                "cn-beijing",
+                "qwen3-coder-plus",
+                "https://coding.dashscope.aliyuncs.com/apps/anthropic",
+                "请使用百炼 Coding Plan 专属密钥（sk-sp-...），禁止混用按量或 Token Plan 密钥。",
+                "sk-sp-..."
+            )
+        case "xiaomi_mimo":
+            return (
+                "default_xiaomi_mimo",
+                "token_plan",
+                "cn",
+                "mimo-v2.6-pro",
+                "https://token-plan-cn.xiaomimimo.com/anthropic",
+                "小米 MiMo Token Plan 专属密钥池（tp- / ttp- / tpp-...），禁止混用监控 Key。",
+                "tp- / ttp- / tpp-..."
+            )
+        default:
+            let effScope: String = {
+                switch scope {
+                case "agent_plan", "agent_plan_team", "coding_plan_team": return scope!
+                default: return "coding_plan"
+                }
+            }()
+            let isAgent = effScope.hasPrefix("agent_plan")
+            let isTeam = effScope.hasSuffix("_team")
+            let base = isAgent
+                ? "https://ark.cn-beijing.volces.com/api/plan"
+                : "https://ark.cn-beijing.volces.com/api/coding"
+            let hint: String = {
+                if isAgent && isTeam { return "请填入火山方舟 Agent Plan 企业席位专属密钥，避免混用个人或按量 Key。" }
+                if isAgent { return "请填入火山方舟 Agent Plan 专属密钥，避免混用 Coding Plan 或按量 Key。" }
+                if isTeam { return "请填入火山方舟 Coding Plan 企业席位专属密钥，避免混用个人或按量 Key。" }
+                return "请填入对应套餐（Coding Plan）专属密钥，避免混用按量 Key。"
+            }()
+            let placeholder: String = {
+                if isAgent && isTeam { return "UUID / ARK Key（Agent Plan 企业席位专属密钥）" }
+                if isAgent { return "UUID / ARK Key（Agent Plan 专属密钥）" }
+                if isTeam { return "UUID / ARK Key（企业席位专属密钥）" }
+                return "UUID / ARK Key（方舟 API Key）"
+            }()
+            return ("default_volcengine", effScope, "cn-beijing", "ark-code-latest", base, hint, placeholder)
+        }
+    }
 }
 
 enum HookupGridMetrics {
@@ -414,6 +500,48 @@ enum HookupPayloadBuilder {
             }
         }
         return lines
+    }
+
+    static func confirmationSummary(
+        for action: HookupConfirmAction,
+        writableSelectedCount: Int,
+        previewEntries: [[String: Any]],
+        lastAppliedTargets: [String],
+        lastAppliedPaths: [String],
+        resolvedTargets: [String: ResolvedHookupTargetModel],
+        home: URL
+    ) -> (title: String, message: String, confirmLabel: String) {
+        switch action {
+        case .apply:
+            let paths = previewEntries.compactMap { $0["resolved_path"] as? String }
+                .map { HookupRedactor.redactPath($0, home: home) }
+            let joined = paths.isEmpty ? "（未解析目标路径）" : paths.joined(separator: "\n")
+            return (
+                "确认写入 \(writableSelectedCount) 个 CLI 配置",
+                "1. 受影响 CLI 数量：\(writableSelectedCount) 个\n2. 目标路径（已脱敏）：\n\(joined)\n3. 备份策略：写入前自动生成 .bak.<时间戳> 备份（保留最近 5 份）",
+                "确认执行写入"
+            )
+        case .rollback:
+            let countLabel = lastAppliedTargets.isEmpty
+                ? "最近一次写入日志中的全部目标"
+                : "\(lastAppliedTargets.count) 个（\(lastAppliedTargets.joined(separator: "、"))）"
+            let pathsLabel = lastAppliedPaths.isEmpty
+                ? "按回滚日志逐项恢复"
+                : "\n" + lastAppliedPaths.joined(separator: "\n")
+            return (
+                "确认回滚上次批量写入",
+                "1. 受影响 CLI 数量：\(countLabel)\n2. 目标路径（已脱敏）：\(pathsLabel)\n3. 备份策略：保留现有自动备份副本，可再次复核",
+                "确认回滚"
+            )
+        case .restoreClaude:
+            let path = resolvedTargets["claude"]?.configPath ?? "~/.claude/settings.json"
+            let redacted = HookupRedactor.redactPath(path, home: home)
+            return (
+                "确认恢复 Claude Code 默认配置",
+                "1. 受影响 CLI 数量：1 个（Claude Code）\n2. 目标路径（已脱敏）：\(redacted)\n3. 备份策略：恢复前自动备份当前配置",
+                "确认恢复默认"
+            )
+        }
     }
 
     static func previewCommand(_ payload: [String: Any]) -> [String: Any] {

@@ -67,11 +67,12 @@ enum PreviewExporterH1 {
             proxyRespectEnvProxy: true,
             rawDictionaryData: nil
         )
+        let updatedAtOverride: String? = nil
         return DashboardSnapshot(
             planName: "百炼 Coding",
             provider: "bailian",
             offline: false,
-            updatedAt: "2026-12-30 09:30",
+            updatedAt: updatedAtOverride ?? "",
             quotaUsed: 0,
             quotaTotal: 0,
             tokens: .zero,
@@ -104,18 +105,22 @@ enum PreviewExporterH1 {
     static func sampleHookupDiffLines() -> [HookupDiffLineModel] {
         [
             HookupDiffLineModel(id: 0, kind: .neutral, text: "[claude] 更新 ~/.claude/settings.json"),
-            HookupDiffLineModel(id: 1, kind: .neutral, text: "  - model = ark-code-prev"),
+            HookupDiffLineModel(id: 1, kind: .neutral, text: "  - model = qwen3-coder-prev"),
             HookupDiffLineModel(id: 2, kind: .added, text: "  + model = qwen3-coder-plus"),
             HookupDiffLineModel(id: 3, kind: .added, text: "  + base_url = https://coding.dashscope.aliyuncs.com/apps/anthropic"),
             HookupDiffLineModel(id: 4, kind: .added, text: "  + api_key = ****9f0e"),
-            HookupDiffLineModel(id: 5, kind: .neutral, text: "[openclaw] 更新 ~/.openclaw/openclaw.json")
+            HookupDiffLineModel(id: 5, kind: .neutral, text: "[openclaw] 更新 ~/.openclaw/agents/main/agent/auth-profiles.json"),
+            HookupDiffLineModel(id: 6, kind: .added, text: "  + api_key = ****9f0e"),
+            HookupDiffLineModel(id: 7, kind: .neutral, text: "[openclaw] 更新 ~/.openclaw/agents/main/agent/models.json"),
+            HookupDiffLineModel(id: 8, kind: .added, text: "  + base_url = https://coding.dashscope.aliyuncs.com/v1"),
+            HookupDiffLineModel(id: 9, kind: .added, text: "  + model = qwen3-coder-plus")
         ]
     }
 
     static func sampleConfirmDisclosure() -> (title: String, message: String) {
         (
             "确认写入 2 个 CLI 配置（3 项披露）",
-            "1. 受影响 CLI 数量：2 个（Claude Code、OpenClaw）\n2. 目标路径（已脱敏）：~/.claude/settings.json、~/.openclaw/openclaw.json\n3. 备份策略：写入前自动生成 .bak.<时间戳> 备份（保留最近 5 份）"
+            "1. 受影响 CLI 数量：2 个（Claude Code、OpenClaw）\n2. 目标路径（已脱敏）：~/.claude/settings.json、~/.openclaw/agents/main/agent/{auth-profiles.json,models.json}\n3. 备份策略：写入前自动生成 .bak.<时间戳> 备份（保留最近 5 份）"
         )
     }
 
@@ -194,12 +199,19 @@ enum PreviewExporterH1 {
                     preselectedTargetIds: ["claude", "openclaw", "zcode"],
                     previewDiffLines: diffLines,
                     previewConfirmDisclosure: confirm,
-                    previewProbeBlockMessage: sampleProbeBlockMessage
+                    previewProbeBlockMessage: sampleProbeBlockMessage,
+                    previewProvider: "bailian",
+                    previewPlanScope: "coding_plan",
+                    previewModel: "qwen3-coder-plus",
+                    previewBaseUrl: "https://coding.dashscope.aliyuncs.com/apps/anthropic",
+                    previewKeyPoolHint: "请使用百炼 Coding Plan 专属密钥（sk-sp-...），禁止混用按量或 Token Plan 密钥。",
+                    previewKeyPlaceholder: "sk-sp-...",
+                    previewVaultSaved: false
                 )
                 Spacer(minLength: 0)
             }
             .padding(18)
-            .frame(width: 960, height: 1120, alignment: .topLeading)
+            .frame(width: 960, height: 1240, alignment: .topLeading)
             .background(ResolvedTheme.fixed(mode).tokens.page.color)
             .environment(\.tpmOverrides, TPMEnvironmentOverrides(mode: mode))
             .environment(\.colorScheme, scheme)
@@ -208,7 +220,7 @@ enum PreviewExporterH1 {
                 directory: directory,
                 fileName: fileName,
                 view: view,
-                size: CGSize(width: 960, height: 1120),
+                size: CGSize(width: 960, height: 1240),
                 scale: 2,
                 opaque: true,
                 mode: mode.displayName,

@@ -110,6 +110,12 @@ struct BentoHeatmapView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
+            } else if cells.isEmpty {
+                SchemeACard(palette: palette, padding: 12) {
+                    Text("暂无活跃热力记录，产生请求或启用本地日志采集后将自动按日汇总。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.muted.color)
+                }
             }
         }
     }

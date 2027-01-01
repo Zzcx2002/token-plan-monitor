@@ -435,7 +435,7 @@ struct SettingsWindowView: View {
                         get: { vm.reduceMotionInApp },
                         set: { vm.updateReduceMotionInApp($0, runtime: runtime) }
                     ))
-                    Toggle("降低透明度时使用实色表面", isOn: .constant(true)).disabled(true)
+                    LabeledContent("降低透明度时使用实色表面", value: "已启用（系统策略）")
                     if let feedback = vm.prefsFeedback {
                         Text(feedback).font(.system(size: 10.5)).foregroundStyle(theme.tokens.sub.color)
                     }
