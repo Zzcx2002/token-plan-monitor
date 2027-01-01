@@ -11,15 +11,22 @@ struct IslandView: View {
     var forceStaticPhases: Bool = false
     var drawShadowInView: Bool = false
     var onOpenMainWindow: () -> Void = {}
+    var onCollapse: () -> Void = {}
 
-    private let islandTheme = ResolvedTheme.fixed(.standardDark, reduceTransparency: false)
     @StateObject private var clock = PhaseAnimationClock()
     @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.tpmOverrides) private var overrides
 
     private var increaseContrast: Bool {
-        colorSchemeContrast == .increased
+        overrides.mode == .hcDark
+            || overrides.mode == .hcLight
+            || colorSchemeContrast == .increased
             || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
+
+    private var islandTheme: ResolvedTheme {
+        ResolvedTheme.fixed(increaseContrast ? .hcDark : .standardDark, reduceTransparency: false)
     }
 
     private var motionReduced: Bool {
@@ -92,7 +99,10 @@ struct IslandView: View {
 
     var body: some View {
         let base = VStack(alignment: .leading, spacing: 0) {
-            Color.clear.frame(height: topInset)
+            Color.clear
+                .frame(height: topInset)
+                .contentShape(Rectangle())
+                .onTapGesture { onCollapse() }
             header
                 .frame(height: IslandExpandedMetrics.headerHeight)
             Spacer().frame(height: IslandExpandedMetrics.sectionGap)
@@ -132,16 +142,21 @@ struct IslandView: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            BrandIconView(id: "orca", size: 15, theme: islandTheme, island: true)
-            Text("Token Plan Monitor")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(RGBA(hex: "#F1F5F9").color)
-                .lineLimit(1)
+            HStack(spacing: 6) {
+                AppIconView(size: 16, dark: true, island: true)
+                Text("Token Plan Monitor")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(RGBA(hex: "#F1F5F9").color)
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { onCollapse() }
             if snapshot.resetPending {
                 ResetPendingPill(theme: islandTheme, height: 18, fontSize: 10)
-            } else if snapshot.isStale || snapshot.offline {
+            }
+            if snapshot.isStale || snapshot.offline {
                 CacheStatusPill(text: snapshot.cachePillLabel, theme: islandTheme, height: 18, fontSize: 10)
-            } else if !rows.isEmpty {
+            } else if !snapshot.resetPending && !rows.isEmpty {
                 let active = rows.filter { $0.agent.phase.isActive }.count
                 Text(active > 0 ? "\(active) 活跃" : "待命")
                     .font(.system(size: 10, weight: .medium).monospacedDigit())
@@ -155,8 +170,22 @@ struct IslandView: View {
                 Text("打开主窗")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(RGBA(hex: "#93C5FD").color)
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .tpmLinkPointer()
+            Button(action: onCollapse) {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(RGBA(hex: "#CBD5E1").color)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("收起灵动岛")
+            .accessibilityLabel("收起灵动岛")
             .tpmLinkPointer()
         }
     }
@@ -274,7 +303,7 @@ struct IslandView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(SemanticTokens.islandHairline.color, lineWidth: 1)
+                .strokeBorder(R10DTokens.islandFooterHairline(highContrast: increaseContrast).color, lineWidth: 1)
         )
     }
 }
@@ -290,12 +319,18 @@ struct IslandCollapsedPresentation: Equatable {
 /// Non-notch fallback: floating obsidian capsule docked 8pt under the screen top.
 struct IslandFloatingCapsuleView: View {
     let snapshot: DashboardSnapshot
-    private let islandTheme = ResolvedTheme.fixed(.standardDark, reduceTransparency: false)
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.tpmOverrides) private var overrides
 
     private var increaseContrast: Bool {
-        colorSchemeContrast == .increased
+        overrides.mode == .hcDark
+            || overrides.mode == .hcLight
+            || colorSchemeContrast == .increased
             || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
+
+    private var islandTheme: ResolvedTheme {
+        ResolvedTheme.fixed(increaseContrast ? .hcDark : .standardDark, reduceTransparency: false)
     }
 
     static func resolve(snapshot: DashboardSnapshot) -> IslandCollapsedPresentation {
@@ -364,14 +399,15 @@ struct IslandFloatingCapsuleView: View {
                     .lineLimit(1)
             }
             if let host = RemotePillMetrics.normalizedHost(state.lead?.remoteHost) {
-                RemotePillView(host: host, isDark: true, isHighContrast: false, compactSurface: true)
+                RemotePillView(host: host, isDark: true, isHighContrast: increaseContrast, compactSurface: true)
             }
             Spacer(minLength: 4)
             if snapshot.resetPending {
                 ResetPendingPill(theme: islandTheme, height: 18, fontSize: 10)
-            } else if snapshot.isStale || snapshot.offline {
+            }
+            if snapshot.isStale || snapshot.offline {
                 CacheStatusPill(text: snapshot.cachePillLabel, theme: islandTheme, height: 18, fontSize: 10)
-            } else {
+            } else if !snapshot.resetPending {
                 Text(state.statusLabel)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(statusColor(for: state.statusPhase))
@@ -389,6 +425,9 @@ struct IslandFloatingCapsuleView: View {
                 .strokeBorder(borderColor, lineWidth: borderWidth)
         )
         .help(state.accessibleLabel)
+        .contentShape(Capsule(style: .continuous))
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(state.accessibleLabel)
+        .accessibilityHint("点击展开灵动岛")
     }
 }

@@ -25,7 +25,9 @@ struct IslandNotchDormantView: View {
             }
         }
         .contentShape(Rectangle())
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel("macOS 灵动岛待命")
+        .accessibilityHint("点击展开灵动岛")
     }
 }
 
@@ -35,13 +37,19 @@ struct IslandNotchCompactView: View {
     let notch: ScreenNotchMetrics
     var forceStaticPhases: Bool = false
 
-    private let islandTheme = ResolvedTheme.fixed(.standardDark, reduceTransparency: false)
     @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.tpmOverrides) private var overrides
 
     private var increaseContrast: Bool {
-        colorSchemeContrast == .increased
+        overrides.mode == .hcDark
+            || overrides.mode == .hcLight
+            || colorSchemeContrast == .increased
             || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
+
+    private var islandTheme: ResolvedTheme {
+        ResolvedTheme.fixed(increaseContrast ? .hcDark : .standardDark, reduceTransparency: false)
     }
 
     private var motionReduced: Bool {
@@ -83,7 +91,9 @@ struct IslandNotchCompactView: View {
                 .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
         )
         .contentShape(Rectangle())
+        .accessibilityAddTraits(.isButton)
         .accessibilityLabel("macOS 灵动岛紧凑状态 \(pres.rightLabel)")
+        .accessibilityHint("点击展开灵动岛")
         .onReceive(
             NotificationCenter.default.publisher(
                 for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
@@ -169,10 +179,17 @@ struct LiveNotchIslandRootView: View {
     @ObservedObject var store: RuntimeStore
     @ObservedObject var stateMachine: IslandStateMachine
     let onOpenMainWindow: () -> Void
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    private var increaseContrast: Bool {
+        colorSchemeContrast == .increased
+            || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
 
     var body: some View {
         let notch = stateMachine.notchMetrics
         let snapshot = store.snapshot
+        let islandMode: TPMThemeMode = increaseContrast ? .hcDark : .standardDark
         Group {
             if notch.hasNotch {
                 switch stateMachine.visualState {
@@ -194,7 +211,8 @@ struct LiveNotchIslandRootView: View {
                         snapshot: snapshot,
                         hasNotch: true,
                         notchHeight: notch.notchHeight,
-                        onOpenMainWindow: onOpenMainWindow
+                        onOpenMainWindow: onOpenMainWindow,
+                        onCollapse: { stateMachine.handleClickToggle() }
                     )
                 }
             } else {
@@ -207,11 +225,12 @@ struct LiveNotchIslandRootView: View {
                         snapshot: snapshot,
                         hasNotch: false,
                         notchHeight: 0,
-                        onOpenMainWindow: onOpenMainWindow
+                        onOpenMainWindow: onOpenMainWindow,
+                        onCollapse: { stateMachine.handleClickToggle() }
                     )
                 }
             }
         }
-        .environment(\.tpmOverrides, TPMEnvironmentOverrides(mode: .standardDark))
+        .environment(\.tpmOverrides, TPMEnvironmentOverrides(mode: islandMode))
     }
 }

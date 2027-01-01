@@ -41,6 +41,7 @@ import Testing
         #expect(!snapshot.dispatchJSON.isEmpty)
         #expect(snapshot.cliHookExitCode >= 0)
         #expect(FileManager.default.fileExists(atPath: dataDir.path))
+        #expect(FileManager.default.fileExists(atPath: dataDir.appendingPathComponent("agent-state").path))
         #expect(TpmEventKind.allCases.map(\.rawValue) == [1, 2, 3, 4, 5])
         #expect(FFIBridge.productionSymbols.count == 14)
     }

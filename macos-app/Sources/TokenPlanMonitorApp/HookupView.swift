@@ -8,6 +8,7 @@ struct HookupPage: View {
     var previewForceZCodeRunning: Bool = true
     var preselectedTargetIds: [String]? = nil
     var preselectionRevision: Int = 0
+    var contentWidth: CGFloat? = nil
     var previewDiffLines: [HookupDiffLineModel]? = nil
     var previewConfirmDisclosure: (title: String, message: String)? = nil
     var previewProbeBlockMessage: String? = nil
@@ -22,6 +23,7 @@ struct HookupPage: View {
     @TPMTheme private var theme
     @StateObject private var store: HookupStore
     @State private var closedIDEsExpanded: Bool = false
+    @State private var copiedClosedIDEId: String? = nil
     @Environment(\.tpmPreviewRendering) private var previewRendering
 
     init(
@@ -31,6 +33,7 @@ struct HookupPage: View {
         previewForceZCodeRunning: Bool = true,
         preselectedTargetIds: [String]? = nil,
         preselectionRevision: Int = 0,
+        contentWidth: CGFloat? = nil,
         previewDiffLines: [HookupDiffLineModel]? = nil,
         previewConfirmDisclosure: (title: String, message: String)? = nil,
         previewProbeBlockMessage: String? = nil,
@@ -49,6 +52,7 @@ struct HookupPage: View {
         self.previewForceZCodeRunning = previewForceZCodeRunning
         self.preselectedTargetIds = preselectedTargetIds
         self.preselectionRevision = preselectionRevision
+        self.contentWidth = contentWidth
         self.previewDiffLines = previewDiffLines
         self.previewConfirmDisclosure = previewConfirmDisclosure
         self.previewProbeBlockMessage = previewProbeBlockMessage
@@ -104,6 +108,8 @@ struct HookupPage: View {
                 httpStatus: 401,
                 endpointProbed: nil,
                 latencyMs: 120,
+                errorKind: nil,
+                vaultErrorZh: nil,
                 messageZh: previewProbeBlockMessage
             )
         }
@@ -130,10 +136,13 @@ struct HookupPage: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             sourceCard
+            if let prefsWarn = store.prefsWarningZh, !prefsWarn.isEmpty {
+                HonestWarningBannerView(title: "配置读取提示", message: prefsWarn, theme: theme)
+            }
             if let probe = store.probeAuthResult, probe.isBlockingFailure {
                 HookupProbeBlockBanner(message: probe.messageZh, theme: theme)
             } else if let readErr = store.vaultReadError, !readErr.isEmpty {
-                HookupProbeBlockBanner(message: "凭据库读取失败：\(readErr)", theme: theme)
+                HonestWarningBannerView(title: "凭据库读取失败", message: readErr, theme: theme)
             }
             if store.zcodeRunning {
                 zcodeBlockBar
@@ -320,6 +329,14 @@ struct HookupPage: View {
         .accessibilityIdentifier("d39_hard_block_notice")
     }
 
+    private var targetGridColumns: [GridItem] {
+        if let contentWidth {
+            let count = HookupGridMetrics.columnCount(forWidth: max(240, contentWidth - 24))
+            return Array(repeating: GridItem(.flexible(), spacing: HookupGridMetrics.gridSpacing), count: count)
+        }
+        return [GridItem(.adaptive(minimum: 220), spacing: HookupGridMetrics.gridSpacing)]
+    }
+
     private var targetGrid: some View {
         CardContainer(theme: theme, padding: 12) {
             VStack(alignment: .leading, spacing: 8) {
@@ -332,33 +349,21 @@ struct HookupPage: View {
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(theme.tokens.sub.color)
                 }
-                GeometryReader { geo in
-                    let columns = HookupGridMetrics.columnCount(forWidth: geo.size.width)
-                    let items = Array(repeating: GridItem(.flexible(), spacing: HookupGridMetrics.gridSpacing), count: columns)
-                    LazyVGrid(columns: items, spacing: HookupGridMetrics.gridSpacing) {
-                        ForEach(store.targets) { target in
-                            HookupTargetCard(
-                                target: target,
-                                selected: store.isSelected(target.id),
-                                zcodeRunning: store.zcodeRunning && target.id == "zcode",
-                                drawerOpen: store.expandedDrawerId == target.id,
-                                theme: theme,
-                                onToggleSelect: { store.toggleSelection(target.id) },
-                                onToggleDrawer: { store.toggleDrawer(target.id) }
-                            )
-                        }
+                LazyVGrid(columns: targetGridColumns, spacing: HookupGridMetrics.gridSpacing) {
+                    ForEach(store.targets) { target in
+                        HookupTargetCard(
+                            target: target,
+                            selected: store.isSelected(target.id),
+                            zcodeRunning: store.zcodeRunning && target.id == "zcode",
+                            drawerOpen: store.expandedDrawerId == target.id,
+                            theme: theme,
+                            onToggleSelect: { store.toggleSelection(target.id) },
+                            onToggleDrawer: { store.toggleDrawer(target.id) }
+                        )
                     }
                 }
-                .frame(height: gridHeight)
             }
         }
-    }
-
-    private var gridHeight: CGFloat {
-        let columns = HookupGridMetrics.columnCount(forWidth: 760)
-        let rows = Int(ceil(Double(store.targets.count) / Double(columns)))
-        return CGFloat(rows) * HookupGridMetrics.cardHeight
-            + CGFloat(max(0, rows - 1)) * HookupGridMetrics.gridSpacing
     }
 
     private var actionBar: some View {
@@ -368,16 +373,19 @@ struct HookupPage: View {
             }
             .buttonStyle(SecondaryButtonStyle(theme: theme))
             .disabled(store.writableSelectedCount == 0 || store.isFullBatchBlockedByZCode)
+            .help(store.isFullBatchBlockedByZCode ? "ZCode 运行中已阻断整批写入" : "预览脱敏配置差异")
             Button("确认写入") {
                 store.pendingConfirmAction = .apply
             }
             .buttonStyle(PrimaryButtonStyle(theme: theme))
             .disabled(!store.canWriteBatch)
+            .help(store.canWriteBatch ? "按固定锁序写入所选配置" : "请先点击“预览配置变更”核对差异")
             Button("回滚上次写入") {
                 store.pendingConfirmAction = .rollback
             }
             .buttonStyle(SecondaryButtonStyle(theme: theme))
             .disabled(!store.canRollback)
+            .help(store.canRollback ? "恢复最近一次写入前的配置备份" : "暂无可回滚的写入日志")
             Button("恢复 Claude 默认") {
                 store.pendingConfirmAction = .restoreClaude
             }
@@ -442,26 +450,41 @@ struct HookupPage: View {
                         .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundStyle(theme.tokens.sub.color)
+                .frame(minHeight: 24)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("闭源 IDE 只读复制指引")
+            .accessibilityValue(closedIDEsExpanded ? "已展开" : "已折叠")
             if closedIDEsExpanded {
                 WellContainer(theme: theme, cornerRadius: 8, padding: 8) {
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(HookupTargets.closedIDEIDs, id: \.self) { id in
+                            let displayName = HookupClosedIDECatalog.displayName(for: id)
+                            let copied = copiedClosedIDEId == id
                             HStack(spacing: 6) {
                                 BrandIconView(id: id, size: 14, theme: theme)
-                                Text(id)
+                                Text(displayName)
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(theme.tokens.text.color)
                                 Spacer()
-                                Button("复制只读指引") {
+                                Button(copied ? "已复制" : "复制只读指引") {
+                                    let guidance = HookupClosedIDECatalog.guidanceText(
+                                        for: id, provider: store.provider, planScope: store.planScope,
+                                        baseUrl: store.baseUrl, model: store.model, keyPlaceholder: store.keyPlaceholder
+                                    )
                                     let pasteboard = NSPasteboard.general
                                     pasteboard.clearContents()
-                                    pasteboard.setString("只读复制指引：\(id)", forType: .string)
+                                    pasteboard.setString(guidance, forType: .string)
+                                    copiedClosedIDEId = id
                                 }
                                 .font(.system(size: 10, weight: .medium))
                                 .buttonStyle(.plain)
                                 .foregroundStyle(theme.tokens.link.color)
+                                .frame(minWidth: 24, minHeight: 24)
+                                .contentShape(Rectangle())
+                                .accessibilityLabel("复制 \(displayName) 只读指引")
+                                .accessibilityValue(copied ? "已复制到剪贴板" : "未复制")
                             }
                         }
                     }
@@ -478,94 +501,5 @@ struct HookupPage: View {
                 }
             }
         }
-    }
-}
-
-struct HookupTargetCard: View {
-    let target: HookupTargetModel
-    let selected: Bool
-    let zcodeRunning: Bool
-    let drawerOpen: Bool
-    let theme: ResolvedTheme
-    let onToggleSelect: () -> Void
-    let onToggleDrawer: () -> Void
-
-    var body: some View {
-        let blockedStyle = ZCodeBlockedCardTokens.style(for: theme.mode)
-        let visualSelected = zcodeRunning ? false : selected
-        let primaryText = zcodeRunning ? blockedStyle.text.color : theme.tokens.text.color
-        let secondaryBase = theme.mode == .standardDark ? RGBA(hex: "#B8C0CE").color : theme.tokens.sub.color
-        let secondaryText = zcodeRunning ? blockedStyle.text.color : secondaryBase
-        let fillColor = zcodeRunning ? blockedStyle.background.color : theme.tokens.card.color
-        let borderColor: Color = zcodeRunning
-            ? blockedStyle.border.color
-            : (visualSelected ? theme.tokens.accentNonText.color.opacity(0.75) : theme.tokens.cardBorder.color)
-
-        HStack(spacing: 8) {
-            Button(action: onToggleSelect) {
-                Image(systemName: visualSelected ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(
-                        zcodeRunning
-                            ? blockedStyle.text.color
-                            : (visualSelected ? theme.tokens.accentNonText.color : theme.tokens.sub.color)
-                    )
-            }
-            .buttonStyle(.plain)
-            .disabled(zcodeRunning)
-            .accessibilityLabel(target.displayName)
-            BrandIconView(id: target.brandIcon, size: 20, theme: theme)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Text(target.displayName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(primaryText)
-                        .lineLimit(1)
-                    if zcodeRunning {
-                        let zcodePill = R10CTokens.resetPendingPill(for: theme.mode)
-                        Text(ZCodeBlockedCardTokens.pillLabel)
-                            .font(.system(size: HookupGridMetrics.copyActionFontSize, weight: .semibold))
-                            .foregroundStyle(zcodePill.foreground.color)
-                            .padding(.horizontal, 5)
-                            .frame(height: 14)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(zcodePill.effectiveBackground.color)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .strokeBorder(
-                                        zcodePill.hasBorder ? zcodePill.foreground.color : Color.clear,
-                                        lineWidth: 1
-                                    )
-                            )
-                    }
-                }
-                Text(target.subtitle)
-                    .font(.system(size: HookupGridMetrics.subtitleFontSize, weight: .regular))
-                    .foregroundStyle(secondaryText)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            Button(action: onToggleDrawer) {
-                Image(systemName: drawerOpen ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(secondaryText)
-                    .frame(width: 22, height: 22)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("高级选项")
-        }
-        .padding(.horizontal, 10)
-        .frame(height: HookupGridMetrics.cardHeight)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(fillColor)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(borderColor, lineWidth: 1)
-        )
     }
 }

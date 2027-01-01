@@ -23,6 +23,10 @@ final class HookupStore: ObservableObject {
     @Published var keyPoolHint: String = "请填入对应套餐（Coding Plan）专属密钥，避免混用按量 Key。"
     @Published var keyPlaceholder: String = "UUID / ARK Key（方舟 API Key）"
     @Published var vaultReadError: String? = nil
+    @Published var prefsWarningZh: String? = nil
+    @Published var bailianCodingEndpoint: String = "cn"
+    @Published var quotaRegionHintZh: String? = nil
+    @Published var lastErrorKind: String? = nil
     @Published var resolvedTargets: [String: ResolvedHookupTargetModel] = [:]
     @Published var knownAllowlist: [String] = []
     @Published var probeAuthResult: HookupProbeAuthResult? = nil
@@ -33,6 +37,7 @@ final class HookupStore: ObservableObject {
     @Published var lastAppliedTargets: [String] = []
     @Published var lastAppliedPaths: [String] = []
     private var hasHydratedFromSnapshot: Bool = false
+    private var hasManualProviderOverride: Bool = false
     let keyVault = VaultKeyFieldModel()
     @Published var saveInferenceKey: Bool = true
     @Published var expandedDrawerId: String? = nil
@@ -107,7 +112,11 @@ final class HookupStore: ObservableObject {
     func hydrateFromSnapshot(_ snapshot: DashboardSnapshot) {
         let accounts = snapshot.configSettings?.accounts ?? []
         configuredAccounts = accounts
+        if let warn = snapshot.prefsWarningZh, !warn.isEmpty {
+            prefsWarningZh = warn
+        }
         guard !previewMode, !accounts.isEmpty else { return }
+        if hasManualProviderOverride { return }
         if !hasHydratedFromSnapshot || !accounts.contains(where: { $0.accountId == accountId }) {
             let preferred = accounts.first(where: { $0.enabled }) ?? accounts[0]
             hasHydratedFromSnapshot = true
@@ -123,11 +132,13 @@ final class HookupStore: ObservableObject {
         probeAuthResult = nil
         vaultReadError = nil
         lastError = nil
+        lastErrorKind = nil
         resultBannerText = nil
         resolvedTargets = [:]
     }
 
     func selectAccount(_ account: PlanAccountConfigModel, triggerResolve: Bool = true) {
+        hasManualProviderOverride = false
         let defaults = HookupTargets.defaultContext(for: account.provider, scope: account.planScope)
         if provider != account.provider {
             envKey = ""
@@ -163,6 +174,7 @@ final class HookupStore: ObservableObject {
             selectAccount(matched, triggerResolve: runtime != nil)
             return
         }
+        hasManualProviderOverride = true
         let defaults = HookupTargets.defaultContext(for: newValue)
         provider = newValue
         planScope = defaults.scope
@@ -183,15 +195,18 @@ final class HookupStore: ObservableObject {
         }
     }
 
-    /// Atomically switches `planScope` and resets preview/diff/probe/Vault state before re-resolving context.
+    /// Atomically switches `planScope` (clearing `envKey`) and resets preview/diff/probe/Vault state before re-resolving context.
     func updatePlanScope(_ newScope: String) {
         guard planScope != newScope else { return }
+        envKey = ""
         let defaults = HookupTargets.defaultContext(for: provider, scope: newScope)
         planScope = newScope
         canonicalScopeSlug = newScope
         isTeam = newScope.hasSuffix("_team")
         apiMode = ""
-        baseUrl = defaults.baseUrl
+        baseUrl = (provider == "bailian" && newScope == "coding_plan")
+            ? HookupPayloadBuilder.bailianCodingBaseUrl(endpoint: bailianCodingEndpoint)
+            : defaults.baseUrl
         model = defaults.model
         keyPoolHint = defaults.keyPoolHint
         keyPlaceholder = defaults.keyPlaceholder
@@ -199,6 +214,46 @@ final class HookupStore: ObservableObject {
         keyVault.switchContext(to: "scope:\(provider):\(newScope)")
         if !previewMode {
             resolveContext()
+        }
+    }
+
+    func loadHookupPrefs() {
+        guard let runtime else { return }
+        let parsed = HookupPayloadBuilder.parseHookupPrefs(
+            runtime.dispatchJSON(HookupPayloadBuilder.hookupPrefsGetCommand())
+        )
+        if parsed.ok {
+            bailianCodingEndpoint = parsed.bailianCodingEndpoint
+            quotaRegionHintZh = parsed.quotaRegionHintZh
+            if let warn = parsed.prefsWarningZh { prefsWarningZh = warn }
+        } else {
+            prefsWarningZh = parsed.prefsWarningZh ?? parsed.errorZh
+            lastErrorKind = parsed.errorKind
+        }
+    }
+
+    func updateBailianCodingEndpoint(_ endpoint: String) {
+        let norm = endpoint == "intl" ? "intl" : "cn"
+        guard bailianCodingEndpoint != norm || baseUrl != HookupPayloadBuilder.bailianCodingBaseUrl(endpoint: norm) else {
+            return
+        }
+        bailianCodingEndpoint = norm
+        baseUrl = HookupPayloadBuilder.bailianCodingBaseUrl(endpoint: norm)
+        quotaRegionHintZh = HookupPayloadBuilder.defaultBailianQuotaHintZh
+        resetTransientState()
+        if let runtime, !previewMode {
+            let parsed = HookupPayloadBuilder.parseHookupPrefs(
+                runtime.dispatchJSON(HookupPayloadBuilder.hookupPrefsSetCommand(bailianCodingEndpoint: norm))
+            )
+            if parsed.ok {
+                bailianCodingEndpoint = parsed.bailianCodingEndpoint
+                quotaRegionHintZh = parsed.quotaRegionHintZh
+                prefsWarningZh = parsed.prefsWarningZh
+            } else {
+                prefsWarningZh = parsed.prefsWarningZh ?? parsed.errorZh
+                lastErrorKind = parsed.errorKind
+            }
+            _ = resolveContext()
         }
     }
 
@@ -284,10 +339,19 @@ final class HookupStore: ObservableObject {
             region: region,
             isTeam: isTeam,
             cliTargets: orderedIds,
-            homeOverride: homeDirectory.path
+            homeOverride: homeDirectory.path,
+            bailianCodingEndpoint: (provider == "bailian" && planScope == "coding_plan") ? bailianCodingEndpoint : nil
         )
         let resp = runtime.dispatchJSON(cmd)
         guard let ctx = HookupPayloadBuilder.parseResolvedContext(resp) else {
+            lastErrorKind = resp["error_kind"] as? String
+            if let err = HookupErrorText.clean(resp["vault_error_zh"] as? String) {
+                vaultReadError = err
+                keyVault.errorZh = "凭据库读取失败：\(err)"
+            }
+            if let warn = HookupErrorText.clean(resp["prefs_warning_zh"] as? String) {
+                prefsWarningZh = warn
+            }
             if let err = HookupErrorText.clean(resp["error_zh"] as? String) {
                 lastError = err
             }
@@ -297,6 +361,13 @@ final class HookupStore: ObservableObject {
         keyPoolHint = ctx.keyPoolHint
         keyPlaceholder = ctx.keyPlaceholder
         knownAllowlist = ctx.knownAllowlist
+        if let ep = ctx.bailianCodingEndpoint, !ep.isEmpty {
+            bailianCodingEndpoint = ep
+        }
+        if let hint = ctx.quotaRegionHintZh, !hint.isEmpty {
+            quotaRegionHintZh = hint
+        }
+        prefsWarningZh = ctx.prefsWarningZh
         if !ctx.defaultModel.isEmpty && model.isEmpty {
             model = ctx.defaultModel
         }
@@ -313,9 +384,10 @@ final class HookupStore: ObservableObject {
                 apiMode = firstTarget.apiMode
             }
         }
-        // Strictly surface `vault_read_error` instead of folding it to unsaved.
-        vaultReadError = ctx.vaultReadError
-        if let err = ctx.vaultReadError, !err.isEmpty {
+        // Strictly surface `vault_error_zh` / `vault_read_error` instead of folding it to unsaved.
+        let effectiveVaultErr = ctx.vaultErrorZh ?? ctx.vaultReadError
+        vaultReadError = effectiveVaultErr
+        if let err = effectiveVaultErr, !err.isEmpty {
             keyVault.errorZh = "凭据库读取失败：\(err)"
         } else {
             vaultSaved = ctx.vaultSaved
@@ -332,6 +404,7 @@ final class HookupStore: ObservableObject {
             probeCompleted = true
             return
         }
+        loadHookupPrefs()
         _ = resolveContext()
         let zcodePath = resolvedTargets["zcode"]?.configPath
         let command = HookupPayloadBuilder.probeCommand(zcodeConfigPath: zcodePath)
@@ -477,6 +550,11 @@ final class HookupStore: ObservableObject {
         let resp = runtime.dispatchJSON(cmd)
         let parsed = HookupPayloadBuilder.parseProbeAuthResult(resp)
         probeAuthResult = parsed
+        lastErrorKind = parsed.errorKind
+        if let verr = parsed.vaultErrorZh, !verr.isEmpty {
+            vaultReadError = verr
+            keyVault.errorZh = "凭据库读取失败：\(verr)"
+        }
         if parsed.isBlockingFailure {
             lastError = parsed.messageZh
             resultBannerText = parsed.messageZh

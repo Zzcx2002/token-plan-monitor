@@ -131,8 +131,13 @@ struct SettingsAgentsInstalledView: View {
                         .foregroundStyle(palette.text.color)
                         .lineLimit(1)
                 }
+                .frame(minHeight: 24)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("启用监控 \(entry.label)")
+            .accessibilityValue(isEnabled ? "已启用" : "未启用")
+            .accessibilityAddTraits(isEnabled ? .isSelected : [])
             .tpmLinkPointer()
             Spacer(minLength: 4)
             slotPill(channel, colors: neutral, width: 56, mono: false)
@@ -144,9 +149,13 @@ struct SettingsAgentsInstalledView: View {
                         triggerUpdateAction(entry.agentId)
                     } label: {
                         slotPill(badge.label, colors: colors, width: 96, mono: false)
+                            .frame(minWidth: 24, minHeight: 24)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(badge.tooltip)
+                    .accessibilityLabel("\(entry.label) \(badge.label)")
+                    .accessibilityHint("点击执行手动更新指引")
                     .tpmLinkPointer()
                 } else {
                     slotPill(badge.label, colors: colors, width: 96, mono: false)
@@ -163,10 +172,12 @@ struct SettingsAgentsInstalledView: View {
                     Image(systemName: isLinkOnly ? "arrow.up.right.square" : "doc.on.doc")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.muted.color)
-                        .frame(width: 24, height: 24)
+                        .frame(minWidth: 24, minHeight: 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(isLinkOnly ? "点击打开并复制 Release 链接" : "点击复制官方更新命令（不静默升级）")
+                .accessibilityLabel(isLinkOnly ? "打开 \(entry.label) Release 链接" : "复制 \(entry.label) 更新命令")
                 .tpmLinkPointer()
             } else {
                 Color.clear.frame(width: 24, height: 24)
@@ -305,8 +316,12 @@ struct SettingsAgentsInstalledView: View {
                         .lineLimit(1)
                 }
                 .padding(.vertical, 4)
+                .frame(minHeight: 24)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("扩展 Agent、自定义进程与通用 Hook")
+            .accessibilityValue(extendedExpanded ? "已展开" : "已折叠")
             .tpmLinkPointer()
 
             if extendedExpanded {
@@ -330,9 +345,13 @@ struct SettingsAgentsInstalledView: View {
                                             .lineLimit(1)
                                         Spacer(minLength: 0)
                                     }
-                                    .frame(height: 26)
+                                    .frame(minHeight: 26)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("启用监控 \(entry.label)")
+                                .accessibilityValue(enabled ? "已启用" : "未启用")
+                                .accessibilityAddTraits(enabled ? .isSelected : [])
                                 .tpmLinkPointer()
                             }
                         }

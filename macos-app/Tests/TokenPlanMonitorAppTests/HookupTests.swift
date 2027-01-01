@@ -113,7 +113,7 @@ import Testing
         // proc_pidpath resolves to basename `zcode`).
         let zcodeSource = home.appendingPathComponent("zcode.c")
         let fakeZCode = home.appendingPathComponent("zcode")
-        let zcodeSourceText = "#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n"
+        let zcodeSourceText = "#include <unistd.h>\nint main(void) { char r = 'R'; (void)write(1, &r, 1); sleep(30); return 0; }\n"
         try Data(zcodeSourceText.utf8).write(to: zcodeSource)
         let compiler = Process()
         compiler.executableURL = URL(fileURLWithPath: "/usr/bin/cc")
@@ -121,10 +121,14 @@ import Testing
         try compiler.run()
         compiler.waitUntilExit()
         #expect(compiler.terminationStatus == 0, "cc failed to compile zcode helper")
+        let readyPipe = Pipe()
         let process = Process()
         process.executableURL = fakeZCode
         process.arguments = []
+        process.standardOutput = readyPipe
         try process.run()
+        let readyByte = readyPipe.fileHandleForReading.readData(ofLength: 1)
+        #expect(readyByte == Data("R".utf8), "zcode helper must emit readiness byte 'R' before probing")
         #expect(process.isRunning, "compiled zcode helper must stay running")
         // Registered after the top-level cleanup defer: LIFO ordering terminates
         // and reaps the child before `home` (holding the binary) is removed.

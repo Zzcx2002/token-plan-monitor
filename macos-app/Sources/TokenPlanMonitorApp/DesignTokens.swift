@@ -139,8 +139,7 @@ struct DesignTokens: Equatable {
                 cardBorder: RGBA(r255: 255, g255: 255, b255: 255, alpha: 0.09),
                 well: RGBA(hex: "#181A20"),
                 wellBorder: RGBA(hex: "#6F7788"),
-                hudSlot: RGBA(r255: 255, g255: 255, b255: 255, alpha: 0.08)
-                    .composited(over: RGBA(hex: "#18191D")),
+                hudSlot: RGBA(hex: "#1A1D24"),
                 rtFill: RGBA(hex: "#18191D"),
                 text: RGBA(hex: "#F2F4F8"),
                 sub: RGBA(hex: "#9BA3B4"),
@@ -154,7 +153,7 @@ struct DesignTokens: Equatable {
                 mode: mode,
                 page: RGBA(hex: "#EBEBF0"),
                 card: RGBA(hex: "#FFFFFF"),
-                cardBorder: RGBA(r255: 0, g255: 0, b255: 0, alpha: 0.45),
+                cardBorder: RGBA(hex: "#5E626E"),
                 well: RGBA(hex: "#F0F1F5"),
                 wellBorder: RGBA(hex: "#353840"),
                 hudSlot: RGBA(hex: "#FFFFFF"),
@@ -171,10 +170,10 @@ struct DesignTokens: Equatable {
                 mode: mode,
                 page: RGBA(hex: "#141416"),
                 card: RGBA(hex: "#1E1F24"),
-                cardBorder: RGBA(r255: 255, g255: 255, b255: 255, alpha: 0.42),
+                cardBorder: RGBA(hex: "#8E94A4"),
                 well: RGBA(hex: "#121317"),
                 wellBorder: RGBA(hex: "#9BA3B4"),
-                hudSlot: RGBA(hex: "#1E1F24"),
+                hudSlot: RGBA(hex: "#15161B"),
                 rtFill: RGBA(hex: "#0E0E10"),
                 text: RGBA(hex: "#FFFFFF"),
                 sub: RGBA(hex: "#CBD2DF"),
@@ -245,6 +244,39 @@ enum SemanticTokens {
         backgroundTint: RGBA(r255: 255, g255: 159, b255: 10, alpha: 0.16),
         hasBorder: false
     )
+
+    static let botBadgeHCLight = PillTokens(
+        foreground: RGBA(hex: "#064E49"),
+        backgroundBase: RGBA(hex: "#DDF3F1"),
+        backgroundTint: .clear,
+        hasBorder: true
+    )
+    static let botBadgeHCDark = PillTokens(
+        foreground: RGBA(hex: "#7CF4FF"),
+        backgroundBase: RGBA(hex: "#0F2A2E"),
+        backgroundTint: .clear,
+        hasBorder: true
+    )
+    static let offlinePillHCLight = PillTokens(
+        foreground: RGBA(hex: "#6B2F04"),
+        backgroundBase: RGBA(hex: "#FEF3C7"),
+        backgroundTint: .clear,
+        hasBorder: true
+    )
+    static let offlinePillHCDark = PillTokens(
+        foreground: RGBA(hex: "#FFD27D"),
+        backgroundBase: RGBA(hex: "#2A1E08"),
+        backgroundTint: .clear,
+        hasBorder: true
+    )
+    static func toolbarSlashColor(for mode: TPMThemeMode) -> RGBA {
+        switch mode {
+        case .standardLight: return RGBA(hex: "#525D70")
+        case .standardDark: return RGBA(hex: "#ABB6C9")
+        case .hcLight: return RGBA(hex: "#353840")
+        case .hcDark: return RGBA(hex: "#CFD6E4")
+        }
+    }
 
     static let waitingApprovalPillHCLight = PillTokens(
         foreground: RGBA(hex: "#783500"),
@@ -321,8 +353,22 @@ struct ResolvedTheme: Equatable {
         }
     }
 
-    var botBadge: PillTokens { isDark ? SemanticTokens.botBadgeDark : SemanticTokens.botBadgeLight }
-    var offlinePill: PillTokens { isDark ? SemanticTokens.offlinePillDark : SemanticTokens.offlinePillLight }
+    var botBadge: PillTokens {
+        switch mode {
+        case .standardLight: return SemanticTokens.botBadgeLight
+        case .standardDark: return SemanticTokens.botBadgeDark
+        case .hcLight: return SemanticTokens.botBadgeHCLight
+        case .hcDark: return SemanticTokens.botBadgeHCDark
+        }
+    }
+    var offlinePill: PillTokens {
+        switch mode {
+        case .standardLight: return SemanticTokens.offlinePillLight
+        case .standardDark: return SemanticTokens.offlinePillDark
+        case .hcLight: return SemanticTokens.offlinePillHCLight
+        case .hcDark: return SemanticTokens.offlinePillHCDark
+        }
+    }
     var waitingApprovalPill: PillTokens {
         switch mode {
         case .hcLight: return SemanticTokens.waitingApprovalPillHCLight
@@ -415,10 +461,10 @@ extension DesignTokens {
     /// Visible unfilled progress-bar track distinct from well/card surfaces in all 4 modes.
     var progressTrack: RGBA {
         switch mode {
-        case .standardLight: return RGBA(hex: "#DCE1E9")
-        case .standardDark: return RGBA(hex: "#363943")
-        case .hcLight: return RGBA(hex: "#C9D0DA")
-        case .hcDark: return RGBA(hex: "#343842")
+        case .standardLight: return RGBA(hex: "#8A92A3")
+        case .standardDark: return RGBA(hex: "#6E7687")
+        case .hcLight: return RGBA(hex: "#5E626E")
+        case .hcDark: return RGBA(hex: "#8E94A4")
         }
     }
 }

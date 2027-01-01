@@ -12,6 +12,15 @@ struct BentoHeatmapStats: Equatable {
     static let cellGap: CGFloat = 3
     static let beforeCollectionNote = "早于数据起始日的格子留空显示"
 
+    static func uncollectedStroke(isDark: Bool, isHighContrast: Bool) -> RGBA {
+        switch (isDark, isHighContrast) {
+        case (false, false): return RGBA(hex: "#8A92A3")
+        case (true, false): return RGBA(hex: "#6E7687")
+        case (false, true): return RGBA(hex: "#5E626E")
+        case (true, true): return RGBA(hex: "#9AA0B0")
+        }
+    }
+
     static func drawnCellCount(expanded: Bool) -> Int {
         expanded ? cols * rows : 0
     }
@@ -81,14 +90,21 @@ struct BentoHeatmapView: View {
                 Button {
                     expanded.toggle()
                 } label: {
+                    let hcLightToggle = palette.isHighContrast && !palette.isDark
+                    let fg = hcLightToggle
+                        ? RGBA(hex: "#062F7A").color
+                        : (isExpanded ? palette.accentLink.color : palette.text.color)
+                    let bg = hcLightToggle
+                        ? RGBA(hex: "#CAD3E5").color
+                        : (isExpanded ? palette.softTint.color : palette.wellInset.color)
                     Text(isExpanded ? "收起热力图" : "展开热力图")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(isExpanded ? palette.accentLink.color : palette.text.color)
+                        .foregroundStyle(fg)
                         .padding(.horizontal, 10)
                         .frame(height: 26)
                         .background(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(isExpanded ? palette.softTint.color : palette.wellInset.color)
+                                .fill(bg)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -100,6 +116,8 @@ struct BentoHeatmapView: View {
                 }
                 .buttonStyle(.plain)
                 .tpmLinkPointer()
+                .accessibilityLabel("近 12 周活跃热力图")
+                .accessibilityValue(isExpanded ? "已展开" : "已折叠")
             }
 
             if isExpanded {
@@ -139,9 +157,16 @@ struct BentoHeatmapView: View {
         }
     }
 
+    private var uncollectedStrokeColor: Color {
+        BentoHeatmapStats.uncollectedStroke(
+            isDark: palette.isDark,
+            isHighContrast: palette.isHighContrast
+        ).color
+    }
+
     private var placeholderOutline: some View {
         RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-            .stroke(palette.muted.color.opacity(0.45), style: StrokeStyle(lineWidth: 0.9, dash: [2, 2]))
+            .stroke(uncollectedStrokeColor, style: StrokeStyle(lineWidth: 0.9, dash: [2, 2]))
             .frame(width: BentoHeatmapStats.cellSize, height: BentoHeatmapStats.cellSize)
     }
 
@@ -166,7 +191,7 @@ struct BentoHeatmapView: View {
             if cell.tier == .beforeCollection {
                 RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                     .stroke(
-                        palette.muted.color.opacity(isHovered ? 1.0 : 0.55),
+                        uncollectedStrokeColor,
                         style: StrokeStyle(lineWidth: isHovered ? 1.2 : 0.9, dash: [2, 2])
                     )
             } else {

@@ -63,8 +63,6 @@ struct HookupDiffPreviewPanel: View {
             Group {
                 if previewRendering {
                     lineStack
-                        .frame(maxHeight: 180, alignment: .top)
-                        .clipped()
                 } else {
                     ScrollView {
                         lineStack
@@ -167,6 +165,9 @@ struct HookupSourceSelectorsView: View {
                 }
             }
             .accessibilityIdentifier("hookup_plan_scope_selector")
+            if store.provider == "bailian" && store.planScope == "coding_plan" {
+                BailianCodingEndpointSelectorView(store: store, theme: theme)
+            }
         }
     }
 
@@ -188,13 +189,17 @@ struct HookupSourceSelectorsView: View {
                         .foregroundStyle(selected ? theme.tokens.buttonText.color : theme.tokens.text.color)
                         .lineLimit(1)
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
+                        .frame(minHeight: 24)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(selected ? theme.tokens.buttonFill.color : theme.tokens.well.color)
                         )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("套餐范围 \(item.title)")
+                .accessibilityValue(selected ? "已选中" : "未选中")
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
     }
@@ -209,13 +214,17 @@ struct HookupSourceSelectorsView: View {
                 .foregroundStyle(selected ? theme.tokens.buttonText.color : theme.tokens.text.color)
                 .lineLimit(1)
                 .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .frame(minHeight: 24)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(selected ? theme.tokens.buttonFill.color : theme.tokens.well.color)
                 )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("套餐来源 \(title)")
+        .accessibilityValue(selected ? "已选中" : "未选中")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

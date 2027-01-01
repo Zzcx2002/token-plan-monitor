@@ -126,9 +126,14 @@ final class SettingsLiveViewModel: ObservableObject {
         }
         if let live = snapshot?.accounts.first(where: { $0.id == selectedPlanAccountId }) {
             let ctrl = vaultPool.planControlVault(for: live.id)
-            ctrl.saved = live.vaultSaved
-            ctrl.maskedSuffix = live.vaultMaskedSuffix
-            ctrl.akMaskedSuffix = live.vaultAkMaskedSuffix
+            if let vErr = live.vaultErrorZh, !vErr.isEmpty {
+                ctrl.errorZh = "凭据库读取失败：\(vErr)"
+            } else {
+                ctrl.saved = live.vaultSaved
+                ctrl.maskedSuffix = live.vaultMaskedSuffix
+                ctrl.akMaskedSuffix = live.vaultAkMaskedSuffix
+                ctrl.errorZh = nil
+            }
         }
         refreshPlanContext(runtime: runtime)
     }
@@ -150,8 +155,13 @@ final class SettingsLiveViewModel: ObservableObject {
         }
         if let status = snapshot?.metered?.vaultStatuses.first(where: { $0.accountId == selectedMeteredAccountId }) {
             let vault = vaultPool.meteredVault(for: status.accountId)
-            vault.saved = status.vaultSaved
-            vault.maskedSuffix = status.vaultMaskedSuffix
+            if let vErr = status.vaultErrorZh, !vErr.isEmpty {
+                vault.errorZh = "凭据库读取失败：\(vErr)"
+            } else {
+                vault.saved = status.vaultSaved
+                vault.maskedSuffix = status.vaultMaskedSuffix
+                vault.errorZh = nil
+            }
         }
     }
 
@@ -242,7 +252,8 @@ final class SettingsLiveViewModel: ObservableObject {
         if let placeholder = resp["key_placeholder"] as? String, !placeholder.isEmpty {
             planKeyPlaceholder = placeholder
         }
-        let readErr = resp["vault_read_error"] as? String
+        let readErr = HookupErrorText.clean(resp["vault_error_zh"] as? String)
+            ?? HookupErrorText.clean(resp["vault_read_error"] as? String)
         planVaultReadError = readErr
         let inf = activePlanInferenceVault()
         if let readErr, !readErr.isEmpty {
@@ -250,6 +261,7 @@ final class SettingsLiveViewModel: ObservableObject {
         } else {
             inf.saved = (resp["vault_saved"] as? Bool) ?? false
             inf.maskedSuffix = resp["vault_masked_suffix"] as? String
+            inf.errorZh = nil
         }
     }
 

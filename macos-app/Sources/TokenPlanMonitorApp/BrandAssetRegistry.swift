@@ -136,58 +136,9 @@ enum BrandAssetRegistry {
         OpenClawBackingTokens.iconDiameter(for: diameter)
     }
 
-    /// 18×18pt (`@2x` 36×36px) monochrome template status icon from the D-46 optical outline.
+    /// 18×18pt (`@2x` 36×36px) monochrome E-Glass template status icon.
     static func menuBarTemplateIcon() -> NSImage {
-        let pixels = 36
-        let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: pixels,
-            pixelsHigh: pixels,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        )
-        guard let rep = rep,
-              let context = NSGraphicsContext(bitmapImageRep: rep)?.cgContext
-        else {
-            return NSImage(size: NSSize(width: 18, height: 18))
-        }
-        context.clear(CGRect(x: 0, y: 0, width: pixels, height: pixels))
-        context.scaleBy(x: 2, y: 2)
-        context.setStrokeColor(NSColor.black.cgColor)
-        context.setFillColor(NSColor.black.cgColor)
-        context.setLineCap(.round)
-        context.setLineWidth(1.7)
-
-        let center = CGPoint(x: 9, y: 9)
-        let radius: CGFloat = 5.6
-        // Optical 270° gauge outline (D-46).
-        context.addArc(
-            center: center,
-            radius: radius,
-            startAngle: CGFloat.pi * 0.75,
-            endAngle: CGFloat.pi * 2.25,
-            clockwise: false
-        )
-        context.strokePath()
-        // "T" glyph.
-        context.setLineWidth(1.6)
-        context.move(to: CGPoint(x: 6.2, y: 9.4))
-        context.addLine(to: CGPoint(x: 11.8, y: 9.4))
-        context.move(to: CGPoint(x: 9, y: 9.4))
-        context.addLine(to: CGPoint(x: 9, y: 12.8))
-        context.strokePath()
-        // Six-o'clock optical dot.
-        context.fillEllipse(in: CGRect(x: 7.4, y: 2.2, width: 3.2, height: 3.2))
-
-        let image = NSImage(size: NSSize(width: 18, height: 18))
-        image.addRepresentation(rep)
-        image.isTemplate = true
-        return image
+        AppIconAssets.menuBarTemplateIcon18()
     }
 }
 
@@ -214,7 +165,7 @@ struct BrandIconView: View {
         ZStack {
             if usesOpenClawBacking {
                 Circle()
-                    .fill(OpenClawBackingTokens.backingColor.color)
+                    .fill(OpenClawBackingTokens.backingColor(highContrast: theme.isHighContrast).color)
                     .frame(width: backingDiameter, height: backingDiameter)
             }
             if let image = BrandAssetRegistry.iconImage(for: id, dark: darkSurface, island: island) {
@@ -230,5 +181,6 @@ struct BrandIconView: View {
             }
         }
         .frame(width: backingDiameter, height: backingDiameter)
+        .accessibilityHidden(true)
     }
 }

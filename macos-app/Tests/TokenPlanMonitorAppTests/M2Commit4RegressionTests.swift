@@ -229,6 +229,7 @@ import Testing
         let componentsSrc = try sourceText("Sources/TokenPlanMonitorApp/Components.swift")
         #expect(componentsSrc.contains("tokens.hasBorder ? (borderColor ?? tokens.foreground).color : Color.clear"))
         let hookupSrc = try sourceText("Sources/TokenPlanMonitorApp/HookupView.swift")
+            + "\n" + (try sourceText("Sources/TokenPlanMonitorApp/HookupH2Support.swift"))
         #expect(hookupSrc.contains("zcodePill.hasBorder ? zcodePill.foreground.color : Color.clear"))
 
         let hcSnap = PreviewM2Fixtures.overviewBentoSnapshot(palette: .hc)

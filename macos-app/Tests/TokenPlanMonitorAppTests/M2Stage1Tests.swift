@@ -58,7 +58,10 @@ import Testing
         let hookupSrc = try String(
             contentsOf: macosAppDir.appendingPathComponent("Sources/TokenPlanMonitorApp/HookupView.swift"),
             encoding: .utf8
-        )
+        ) + "\n" + (try String(
+            contentsOf: macosAppDir.appendingPathComponent("Sources/TokenPlanMonitorApp/HookupH2Support.swift"),
+            encoding: .utf8
+        ))
         #expect(!hookupSrc.contains(".opacity(0.35)"))
         #expect(hookupSrc.contains(".disabled(zcodeRunning)"))
         #expect(hookupSrc.contains("ZCodeBlockedCardTokens.pillLabel"))

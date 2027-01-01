@@ -26,7 +26,7 @@ enum AppCLIRouter {
         if tail.contains("--self-check") {
             return .selfCheck(skipVault: tail.contains("--skip-vault"))
         }
-        if tail.contains("--export-previews") || tail.contains("--export-previews-m2") {
+        if tail.contains("--export-previews") || tail.contains("--export-previews-m2") || tail.contains("--export-previews-h2") {
             return .exportPreviews
         }
         return .gui

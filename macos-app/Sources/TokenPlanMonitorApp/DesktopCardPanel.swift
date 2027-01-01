@@ -4,10 +4,13 @@ import SwiftUI
 
 enum DesktopCardMetrics {
     static let width: CGFloat = 384
-    static let height: CGFloat = 108
-    static let outerCornerRadius: CGFloat = 14
-    static let innerCornerRadius: CGFloat = 10
+    static let height: CGFloat = 118
+    static let outerCornerRadius: CGFloat = 16
+    static let innerCornerRadius: CGFloat = 12
     static let outerInset: CGFloat = 4
+    static let contentPadding: CGFloat = 6
+    static let hudSlotCornerRadius: CGFloat = 6
+    static let originDefaultsKey = "tpm.desktopCard.origin"
     static let cachePillHeight: CGFloat = 18
     static let resetPillHeight: CGFloat = 18
     static let phaseIconSize: CGFloat = 8.0
@@ -27,6 +30,9 @@ final class DesktopCardPanel: NSPanel {
 struct DesktopCardView: View {
     let snapshot: DashboardSnapshot
     var forceStaticPhases: Bool = false
+    var onOpenMainWindow: () -> Void = {}
+    var onOpenSettings: () -> Void = {}
+    var onHideCard: () -> Void = {}
     @TPMTheme private var theme
     @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
 
@@ -75,7 +81,7 @@ struct DesktopCardView: View {
                     agentFooter
                 }
             }
-            .padding(8)
+            .padding(DesktopCardMetrics.contentPadding)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(
                 RoundedRectangle(
@@ -94,6 +100,16 @@ struct DesktopCardView: View {
             .padding(DesktopCardMetrics.outerInset)
         }
         .frame(width: DesktopCardMetrics.width, height: DesktopCardMetrics.height)
+        .contentShape(RoundedRectangle(cornerRadius: DesktopCardMetrics.outerCornerRadius, style: .continuous))
+        .onTapGesture(count: 2) {
+            onOpenMainWindow()
+        }
+        .contextMenu {
+            Button("打开主窗口", action: onOpenMainWindow)
+            Button("打开设置…", action: onOpenSettings)
+            Divider()
+            Button("隐藏桌面悬浮卡", action: onHideCard)
+        }
         .onReceive(
             NotificationCenter.default.publisher(
                 for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
@@ -106,7 +122,7 @@ struct DesktopCardView: View {
     private var header: some View {
         let palette = SchemeAPalette.resolve(selected: snapshot.appearancePalette, theme: theme)
         return HStack(spacing: 6) {
-            BrandIconView(id: "orca", size: 15, theme: theme)
+            AppIconView(size: 16, dark: theme.isDark)
             Text("Token Plan Monitor")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(theme.tokens.text.color)
@@ -199,11 +215,11 @@ struct DesktopCardView: View {
         .padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: DesktopCardMetrics.hudSlotCornerRadius, style: .continuous)
                 .fill(theme.tokens.hudSlot.color)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: DesktopCardMetrics.hudSlotCornerRadius, style: .continuous)
                 .strokeBorder(theme.tokens.wellBorder.color, lineWidth: 1)
         )
     }
@@ -234,21 +250,52 @@ enum DesktopCardRowSelector {
 @MainActor
 private struct LiveDesktopCardRootView: View {
     @ObservedObject var store: RuntimeStore
+    let onOpenMainWindow: () -> Void
+    let onOpenSettings: () -> Void
+    let onHideCard: () -> Void
 
     var body: some View {
-        DesktopCardView(snapshot: store.snapshot)
+        DesktopCardView(
+            snapshot: store.snapshot,
+            onOpenMainWindow: onOpenMainWindow,
+            onOpenSettings: onOpenSettings,
+            onHideCard: onHideCard
+        )
     }
 }
 
 @MainActor
 final class DesktopCardController: NSWindowController {
     private var cancellables: Set<AnyCancellable> = []
+    private var moveObserver: NSObjectProtocol?
 
     var isCardVisible: Bool { window?.isVisible == true }
 
-    init(store: RuntimeStore) {
+    static func restoredOrigin(size: CGSize) -> CGPoint {
+        let fallback = CGPoint(x: 120, y: 120)
+        guard let raw = UserDefaults.standard.array(forKey: DesktopCardMetrics.originDefaultsKey) as? [Double],
+              raw.count == 2
+        else { return fallback }
+        let saved = CGPoint(x: raw[0], y: raw[1])
+        let rect = CGRect(origin: saved, size: size)
+        if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) {
+            return saved
+        }
+        return fallback
+    }
+
+    private func persistOrigin(_ origin: CGPoint) {
+        UserDefaults.standard.set([Double(origin.x), Double(origin.y)], forKey: DesktopCardMetrics.originDefaultsKey)
+    }
+
+    init(
+        store: RuntimeStore,
+        onOpenMainWindow: @escaping () -> Void = {},
+        onOpenSettings: @escaping () -> Void = {},
+        onHideCard: @escaping () -> Void = {}
+    ) {
         let size = CGSize(width: DesktopCardMetrics.width, height: DesktopCardMetrics.height)
-        let frame = CGRect(origin: CGPoint(x: 120, y: 120), size: size)
+        let frame = CGRect(origin: Self.restoredOrigin(size: size), size: size)
         let panel = DesktopCardPanel(
             contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -261,14 +308,31 @@ final class DesktopCardController: NSWindowController {
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = true
         panel.isFloatingPanel = true
+        panel.isMovableByWindowBackground = true
         panel.level = .floating
         panel.collectionBehavior = [
             .stationary, .canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle
         ]
-        let host = NSHostingView(rootView: LiveDesktopCardRootView(store: store))
+        let host = NSHostingView(
+            rootView: LiveDesktopCardRootView(
+                store: store,
+                onOpenMainWindow: onOpenMainWindow,
+                onOpenSettings: onOpenSettings,
+                onHideCard: onHideCard
+            )
+        )
         host.frame = CGRect(origin: .zero, size: size)
         panel.contentView = host
         super.init(window: panel)
+
+        moveObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didMoveNotification,
+            object: panel,
+            queue: .main
+        ) { [weak self, weak panel] _ in
+            guard let origin = panel?.frame.origin else { return }
+            Task { @MainActor in self?.persistOrigin(origin) }
+        }
 
         store.$snapshot
             .sink { [weak self] next in
@@ -277,9 +341,14 @@ final class DesktopCardController: NSWindowController {
             .store(in: &cancellables)
     }
 
-    init(snapshot: DashboardSnapshot) {
+    init(
+        snapshot: DashboardSnapshot,
+        onOpenMainWindow: @escaping () -> Void = {},
+        onOpenSettings: @escaping () -> Void = {},
+        onHideCard: @escaping () -> Void = {}
+    ) {
         let size = CGSize(width: DesktopCardMetrics.width, height: DesktopCardMetrics.height)
-        let frame = CGRect(origin: CGPoint(x: 120, y: 120), size: size)
+        let frame = CGRect(origin: Self.restoredOrigin(size: size), size: size)
         let panel = DesktopCardPanel(
             contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -292,6 +361,7 @@ final class DesktopCardController: NSWindowController {
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = true
         panel.isFloatingPanel = true
+        panel.isMovableByWindowBackground = true
         panel.level = .floating
         panel.collectionBehavior = [
             .stationary, .canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle
@@ -310,12 +380,23 @@ final class DesktopCardController: NSWindowController {
             reduceMotion: resolved.reduceMotion
         )
         let host = NSHostingView(
-            rootView: DesktopCardView(snapshot: snapshot)
-                .environment(\.tpmOverrides, overrides)
+            rootView: DesktopCardView(
+                snapshot: snapshot,
+                onOpenMainWindow: onOpenMainWindow,
+                onOpenSettings: onOpenSettings,
+                onHideCard: onHideCard
+            )
+            .environment(\.tpmOverrides, overrides)
         )
         host.frame = CGRect(origin: .zero, size: size)
         panel.contentView = host
         super.init(window: panel)
+    }
+
+    deinit {
+        if let moveObserver {
+            NotificationCenter.default.removeObserver(moveObserver)
+        }
     }
 
     required init?(coder: NSCoder) {

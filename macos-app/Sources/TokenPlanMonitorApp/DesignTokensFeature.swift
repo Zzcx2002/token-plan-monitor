@@ -10,7 +10,7 @@ struct SavedBadgeTokens: Equatable {
     let hasBorder: Bool
 
     var effectiveBackground: RGBA {
-        backgroundTint.composited(over: backgroundBase)
+        backgroundTint.alpha > 0 ? backgroundTint.composited(over: backgroundBase) : backgroundBase
     }
 }
 
@@ -238,15 +238,15 @@ enum VaultUXTokens {
         case .hcLight:
             return SavedBadgeTokens(
                 foreground: RGBA(hex: "#0D4F26"),
-                backgroundBase: RGBA(hex: "#FFFFFF"),
-                backgroundTint: RGBA(r255: 22, g255: 163, b255: 74, alpha: 0.12),
+                backgroundBase: RGBA(hex: "#E3F4E9"),
+                backgroundTint: .clear,
                 hasBorder: true
             )
         case .hcDark:
             return SavedBadgeTokens(
                 foreground: RGBA(hex: "#86EFAC"),
-                backgroundBase: RGBA(hex: "#1E1F24"),
-                backgroundTint: RGBA(r255: 48, g255: 209, b255: 88, alpha: 0.18),
+                backgroundBase: RGBA(hex: "#213E2D"),
+                backgroundTint: .clear,
                 hasBorder: true
             )
         }
@@ -335,7 +335,7 @@ struct StatusPillStyle: Equatable {
     let hasBorder: Bool
 
     var effectiveBackground: RGBA {
-        backgroundTint.composited(over: backgroundBase)
+        backgroundTint.alpha > 0 ? backgroundTint.composited(over: backgroundBase) : backgroundBase
     }
 }
 
@@ -424,6 +424,15 @@ enum R10DTokens {
     static let islandBotForeground = RGBA(hex: "#67E8F9")
     static let islandBotBackground = RGBA(hex: "#153438")
     static let islandElapsedInactive = RGBA(hex: "#8891A4")
+    static func islandElapsedInactive(highContrast: Bool) -> RGBA {
+        highContrast ? RGBA(hex: "#B8C0CE") : islandElapsedInactive
+    }
+    static func islandStatusError(highContrast: Bool) -> RGBA {
+        highContrast ? RGBA(hex: "#FF9B95") : PhaseIconSpec.errorDark
+    }
+    static func islandFooterHairline(highContrast: Bool) -> RGBA {
+        highContrast ? RGBA(hex: "#8E94A4") : SemanticTokens.islandHairline
+    }
     static let islandTokenWellBackground = RGBA(hex: "#0E1015")
     static let islandTokenWellText = RGBA(hex: "#D5D9E2")
     static let islandHairline = RGBA(r255: 255, g255: 255, b255: 255, alpha: 0.12)
@@ -457,6 +466,10 @@ enum R10DTokens {
 /// `M0 MEDIUM-1`: OpenClaw circular backing geometry on dark / obsidian surfaces.
 enum OpenClawBackingTokens {
     static let backingColor = RGBA(r255: 255, g255: 255, b255: 255, alpha: 0.35)
+    static let hcBackingColor = RGBA(hex: "#858A96")
+    static func backingColor(highContrast: Bool) -> RGBA {
+        highContrast ? hcBackingColor : backingColor
+    }
     static let iconScale: CGFloat = 0.80
     static let minDiameter: CGFloat = 20
     static let maxDiameter: CGFloat = 24

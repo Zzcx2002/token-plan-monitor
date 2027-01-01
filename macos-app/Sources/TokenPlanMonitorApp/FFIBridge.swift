@@ -500,7 +500,7 @@ enum FFIBridge {
         let selfCheck = runtime.selfCheckJSON(skipVault: !mockVault)
         selfCheckJSON = selfCheck
         cliHookRC = cliAgentHook(
-            args: ["--agent", "claude_code"],
+            args: ["--agent", "claude_code", "--data-dir", resolvedDir],
             stdin: "{\"session_id\":\"s1\",\"hook_event_name\":\"Stop\"}"
         )
         _ = runtime.clearCallback()

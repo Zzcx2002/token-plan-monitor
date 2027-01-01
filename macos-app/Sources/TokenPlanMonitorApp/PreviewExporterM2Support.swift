@@ -521,6 +521,35 @@ enum PreviewM2Fixtures {
             ok: true, agents: [], detectedHookupClis: hookupDetectedClis,
             spawnCount: 0, tierAUs: 0, tierBUs: 0, tierCUs: 0
         )
+        snap.configSettings = ConfigSettingsModel(
+            provider: "bailian",
+            region: "cn-beijing",
+            refreshMinutes: 15,
+            alert: AlertSettingsModel(enabled: true, thresholdPercent: 10, notifyOnReset: false),
+            accounts: [
+                PlanAccountConfigModel(
+                    accountId: "bailian_coding_1",
+                    provider: "bailian",
+                    region: "cn-beijing",
+                    label: "百炼 Coding 个人",
+                    enabled: true,
+                    planScope: "coding_plan",
+                    planTierOverride: "Pro"
+                ),
+                PlanAccountConfigModel(
+                    accountId: "volc_coding_1",
+                    provider: "volcengine",
+                    region: "cn-beijing",
+                    label: "方舟 Coding 个人",
+                    enabled: true,
+                    planScope: "coding_plan",
+                    planTierOverride: nil
+                )
+            ],
+            activeTargetId: "claude",
+            overviewMode: "all",
+            rawDictionaryData: nil
+        )
         return snap
     }
 }

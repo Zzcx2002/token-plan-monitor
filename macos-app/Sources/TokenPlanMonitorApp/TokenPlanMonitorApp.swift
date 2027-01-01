@@ -39,7 +39,22 @@ enum AppActivationPolicy {
             if !window.isVisible {
                 window.orderFront(nil)
             }
-            return false
+            if let previewH2Index = CommandLine.arguments.firstIndex(of: "--export-previews-h2") {
+            let outputPath = CommandLine.arguments.count > previewH2Index + 1
+                ? CommandLine.arguments[previewH2Index + 1]
+                : "/tmp/tpm_h2_preview"
+            do {
+                try PreviewExporterH2.exportAll(
+                    to: URL(fileURLWithPath: outputPath, isDirectory: true)
+                )
+                print("PREVIEW_H2_EXPORT_OK \(outputPath)")
+                exit(0)
+            } catch {
+                fputs("PREVIEW_H2_EXPORT_FAILED \(error)\n", stderr)
+                exit(1)
+            }
+        }
+        return false
         }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -136,7 +151,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainWindowController = MainWindowController(
             store: store,
             navState: nav,
-            onOpenSettings: { [weak self] in self?.showSettingsWindow() }
+            onOpenSettings: { [weak self] in self?.showSettingsWindow(tab: .plan) },
+            onOpenSettingsTab: { [weak self] tab in self?.showSettingsWindow(tab: tab) }
         )
         _ = mainWindowController?.showInteractive(noActivate: noActivate)
 
@@ -146,7 +162,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         notchController?.showNonActivating()
 
-        desktopCardController = DesktopCardController(store: store)
+        desktopCardController = DesktopCardController(
+            store: store,
+            onOpenMainWindow: { [weak self] in self?.showMainWindowInteractive() },
+            onOpenSettings: { [weak self] in self?.showSettingsWindow(tab: .plan) },
+            onHideCard: { [weak self] in self?.toggleDesktopCard() }
+        )
         desktopCardController?.syncVisibility(visible: snapshot.widgetVisible)
 
         statusItemController = MenuBarStatusItemController(
@@ -154,7 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             noTray: noTray,
             onOpenMainWindow: { [weak self] in self?.showMainWindowInteractive() },
             onToggleDesktopCard: { [weak self] in self?.toggleDesktopCard() },
-            onOpenSettings: { [weak self] in self?.showSettingsWindow() },
+            onOpenSettings: { [weak self] in self?.showSettingsWindow(tab: .plan) },
             onQuit: { NSApp.terminate(nil) }
         )
 
@@ -224,6 +245,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 exit(1)
             }
         }
+        if let previewH2Index = CommandLine.arguments.firstIndex(of: "--export-previews-h2") {
+            let outputPath = CommandLine.arguments.count > previewH2Index + 1
+                ? CommandLine.arguments[previewH2Index + 1]
+                : "/tmp/tpm_h2_preview"
+            do {
+                try PreviewExporterH2.exportAll(
+                    to: URL(fileURLWithPath: outputPath, isDirectory: true)
+                )
+                print("PREVIEW_H2_EXPORT_OK \(outputPath)")
+                exit(0)
+            } catch {
+                fputs("PREVIEW_H2_EXPORT_FAILED \(error)\n", stderr)
+                exit(1)
+            }
+        }
         return false
     }
 
@@ -271,7 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.windowsMenu = built.windowsMenu
     }
 
-    @objc func openSettings(_ sender: Any?) { showSettingsWindow() }
+    @objc func openSettings(_ sender: Any?) { showSettingsWindow(tab: .plan) }
     @objc func showMainWindow(_ sender: Any?) { showMainWindowInteractive() }
     @objc func toggleSidebar(_ sender: Any?) {
         NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: sender)
@@ -281,11 +317,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = mainWindowController?.showInteractive(noActivate: noActivateMode)
     }
 
-    private func showSettingsWindow() {
+    private func showSettingsWindow(tab: SettingsTab = .plan) {
         if settingsWindowController == nil, let store = runtimeStore {
             let nav = navState
             settingsWindowController = SettingsWindowController(
-                selectedTab: .plan,
+                selectedTab: tab,
                 store: store,
                 onPaletteChange: { nav?.selectedPalette = $0 },
                 onDensityChange: { nav?.selectedDensity = $0 },
@@ -294,6 +330,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self?.showMainWindowInteractive()
                 }
             )
+        } else {
+            settingsWindowController?.selectTab(tab)
         }
         _ = settingsWindowController?.showInteractive(noActivate: noActivateMode)
     }

@@ -51,6 +51,7 @@ enum FFIModelAdapter {
                 vaultSaved: vaultSaved,
                 vaultMaskedSuffix: suffix,
                 vaultAkMaskedSuffix: akSuffix,
+                vaultErrorZh: item["vault_error_zh"] as? String,
                 planName: item["plan_name"] as? String,
                 planTier: item["plan_tier"] as? String,
                 planTierSource: item["plan_tier_source"] as? String
@@ -202,7 +203,9 @@ enum FFIModelAdapter {
             tokenModelsByRange: tokenModelsByRange,
             widgetVisible: widgetVisible,
             widgetRawData: widgetRawData,
-            revision: revision
+            revision: revision,
+            vaultErrorZh: obj["vault_error_zh"] as? String,
+            prefsWarningZh: obj["prefs_warning_zh"] as? String
         )
     }
 

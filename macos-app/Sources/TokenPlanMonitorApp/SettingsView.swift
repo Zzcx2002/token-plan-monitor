@@ -6,6 +6,7 @@ struct SettingsWindowView: View {
     var previewMode: Bool = false
     var runtime: FFIBridge.Runtime? = nil
     var snapshot: DashboardSnapshot? = nil
+    var tabCoordinator: SettingsTabCoordinator? = nil
     var onPaletteChange: (DashboardPaletteKind) -> Void = { _ in }
     var onDensityChange: (DashboardDensityKind) -> Void = { _ in }
     var onBringToHookup: ([String]) -> Void = { _ in }
@@ -21,6 +22,7 @@ struct SettingsWindowView: View {
         previewMode: Bool = false,
         runtime: FFIBridge.Runtime? = nil,
         snapshot: DashboardSnapshot? = nil,
+        tabCoordinator: SettingsTabCoordinator? = nil,
         onPaletteChange: @escaping (DashboardPaletteKind) -> Void = { _ in },
         onDensityChange: @escaping (DashboardDensityKind) -> Void = { _ in },
         onBringToHookup: @escaping ([String]) -> Void = { _ in },
@@ -31,6 +33,7 @@ struct SettingsWindowView: View {
         self.previewMode = previewMode
         self.runtime = runtime
         self.snapshot = snapshot
+        self.tabCoordinator = tabCoordinator
         self.onPaletteChange = onPaletteChange
         self.onDensityChange = onDensityChange
         self.onBringToHookup = onBringToHookup
@@ -95,10 +98,21 @@ struct SettingsWindowView: View {
     var body: some View {
         VStack(spacing: 0) {
             tabBar
+            if let prefsWarn = snapshot?.prefsWarningZh, !prefsWarn.isEmpty {
+                HonestWarningBannerView(title: "配置读取提示", message: prefsWarn, theme: theme)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 6)
+            }
+            if let vaultErr = snapshot?.vaultErrorZh, !vaultErr.isEmpty {
+                HonestWarningBannerView(title: "凭据库读取失败", message: vaultErr, theme: theme)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 6)
+            }
             if previewMode { previewContent } else { tabContent }
         }
         .background(theme.tokens.page.color)
         .onAppear {
+            if let coord = tabCoordinator { selectedTab = coord.selectedTab }
             draftCenterToken = VaultDraftCenter.shared.register { vm.vaultPool.lockAndClearAll() }
         }
         .onDisappear {
@@ -107,35 +121,51 @@ struct SettingsWindowView: View {
                 draftCenterToken = nil
             }
         }
-        .onChange(of: selectedTab) { _, _ in vm.vaultPool.lockAndClearAll() }
+        .onChange(of: tabCoordinator?.selectedTab) { _, next in
+            if let next, next != selectedTab {
+                selectedTab = next
+            }
+        }
+        .onChange(of: selectedTab) { _, next in
+            if let coord = tabCoordinator, coord.selectedTab != next {
+                coord.selectedTab = next
+            }
+            vm.vaultPool.lockAndClearAll()
+        }
         .onChange(of: snapshot) { _, next in vm.hydrate(from: next, runtime: runtime) }
     }
 
     private var tabBar: some View {
         HStack(spacing: 8) {
             ForEach(SettingsTab.allCases) { tab in
+                let selected = selectedTab == tab
                 Button {
                     selectedTab = tab
+                    tabCoordinator?.selectedTab = tab
                     onTabChange(tab)
                 } label: {
                     Text(tab.title)
-                        .font(.system(size: 12, weight: selectedTab == tab ? .semibold : .regular))
-                        .foregroundStyle(selectedTab == tab ? theme.tokens.text.color : theme.tokens.sub.color)
+                        .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? theme.tokens.text.color : theme.tokens.sub.color)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
+                        .frame(minHeight: 28)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(selectedTab == tab ? theme.tokens.card.color : Color.clear)
+                                .fill(selected ? theme.tokens.card.color : Color.clear)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .strokeBorder(
-                                    selectedTab == tab ? theme.tokens.cardBorder.color : Color.clear,
+                                    selected ? theme.tokens.cardBorder.color : Color.clear,
                                     lineWidth: 1
                                 )
                         )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(tab.title)
+                .accessibilityValue(selected ? "当前标签页" : "未选中")
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Spacer()
         }
