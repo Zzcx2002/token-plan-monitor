@@ -69,7 +69,7 @@
 | 悬浮胶囊形态 | `Windows 悬浮胶囊`：桌面置顶胶囊浮窗（非硬件刘海界面） | `macOS 灵动岛`：菜单中名为「Agent 悬浮胶囊」的系统置顶浮窗面板（非硬件刘海界面） |
 | CLI 接入写入 | 9 款：Claude Code、Codex、Hermes、OpenClaw、OpenCode、Kimi、ZCode、MiniMax、Qwen | 仅 Claude Code（设置内 `Claude Code` 标签页）；`Agent` 设置页可只读复制部分闭源 IDE 配置片段 |
 | 凭据存储 | Windows 凭据管理器 | macOS 钥匙串 |
-| 开机自启 | 默认关闭，手动开启 | 默认关闭，手动开启 |
+| 开机自启 | 默认关闭，手动开启 | 不含 |
 
 macOS `v0.4.0` 范围依据对应发布标签源码核对，macOS 14+ 实机表现以真机为准。套餐档位刊例价（核对日期 `2026-11-19`）、百炼配额监控地域（北京）与 Coding Plan CLI 接入端点（支持国际站）的区别见[服务商与价格说明](docs/providers-and-pricing.md)；CLI 支持细节见 [CLI 接入指南](docs/cli-hookup.md)。
 

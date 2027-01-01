@@ -112,7 +112,7 @@ Claude Code 通过环境变量消费 Key，因此明文模式下写入后的 `se
 | 百炼 Token Plan | `token-plan.<region>.maas.aliyuncs.com` 或国际站 `token-plan.maas.qianwenaiapi.com` | `/apps/anthropic` | `/compatible-mode/v1` | 与 Coding Plan 域名互斥 |
 | 小米 MiMo Token Plan | `token-plan-cn.xiaomimimo.com`、`token-plan-sgp.xiaomimimo.com`、`token-plan-ams.xiaomimimo.com` | `/anthropic` | `/v1` | 集群须与套餐 Key 所属地域一致 |
 
-小米 MiMo 还允许在勾选确认后于官方域名下复用监控用的 `tp-…` 套餐 Key 进行接入；其余场景推理 Key 使用独立的接入凭据槽位保存（槽位命名见 [数据位置与卸载](data-and-uninstall.md#21-windows-凭据管理器槽位明细)）。
+所有套餐（含小米 MiMo）的 CLI 接入推理 Key 均需单独填写并保存至独立的分域接入凭据槽位，不支持复用监控用的控制面 AK/SK 或小米 MiMo 监控 `tp-…` Key 写入 CLI 配置（槽位命名见 [数据位置与卸载](data-and-uninstall.md#21-windows-凭据管理器槽位明细)）。
 
 ## 5. 订阅条款与合规提醒
 
