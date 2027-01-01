@@ -15,7 +15,6 @@ use crate::main_window::snapshot_hooks::{
 };
 use crate::main_window::tab_history::HistoryTabState;
 use crate::main_window::tab_overview::OverviewTabState;
-use crate::main_window::tab_tokens::chart_axis::format_display_cost_with_rate;
 use crate::main_window::tab_tokens::TokensTabState;
 use crate::state::{PlanAccountView, ViewState, WindowQuotaView};
 use crate::state_dashboard::{DashboardDensity, PaletteId};
@@ -171,10 +170,23 @@ fn scene_tokens_bento_usd_light(
     st.metered.currency_symbol = "¥".to_string();
     st.metered.usd_to_cny_rate = Some(Decimal::from(7));
     let ov = OverviewTabState::default();
+    let (hm_idx, date_lbl) = st
+        .m3
+        .as_ref()
+        .and_then(|m| {
+            m.dashboard
+                .heatmap
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, c)| c.total_tokens > 0 && c.ymd.0 > 0)
+                .map(|(i, c)| (i, format!("{:04}-{:02}-{:02}", c.ymd.0, c.ymd.1, c.ymd.2)))
+        })
+        .unwrap_or((0, "2026-12-30".to_string()));
     let tk = TokensTabState {
         currency_usd: true,
         heatmap_expanded: true,
-        hover_heatmap_idx: Some(0),
+        hover_heatmap_idx: Some(hm_idx),
         ..TokensTabState::default()
     };
     let mut hs = HistoryTabState::default();
@@ -182,25 +194,16 @@ fn scene_tokens_bento_usd_light(
         prefers_reduced_motion: true,
         ..SettingsState::default()
     };
-    let usd_cost =
-        format_display_cost_with_rate(Decimal::from(14), "¥", true, false, Some(Decimal::from(7)));
     let opts = SidebarSnapshotOpts {
-        hover_tooltip: Some((
-            vec![
-                "2026-12-30".to_string(),
-                format!("Token 120K · 花费 {usd_cost}"),
-            ],
-            420.0,
-            540.0,
-        )),
+        hover_tooltip_match: Some(date_lbl),
         ..SidebarSnapshotOpts::default()
     };
     render_main_window_snapshot_with_opts(
         MainSnapshotParams {
             state: &st,
             tab: MainTab::Tokens,
-            w_dp: 960.0,
-            h_dp: 760.0,
+            w_dp: 1120.0,
+            h_dp: 1080.0,
             dpi_pct: 100,
             scroll_y: 0.0,
             overview: &ov,

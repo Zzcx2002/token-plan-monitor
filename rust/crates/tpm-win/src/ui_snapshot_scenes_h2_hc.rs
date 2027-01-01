@@ -33,7 +33,7 @@ use crate::win32_sys::dwrite::TextRole;
 pub(super) fn scene_hc_light_controls_and_pills(
     renderer: &SharedRenderer,
 ) -> Result<RawSurfaceFrame, String> {
-    let (w, h, scale) = (960u32, 640u32, 1.0f32);
+    let (w, h, scale) = (960u32, 700u32, 1.0f32);
     let _guard = PaletteFrameGuard::enter(PaletteId::Hc);
     let pal = resolve_palette_preset(false, PaletteId::Hc);
     let soft = SoftMainTokens::resolve(false);
@@ -65,7 +65,7 @@ pub(super) fn scene_hc_light_controls_and_pills(
         24.0,
         54.0,
         912.0,
-        562.0,
+        622.0,
         12.0,
         hex_color(pal.card_top, 255),
     );
@@ -74,8 +74,28 @@ pub(super) fn scene_hc_light_controls_and_pills(
         24.0,
         54.0,
         912.0,
-        562.0,
+        622.0,
         12.0,
+        1.0,
+        rgba_color(soft.border),
+    );
+    // Matching 584dp sub-container framing the 560dp narrow collapsible header sample.
+    fill_rounded_rect(
+        &mut pm,
+        36.0,
+        64.0,
+        584.0,
+        50.0,
+        8.0,
+        hex_color(pal.surface, 255),
+    );
+    stroke_rounded_rect(
+        &mut pm,
+        36.0,
+        64.0,
+        584.0,
+        50.0,
+        8.0,
         1.0,
         rgba_color(soft.border),
     );
@@ -85,8 +105,8 @@ pub(super) fn scene_hc_light_controls_and_pills(
         &mut texts,
         &mut hits,
         "h2_hc_narrow_sec",
-        44.0,
-        72.0,
+        48.0,
+        70.0,
         560.0,
         "非常长的折叠标题用于验证窄屏自右向左预算分配不重叠",
         Some("摘要 12 项已启用"),
@@ -125,7 +145,7 @@ pub(super) fn scene_hc_light_controls_and_pills(
         &mut pm,
         580.0,
         124.0,
-        156.0,
+        148.0,
         30.0,
         8.0,
         hex_color(dis_bg, 255),
@@ -134,7 +154,7 @@ pub(super) fn scene_hc_light_controls_and_pills(
         &mut pm,
         580.0,
         124.0,
-        156.0,
+        148.0,
         30.0,
         8.0,
         1.0,
@@ -145,11 +165,41 @@ pub(super) fn scene_hc_light_controls_and_pills(
         "禁用主按钮",
         584.0,
         131.0,
-        148.0,
+        140.0,
         16.0,
         TextRole::BodyBold,
         11.0,
         dis_fg,
+    );
+    fill_rounded_rect(
+        &mut pm,
+        742.0,
+        124.0,
+        148.0,
+        30.0,
+        8.0,
+        hex_color(pal.card_top, 255),
+    );
+    stroke_rounded_rect(
+        &mut pm,
+        742.0,
+        124.0,
+        148.0,
+        30.0,
+        8.0,
+        1.0,
+        hex_color(pal.sec_btn_border, 255),
+    );
+    push_text_centered(
+        &mut texts,
+        "禁用次按钮",
+        746.0,
+        131.0,
+        140.0,
+        16.0,
+        TextRole::BodyBold,
+        11.0,
+        pal.sec_btn_disabled_fg,
     );
 
     let mut px = 44.0;
@@ -287,7 +337,28 @@ pub(super) fn scene_hc_light_controls_and_pills(
         None,
         0.0,
         0.0,
-        640.0,
+        700.0,
+        scale,
+        pal,
+    );
+    let _ = draw_vault_edit_field(
+        &mut pm,
+        &mut texts,
+        &mut hits,
+        &mut edits,
+        103,
+        "按量 API Key 占位符示例（HIG-20）",
+        "",
+        crate::main_window::settings::page_hookup_banners::metered_key_placeholder("deepseek"),
+        VaultEditMeta::default(),
+        44.0,
+        542.0,
+        540.0,
+        true,
+        None,
+        0.0,
+        0.0,
+        700.0,
         scale,
         pal,
     );
@@ -311,23 +382,31 @@ pub(super) fn scene_hc_dark_nonmain_surfaces(
     let (_, _, hover_f) = render_hover_snapshot(&st, renderer, 100)?;
     let (_, _, island_f) = render_island_snapshot(&st, renderer, true, true, false, 100)?;
 
-    let (w, h, scale) = (1040u32, 680u32, 1.0f32);
+    let top_y = 62u32;
+    let top_bottom = top_y + menu_f.height.max(isl_menu_f.height).max(hover_f.height);
+    let island_lbl_y = top_bottom + 24;
+    let island_y = island_lbl_y + 22;
+    let island_x = 24u32;
+    let tip_x = island_x + island_f.width + 40;
+    let w = 1040u32.max(640 + hover_f.width + 24);
+    let h = (island_y + island_f.height + 32).max(920);
+    let scale = 1.0f32;
     let mut backing = SurfaceBacking::new();
     let dib = backing.ensure_dib(w, h)?;
     let mut pm = dib_pixmap_mut(dib)?;
     fill_active_rect(&mut pm, w, h, (0x0B, 0x0C, 0x0F));
 
-    blit_bgra_over(&mut pm, &menu_f, 24, 58);
-    blit_bgra_over(&mut pm, &isl_menu_f, 340, 58);
-    blit_bgra_over(&mut pm, &hover_f, 640, 58);
-    blit_bgra_over(&mut pm, &island_f, 24, 430);
+    blit_bgra_over(&mut pm, &menu_f, 24, top_y);
+    blit_bgra_over(&mut pm, &isl_menu_f, 340, top_y);
+    blit_bgra_over(&mut pm, &hover_f, 640, top_y);
+    blit_bgra_over(&mut pm, &island_f, island_x, island_y);
 
     let mut rows: Vec<TextRow> = vec![
         (
             "HC_DARK 非主窗口实线边框（#8E94A4）与悬浮胶囊（#9AA0B0 / #14161B）".to_string(),
             24.0,
-            20.0,
-            980.0,
+            18.0,
+            (w - 48) as f32,
             TextRole::BodyBold,
             15.0,
             (0xFF, 0xFF, 0xFF),
@@ -361,9 +440,18 @@ pub(super) fn scene_hc_dark_nonmain_surfaces(
         ),
         (
             "展开态悬浮胶囊（E-Glass Deep + #9AA0B0）".to_string(),
-            24.0,
-            410.0,
+            island_x as f32,
+            island_lbl_y as f32,
             420.0,
+            TextRole::Body,
+            12.0,
+            (0xCF, 0xD6, 0xE4),
+        ),
+        (
+            "卡片工具提示".to_string(),
+            tip_x as f32,
+            island_lbl_y as f32,
+            300.0,
             TextRole::Body,
             12.0,
             (0xCF, 0xD6, 0xE4),
@@ -373,8 +461,8 @@ pub(super) fn scene_hc_dark_nonmain_surfaces(
         &mut pm,
         &mut rows,
         "HC_DARK 卡片工具提示（#1D1E24 / #8E94A4）",
-        680.0,
-        460.0,
+        (tip_x + 8) as f32,
+        (island_y + 44) as f32,
         w as f32,
         h as f32,
         0.0,

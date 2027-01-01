@@ -385,3 +385,52 @@ fn m7_m8_hig20_and_d4_p1_13_contracts() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn hig26_kpi_card3_usd_savings_never_truncates_at_960dp() -> Result<(), String> {
+    let _g = PaletteFrameGuard::enter(PaletteId::Blue);
+    let mut vs = (*fixture_m3_view_state(false)).clone();
+    vs.metered.currency_symbol = "¥".to_string();
+    vs.metered.usd_to_cny_rate = Some(Decimal::from(7));
+    if let Some(m3) = vs.m3.as_mut() {
+        let m = std::sync::Arc::make_mut(m3);
+        m.dashboard.windows[0].cache_saved_cost = Decimal::from(14);
+        m.dashboard.windows[0].dims.cache_read = 845_000;
+    }
+    let ts = TokensTabState {
+        currency_usd: true,
+        ..TokensTabState::default()
+    };
+    let mut pm = Pixmap::new(800, 320).ok_or("pm")?;
+    let (mut texts, mut hits) = (Vec::new(), Vec::new());
+    render_bento_tokens(
+        &mut pm.as_mut(),
+        &mut texts,
+        &mut hits,
+        &vs,
+        &ts,
+        BrandIconPool::global(),
+        false,
+        16.0,
+        16.0,
+        748.0,
+        0.0,
+        320.0,
+        1.0,
+        &LIGHT_PALETTE,
+    );
+    let sub = texts
+        .iter()
+        .find(|t| t.text.contains("读 ") && t.text.contains("省 "))
+        .ok_or("missing KPI card 3 compact savings subtitle at 960dp")?;
+    assert!(
+        sub.text.contains('$') && !sub.text.contains("...") && !sub.text.contains('…'),
+        "KPI card 3 USD savings truncated: {}",
+        sub.text
+    );
+    assert_eq!(
+        crate::main_window::bento_tokens_table::attribution_table_col_count(908.0),
+        9
+    );
+    Ok(())
+}

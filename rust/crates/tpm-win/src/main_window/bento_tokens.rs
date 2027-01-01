@@ -104,6 +104,7 @@ pub(crate) struct KpiTileData {
     pub delta: String,
     pub has_delta: bool,
     pub sub: String,
+    pub sub_compact: Option<String>,
     pub spark: MiniSparkline,
 }
 
@@ -284,6 +285,7 @@ pub(crate) fn build_kpi_tiles(
             delta: format_delta_label(d_tok),
             has_delta: d_tok.is_some(),
             sub: avg_tok_sub,
+            sub_compact: None,
             spark: spark_of(win.map(|w| w.spark_tokens), &trend_spark),
         },
         KpiTileData {
@@ -292,6 +294,7 @@ pub(crate) fn build_kpi_tiles(
             delta: format_delta_label(d_cost),
             has_delta: d_cost.is_some(),
             sub: cost_sub,
+            sub_compact: None,
             spark: spark_of(win.map(|w| w.spark_cost), &cost_spark_fallback),
         },
         KpiTileData {
@@ -304,6 +307,11 @@ pub(crate) fn build_kpi_tiles(
                 format_tokens_compact(dims_for_hit.cache_read),
                 fmt_cost(saved_cost)
             ),
+            sub_compact: Some(format!(
+                "读 {} · 省 {}",
+                format_tokens_compact(dims_for_hit.cache_read),
+                fmt_cost(saved_cost)
+            )),
             spark: spark_of(win.map(|w| w.spark_cache_hit), &cache_spark_fallback),
         },
         KpiTileData {
@@ -312,6 +320,7 @@ pub(crate) fn build_kpi_tiles(
             delta: format_delta_label(d_mod),
             has_delta: d_mod.is_some(),
             sub: active_sub,
+            sub_compact: None,
             spark: spark_of(win.map(|w| w.spark_activity), &trend_spark),
         },
     ]
