@@ -5,11 +5,16 @@
 
 use tiny_skia::Pixmap;
 
-use crate::render::app_icon::{draw_app_icon, AppIconStatus};
+use crate::render::app_icon::draw_tray_mono_t;
+#[cfg(test)]
+use crate::render::app_icon::AppIconStatus;
 use crate::state::ViewState;
 use crate::win32_sys::dynload::Hwnd;
 use crate::win32_sys::tray_extra::small_icon_size_px_for_tray;
-use crate::win32_sys::tray_sys::{create_hicon_from_rgba, Win32TrayHandle};
+use crate::win32_sys::tray_sys::{
+    create_hicon_from_rgba, read_system_apps_use_light_theme, read_system_taskbar_uses_light_theme,
+    Win32TrayHandle,
+};
 use crate::win32_sys::window::Win32Window;
 
 /// Build a dynamic UTF-16-safe (`<= 127` chars) tray tooltip covering plans and active Agents.
@@ -62,6 +67,7 @@ pub struct TraySurface {
     last_agent_badge: u8,
     last_tip: String,
     last_size_px: u32,
+    last_on_dark_surface: Option<bool>,
     update_count: u64,
 }
 
@@ -75,6 +81,7 @@ impl TraySurface {
             last_agent_badge: 0,
             last_tip: String::new(),
             last_size_px: 0,
+            last_on_dark_surface: None,
             update_count: 0,
         }
     }
@@ -96,10 +103,14 @@ impl TraySurface {
             0u8
         };
         let size_px = small_icon_size_px_for_tray(self.owner_hwnd, self.uid);
+        let on_dark_surface = !read_system_taskbar_uses_light_theme()
+            .or_else(read_system_apps_use_light_theme)
+            .unwrap_or(false);
         let icon_dirty = force
             || self.last_tone != tone
             || self.last_agent_badge != agent_badge
-            || self.last_size_px != size_px;
+            || self.last_size_px != size_px
+            || self.last_on_dark_surface != Some(on_dark_surface);
         if !icon_dirty {
             if self.last_tip != tip {
                 self.handle.update_tip(tip)?;
@@ -107,7 +118,7 @@ impl TraySurface {
             }
             return Ok(());
         }
-        let pm = render_tray_icon_pixmap_sized(tone, agent_badge, size_px)?;
+        let pm = render_tray_icon_pixmap_for_surface(size_px, on_dark_surface)?;
         let hicon = create_hicon_from_rgba(pm.data(), pm.width(), pm.height())?;
         let newly_added = self.handle.add_or_update(hicon, tip)?;
         if newly_added {
@@ -123,6 +134,7 @@ impl TraySurface {
         self.last_agent_badge = agent_badge;
         self.last_tip = tip.to_string();
         self.last_size_px = size_px;
+        self.last_on_dark_surface = Some(on_dark_surface);
         self.update_count = self.update_count.saturating_add(1);
         Ok(())
     }
@@ -149,11 +161,13 @@ impl TraySurface {
         self.last_tone.clear();
         self.last_tip.clear();
         self.last_size_px = 0;
+        self.last_on_dark_surface = None;
     }
 }
 
-/// Priority for the single 6 o'clock status dot:
+/// Priority for status tooltip / legacy matrix:
 /// `error` > `warning || WaitingApproval(2)` > `Running(1)` > `unconfigured` > `ok`.
+#[cfg(test)]
 pub(crate) fn tray_icon_status(tone: &str, agent_badge: u8) -> AppIconStatus {
     if tone == "error" {
         AppIconStatus::Error
@@ -168,28 +182,33 @@ pub(crate) fn tray_icon_status(tone: &str, agent_badge: u8) -> AppIconStatus {
     }
 }
 
-/// Render 32x32 premultiplied RGBA tray icon using the shared Obsidian Gauge renderer.
+/// Render DPI-sized premultiplied RGBA tray icon as pure mono `"T"` silhouette.
+pub fn render_tray_icon_pixmap_for_surface(
+    size_px: u32,
+    on_dark_surface: bool,
+) -> Result<Pixmap, String> {
+    let sz = size_px.clamp(16, 64);
+    let mut pm = Pixmap::new(sz, sz).ok_or_else(|| "tray Pixmap::new failed".to_string())?;
+    draw_tray_mono_t(&mut pm.as_mut(), 0.0, 0.0, sz as f32, on_dark_surface);
+    Ok(pm)
+}
+
+/// Render 32x32 premultiplied RGBA tray icon using the pure mono `"T"` silhouette.
 #[allow(dead_code)]
 pub fn render_tray_icon_pixmap(tone: &str, agent_badge: u8) -> Result<Pixmap, String> {
     render_tray_icon_pixmap_sized(tone, agent_badge, 32)
 }
 
-/// Render DPI-sized premultiplied RGBA tray icon with single 6 o'clock status dot.
+/// Render DPI-sized premultiplied RGBA tray icon adapting to Windows taskbar theme.
 pub fn render_tray_icon_pixmap_sized(
-    tone: &str,
-    agent_badge: u8,
+    _tone: &str,
+    _agent_badge: u8,
     size_px: u32,
 ) -> Result<Pixmap, String> {
-    let sz = size_px.clamp(16, 64);
-    let mut pm = Pixmap::new(sz, sz).ok_or_else(|| "tray Pixmap::new failed".to_string())?;
-    draw_app_icon(
-        &mut pm.as_mut(),
-        0.0,
-        0.0,
-        sz as f32,
-        tray_icon_status(tone, agent_badge),
-    );
-    Ok(pm)
+    let on_dark_surface = !read_system_taskbar_uses_light_theme()
+        .or_else(read_system_apps_use_light_theme)
+        .unwrap_or(false);
+    render_tray_icon_pixmap_for_surface(size_px, on_dark_surface)
 }
 
 #[cfg(test)]
@@ -245,57 +264,46 @@ mod tests {
     }
 
     #[test]
-    fn tray_dot_encodes_status_without_occluding_t() -> Result<(), String> {
-        let cases = [
-            ("error", 2u8, (0xFFu8, 0x45u8, 0x3Au8)),
-            ("warning", 1u8, (0xFF, 0x9F, 0x0A)),
-            ("ok", 2u8, (0xFF, 0x9F, 0x0A)),
-            ("ok", 1u8, (0x38, 0x98, 0xFF)),
-            ("unconfigured", 0u8, (0x8E, 0x8E, 0x93)),
-            ("ok", 0u8, (0x30, 0xD1, 0x58)),
-        ];
-        for sz in [16u32, 32u32] {
-            let mut ref_t: Option<(u8, u8, u8)> = None;
-            for (tone, badge, exp) in cases {
-                let pm = render_tray_icon_pixmap_sized(tone, badge, sz)?;
-                let (tx, ty, dx, dy) = if sz <= 26 {
-                    let u = sz as f32 / 16.0;
-                    (
-                        (8.0 * u) as u32,
-                        (8.0 * u) as u32,
-                        (8.0 * u) as u32,
-                        (12.1 * u) as u32,
-                    )
-                } else {
-                    let u = sz as f32 / 1024.0;
-                    (
-                        (512.0 * u) as u32,
-                        (520.0 * u) as u32,
-                        (512.0 * u) as u32,
-                        (748.0 * u) as u32,
-                    )
-                };
-                let t = pm.pixel(tx, ty).ok_or("missing T pixel")?;
-                let t_rgb = (t.red(), t.green(), t.blue());
-                if sz <= 26 {
-                    assert!(t_rgb.0 >= 190 && t_rgb.1 >= 190 && t_rgb.2 >= 190);
-                } else {
-                    assert_eq!(t_rgb, (0xF8, 0xFA, 0xFC));
+    fn tray_mono_t_renders_clean_light_and_dark_silhouettes_without_dots() -> Result<(), String> {
+        for sz in [16u32, 20, 24, 32] {
+            for (on_dark, exp) in [
+                (false, (0x14u8, 0x16u8, 0x1Bu8)),
+                (true, (0xF4, 0xF6, 0xFA)),
+            ] {
+                let pm = render_tray_icon_pixmap_for_surface(sz, on_dark)?;
+                for i in 0..sz {
+                    assert_eq!(pm.pixel(i, 0).map(|p| p.alpha()), Some(0), "sz={sz} top");
+                    assert_eq!(
+                        pm.pixel(i, sz - 1).map(|p| p.alpha()),
+                        Some(0),
+                        "sz={sz} bot"
+                    );
+                    assert_eq!(pm.pixel(0, i).map(|p| p.alpha()), Some(0), "sz={sz} left");
+                    assert_eq!(
+                        pm.pixel(sz - 1, i).map(|p| p.alpha()),
+                        Some(0),
+                        "sz={sz} right"
+                    );
                 }
-                if let Some(prev) = ref_t {
-                    assert_eq!(t_rgb, prev);
-                } else {
-                    ref_t = Some(t_rgb);
-                }
-                let d = pm.pixel(dx, dy).ok_or("missing dot pixel")?;
-                assert!(
-                    (i16::from(d.red()) - i16::from(exp.0)).abs() <= 20
-                        && (i16::from(d.green()) - i16::from(exp.1)).abs() <= 20
-                        && (i16::from(d.blue()) - i16::from(exp.2)).abs() <= 20,
-                    "sz={sz} tone={tone} badge={badge} got=({},{},{}) exp~={exp:?}",
-                    d.red(),
-                    d.green(),
-                    d.blue()
+                let mid = sz / 2;
+                let t = pm.pixel(mid, mid).ok_or("missing T pixel")?;
+                assert_eq!(
+                    (t.red(), t.green(), t.blue(), t.alpha()),
+                    (exp.0, exp.1, exp.2, 255),
+                    "sz={sz} on_dark={on_dark}"
+                );
+                let corner_x = (2.0 * sz as f32 / 16.0).floor() as u32;
+                let corner_y = (13.0 * sz as f32 / 16.0).floor() as u32;
+                assert_eq!(
+                    pm.pixel(corner_x, corner_y).map(|p| p.alpha()),
+                    Some(0),
+                    "sz={sz} unexpected frame/dot at ({corner_x},{corner_y})"
+                );
+                let right_x = sz - 1 - corner_x;
+                assert_eq!(
+                    pm.pixel(right_x, corner_y).map(|p| p.alpha()),
+                    Some(0),
+                    "sz={sz} unexpected dot at ({right_x},{corner_y})"
                 );
             }
         }

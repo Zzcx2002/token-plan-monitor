@@ -6,13 +6,10 @@ use std::fs;
 use std::path::Path;
 
 use tiny_skia::{Color, Pixmap};
-use tpm_core::presentation::tokens::{
-    OBSIDIAN_GAUGE_BEVEL_TOP_RGBA, OBSIDIAN_GAUGE_BODY_TOP, OBSIDIAN_GAUGE_GLYPH,
-    OBSIDIAN_GAUGE_OPTICAL_ARC, SIDEBAR_DARK_BG, SIDEBAR_LIGHT_BG,
-};
+use tpm_core::presentation::tokens::{SIDEBAR_DARK_BG, SIDEBAR_LIGHT_BG};
 use tpm_core::presentation::DARK_PALETTE;
 
-use super::gate_r10_tests::{blend_over, cr, hex_rgb};
+use super::gate_r10_tests::{cr, hex_rgb};
 
 #[path = "gate_r10_p12_tests.rs"]
 mod p12_tests;
@@ -25,7 +22,9 @@ use crate::main_window::tab_history::{render_history_tab, HistoryTabState};
 use crate::main_window::tab_overview::{render_overview_tab_with_pulse, OverviewTabState};
 use crate::main_window::tab_tokens::{render_tokens_tab_with_pulse, TokensTabState};
 use crate::main_window::tokens_kpi::render_token_kpis;
-use crate::render::app_icon::{app_icon_bevel_stroke_px, draw_app_icon, AppIconStatus};
+use crate::render::app_icon::{
+    draw_app_icon, draw_app_icon_variant, draw_tray_mono_t, AppIconStatus, AppIconVariant,
+};
 use crate::render::brand_icons::{BrandIconPool, DARK_PAIR_IDS};
 use crate::render::menu_icons::optical_stroke_w;
 use crate::state::{fixture_m3_view_state, AgentPhase, CardPlanMode, CardStyle, CardTabMode};
@@ -456,48 +455,67 @@ fn gate_r10_4_icon_and_brand_gates() -> Result<(), String> {
     for rel in [
         "assets/brand/app_icon_master.svg",
         "assets/brand/app_icon_optical_16.svg",
-        "scripts/generate_app_icon.py",
-        "rust/crates/tpm-core/src/presentation/tokens.rs",
         "rust/crates/tpm-win/src/render/app_icon.rs",
-        "rust/crates/tpm-win/src/render/surface_tokens.rs",
     ] {
         let s = fs::read_to_string(root.join(rel)).map_err(|e| e.to_string())?;
+        let low = s.to_ascii_lowercase();
         assert!(
-            !s.contains("#7E8799") && !s.contains("feDropShadow"),
+            !low.contains("#7e8799") && !low.contains("fedropshadow"),
             "{rel}"
         );
+        if rel.ends_with(".svg") {
+            assert!(
+                !low.contains("stroke=")
+                    && !low.contains("radialgradient")
+                    && !low.contains("<filter")
+                    && !low.contains("<mask")
+                    && !low.contains("<clippath"),
+                "{rel}"
+            );
+        }
     }
-    assert!(app_icon_bevel_stroke_px(24.0) <= 1.0);
+    let gen_src =
+        fs::read_to_string(root.join("scripts/generate_app_icon.py")).map_err(|e| e.to_string())?;
+    assert!(
+        !gen_src.contains("make_brand_icon") && !gen_src.contains("site\" / \"public"),
+        "generate_app_icon.py must not write site/public or use legacy fallback"
+    );
     for rel in ["assets/app.png", "assets/brand/app_icon_1024.png"] {
         let (w, h, rgba) = decode_png_rgba(&root.join(rel))?;
-        assert!(opaque_margin_pct(w, h, &rgba) <= 6.0, "{rel} margin > 6%");
+        let m = opaque_margin_pct(w, h, &rgba);
+        assert!((7.5..=9.5).contains(&m), "{rel} margin={m:.2}%");
+        assert_eq!(rgba[3], 0, "{rel} corner alpha");
     }
     for sz in [16u32, 24, 64] {
         let mut pm = Pixmap::new(sz, sz).ok_or("Pixmap::new")?;
         draw_app_icon(&mut pm.as_mut(), 0.0, 0.0, sz as f32, AppIconStatus::Ok);
-        assert!(opaque_margin_pct(sz, sz, pm.data()) <= 6.0, "sz={sz}");
+        let m = opaque_margin_pct(sz, sz, pm.data());
+        let expected = if sz <= 26 { 3.5..=9.0 } else { 7.5..=9.5 };
+        assert!(expected.contains(&m), "sz={sz} margin={m:.2}%");
     }
     let (dark_bg, light_bg) = (hex_rgb(SIDEBAR_DARK_BG)?, hex_rgb(SIDEBAR_LIGHT_BG)?);
-    assert!(cr(hex_rgb(OBSIDIAN_GAUGE_BODY_TOP)?, light_bg) >= 9.5);
-    assert!(cr(hex_rgb(OBSIDIAN_GAUGE_OPTICAL_ARC)?, dark_bg) >= 5.0);
-    assert!(cr(hex_rgb(OBSIDIAN_GAUGE_GLYPH)?, dark_bg) >= 15.0);
-    let bevel = blend_over(OBSIDIAN_GAUGE_BEVEL_TOP_RGBA, dark_bg);
-    assert!(cr(bevel, dark_bg) <= 2.2);
-    let mut b_pm = Pixmap::new(64, 64).ok_or("bevel Pixmap::new")?;
-    b_pm.fill(Color::from_rgba8(dark_bg.0, dark_bg.1, dark_bg.2, 255));
-    draw_app_icon(&mut b_pm.as_mut(), 0.0, 0.0, 64.0, AppIconStatus::Ok);
-    let rgb_at = |x: usize, y: usize| {
-        let p = &b_pm.data()[(y * 64 + x) * 4..];
-        (p[0], p[1], p[2])
-    };
-    let (halo_px, bevel_px, body_px) = (rgb_at(32, 2), rgb_at(32, 4), rgb_at(32, 6));
-    assert_eq!(halo_px, dark_bg, "unexpected halo outside icon bounds");
-    assert!(
-        bevel_px.0 > body_px.0,
-        "bevel={bevel_px:?} body={body_px:?}"
-    );
-    assert!(cr(bevel_px, body_px) <= 2.2, "bevel/body CR > 2.2");
-    assert!(cr(bevel_px, dark_bg) <= 3.0, "bevel/bg CR > 3.0");
+    assert!(cr(hex_rgb("#2080C9")?, light_bg) >= 3.5);
+    assert!(cr(hex_rgb("#2080C9")?, dark_bg) >= 3.5);
+    assert!(cr(hex_rgb("#14161B")?, light_bg) >= 15.0);
+    assert!(cr(hex_rgb("#F4F6FA")?, dark_bg) >= 15.0);
+    for (variant, bg) in [
+        (AppIconVariant::ClearLight, light_bg),
+        (AppIconVariant::Deep, dark_bg),
+    ] {
+        let mut pm = Pixmap::new(64, 64).ok_or("borderless Pixmap::new")?;
+        pm.fill(Color::from_rgba8(bg.0, bg.1, bg.2, 255));
+        draw_app_icon_variant(&mut pm.as_mut(), 0.0, 0.0, 64.0, variant);
+        let rgb_at = |x: usize, y: usize| {
+            let p = &pm.data()[(y * 64 + x) * 4..];
+            (p[0], p[1], p[2])
+        };
+        assert_eq!(rgb_at(32, 2), bg, "unexpected halo outside squircle");
+        assert_ne!(rgb_at(32, 8), bg, "missing squircle top dome");
+    }
+    let mut mono = Pixmap::new(16, 16).ok_or("mono Pixmap::new")?;
+    draw_tray_mono_t(&mut mono.as_mut(), 0.0, 0.0, 16.0, true);
+    let mpx = mono.pixel(8, 8).ok_or("mono center")?;
+    assert_eq!((mpx.red(), mpx.green(), mpx.blue()), (0xF4, 0xF6, 0xFA));
 
     let pool = BrandIconPool::global();
     for id in [

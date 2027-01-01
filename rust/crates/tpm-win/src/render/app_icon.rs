@@ -1,18 +1,24 @@
 #![forbid(unsafe_code)]
 
-//! Shared Soft-Bevel Obsidian Gauge (`D-46`) App Icon renderer (pure `tiny-skia`,
-//! zero intermediate `Pixmap` allocation, zero baked shadow, zero steel rim).
-//! Mirrors `assets/brand/app_icon_master.svg` and `assets/brand/app_icon_optical_16.svg`.
+//! Shared Scheme E-Glass (`D-64f`) borderless Liquid Glass App Icon & mono `"T"` tray renderer.
+//! Pure `tiny-skia`, zero intermediate `Pixmap` allocation, zero outline strokes, zero radial grad.
+//! Mirrors `assets/brand/e_glass/e_glass_{clear_light,deep,mono_on_light,mono_on_dark}_*.svg`.
 
+#[path = "app_icon_paths.rs"]
+mod paths;
+
+use paths::{
+    Op, MONO_T, M_BOTCORE, M_CAUSTIC, M_DIAG, M_DOME, M_LENS, M_SOFTSHEEN, M_SPEC, M_SQUIRCLE,
+    M_T_BODY, M_T_CROWN, M_T_FOOT, M_T_INNER, M_T_STEM, O_CAUSTIC, O_DOME, O_SPEC, O_SQUIRCLE,
+    O_T_BODY,
+};
 use tiny_skia::{
-    Color, GradientStop, LineCap, LinearGradient, Paint, PixmapMut, Point, SpreadMode, Stroke,
-    Transform,
+    Color, FillRule, GradientStop, LinearGradient, Paint, Path, PathBuilder, PixmapMut, Point,
+    SpreadMode, Transform,
 };
 
-use super::canvas::{arc_path, fill_circle, fill_rounded_rect, rgb_color, rounded_rect_path};
-use super::gradients::{draw_chord_ring_grad, fill_v_grad_rrect};
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum AppIconStatus {
     Ok,
     Warning,
@@ -21,48 +27,130 @@ pub enum AppIconStatus {
     Muted,
 }
 
-const fn status_dot_colors(status: AppIconStatus) -> ((u8, u8, u8), (u8, u8, u8)) {
-    match status {
-        AppIconStatus::Ok => ((0x30, 0xD1, 0x58), (0x24, 0xB4, 0x4B)),
-        AppIconStatus::Warning => ((0xFF, 0x9F, 0x0A), (0xE0, 0x86, 0x00)),
-        AppIconStatus::Error => ((0xFF, 0x45, 0x3A), (0xD9, 0x32, 0x28)),
-        AppIconStatus::Active => ((0x38, 0x98, 0xFF), (0x00, 0x7A, 0xFF)),
-        AppIconStatus::Muted => ((0x8E, 0x8E, 0x93), (0x6E, 0x6E, 0x73)),
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppIconVariant {
+    ClearLight,
+    Deep,
 }
 
-/// Optical micro-bevel stroke width in physical pixels (`16px=0.85`, `20-24px<=1.0`).
-pub(crate) fn app_icon_bevel_stroke_px(size_px: f32) -> f32 {
-    if size_px <= 26.0 {
-        if size_px <= 16.0 {
-            0.85
-        } else {
-            (0.85 + (size_px - 16.0) * (0.15 / 8.0)).min(1.0)
+struct EGlassPalette {
+    base_top: (u8, u8, u8),
+    base_bot: (u8, u8, u8),
+    dome: ((u8, u8, u8), f32, f32),
+    lens: ((u8, u8, u8), f32),
+    diag: ((u8, u8, u8), f32),
+    caustic: ((u8, u8, u8), f32),
+    softsheen: ((u8, u8, u8), f32),
+    spec: ((u8, u8, u8), f32, f32),
+    botcore: ((u8, u8, u8), f32),
+    drop: ((u8, u8, u8), f32, f32),
+    tbody_master: ((u8, u8, u8), (u8, u8, u8)),
+    tbody_opt16: ((u8, u8, u8), (u8, u8, u8)),
+    tinner: ((u8, u8, u8), f32, f32),
+    tcrown: ((u8, u8, u8), f32, f32),
+    tstem: ((u8, u8, u8), f32),
+    tfoot: ((u8, u8, u8), f32),
+}
+
+const CLEAR_LIGHT: EGlassPalette = EGlassPalette {
+    base_top: (0x20, 0x80, 0xC9),
+    base_bot: (0x15, 0x77, 0xB0),
+    dome: ((0xD4, 0xF3, 0xFF), 0.13, 0.14),
+    lens: ((0xE4, 0xF8, 0xFF), 0.26),
+    diag: ((0xA8, 0xEC, 0xFF), 0.12),
+    caustic: ((0x88, 0xEE, 0xFF), 0.21),
+    softsheen: ((0xFF, 0xFF, 0xFF), 0.18),
+    spec: ((0xFF, 0xFF, 0xFF), 0.68, 0.58),
+    botcore: ((0xD2, 0xFC, 0xFF), 0.56),
+    drop: ((0x07, 0x45, 0x75), 0.10, 0.16),
+    tbody_master: ((0xF2, 0xF9, 0xFF), (0xDF, 0xF2, 0xFF)),
+    tbody_opt16: ((0xF6, 0xFB, 0xFF), (0xDF, 0xF2, 0xFF)),
+    tinner: ((0xA6, 0xDC, 0xFF), 0.30, 0.08),
+    tcrown: ((0xFF, 0xFF, 0xFF), 0.94, 0.08),
+    tstem: ((0xFF, 0xFF, 0xFF), 0.64),
+    tfoot: ((0xFF, 0xFF, 0xFF), 0.72),
+};
+
+const DEEP: EGlassPalette = EGlassPalette {
+    base_top: (0x15, 0x37, 0x7F),
+    base_bot: (0x0C, 0x20, 0x50),
+    dome: ((0x4A, 0xAE, 0xFF), 0.62, 0.62),
+    lens: ((0x82, 0xD6, 0xFF), 0.24),
+    diag: ((0x42, 0xA4, 0xFF), 0.14),
+    caustic: ((0x2C, 0xBE, 0xEE), 0.58),
+    softsheen: ((0xDC, 0xF6, 0xFF), 0.16),
+    spec: ((0xDC, 0xF6, 0xFF), 0.64, 0.58),
+    botcore: ((0x7C, 0xEB, 0xFF), 0.52),
+    drop: ((0x05, 0x0E, 0x26), 0.22, 0.36),
+    tbody_master: ((0xF2, 0xFC, 0xFF), (0x9C, 0xED, 0xFB)),
+    tbody_opt16: ((0xF2, 0xFC, 0xFF), (0x9C, 0xED, 0xFB)),
+    tinner: ((0x5C, 0xCF, 0xF2), 0.26, 0.06),
+    tcrown: ((0xFF, 0xFF, 0xFF), 0.90, 0.06),
+    tstem: ((0xFF, 0xFF, 0xFF), 0.54),
+    tfoot: ((0xE8, 0xFF, 0xFF), 0.64),
+};
+
+fn rgba(rgb: (u8, u8, u8), alpha: f32) -> Color {
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color::from_rgba8(rgb.0, rgb.1, rgb.2, a)
+}
+
+fn trace(x0: f32, y0: f32, u: f32, ops: &[Op]) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    for op in ops {
+        match *op {
+            Op::M(x, y) => pb.move_to(x0 + x * u, y0 + y * u),
+            Op::L(x, y) => pb.line_to(x0 + x * u, y0 + y * u),
+            Op::C(x1, y1, x2, y2, x, y) => pb.cubic_to(
+                x0 + x1 * u,
+                y0 + y1 * u,
+                x0 + x2 * u,
+                y0 + y2 * u,
+                x0 + x * u,
+                y0 + y * u,
+            ),
         }
-    } else {
-        (12.0 * (size_px / 1024.0)).max(1.0)
     }
+    pb.close();
+    pb.finish()
 }
 
-fn stroke_bevel_rrect(pm: &mut PixmapMut<'_>, rect: [f32; 5], stroke_w: f32) {
-    let [x, y, w, h, rad] = rect;
-    let inset = stroke_w * 0.5;
-    let Some(path) = rounded_rect_path(
-        x + inset,
-        y + inset,
-        (w - stroke_w).max(0.5),
-        (h - stroke_w).max(0.5),
-        (rad - inset).max(0.0),
-    ) else {
+fn fill_solid(pm: &mut PixmapMut<'_>, ops: &[Op], x0: f32, y0: f32, u: f32, color: Color) {
+    let Some(path) = trace(x0, y0, u, ops) else {
         return;
     };
-    let stops = vec![
-        GradientStop::new(0.0, Color::from_rgba8(255, 255, 255, 51)),
-        GradientStop::new(1.0, Color::from_rgba8(255, 255, 255, 8)),
-    ];
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    paint.set_color(color);
+    pm.fill_path(
+        &path,
+        &paint,
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_grad(
+    pm: &mut PixmapMut<'_>,
+    ops: &[Op],
+    x0: f32,
+    y0: f32,
+    u: f32,
+    p: [f32; 4],
+    c0: Color,
+    c1: Color,
+) {
+    let Some(path) = trace(x0, y0, u, ops) else {
+        return;
+    };
+    let stops = vec![GradientStop::new(0.0, c0), GradientStop::new(1.0, c1)];
     let Some(shader) = LinearGradient::new(
-        Point::from_xy(x, y),
-        Point::from_xy(x, y + h),
+        Point::from_xy(x0 + p[0] * u, y0 + p[1] * u),
+        Point::from_xy(x0 + p[2] * u, y0 + p[3] * u),
         stops,
         SpreadMode::Pad,
         Transform::identity(),
@@ -74,145 +162,196 @@ fn stroke_bevel_rrect(pm: &mut PixmapMut<'_>, rect: [f32; 5], stroke_w: f32) {
         anti_alias: true,
         ..Paint::default()
     };
-    let stroke = Stroke {
-        width: stroke_w,
-        ..Stroke::default()
-    };
-    pm.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    pm.fill_path(
+        &path,
+        &paint,
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
 }
 
-fn stroke_arc_solid(pm: &mut PixmapMut<'_>, arc: [f32; 6], color: Color) {
-    let [cx, cy, r, start_deg, sweep_deg, width] = arc;
-    let Some(path) = arc_path(cx, cy, r, start_deg, sweep_deg) else {
+fn draw_master(pm: &mut PixmapMut<'_>, x0: f32, y0: f32, sz: f32, pal: &EGlassPalette) {
+    let u = sz / 1024.0;
+    let layers: [(&[Op], [f32; 4], Color, Color); 13] = [
+        (
+            M_SQUIRCLE,
+            [0.0, 88.0, 0.0, 936.0],
+            rgba(pal.base_top, 1.0),
+            rgba(pal.base_bot, 1.0),
+        ),
+        (
+            M_DOME,
+            [0.0, 88.0, 0.0, 495.0],
+            rgba(pal.dome.0, pal.dome.1),
+            rgba(pal.dome.0, 0.0),
+        ),
+        (
+            M_CAUSTIC,
+            [0.0, 936.0, 0.0, 695.0],
+            rgba(pal.caustic.0, pal.caustic.1),
+            rgba(pal.caustic.0, 0.0),
+        ),
+        (
+            M_LENS,
+            [0.0, 108.0, 0.0, 435.0],
+            rgba(pal.lens.0, pal.lens.1),
+            rgba(pal.lens.0, 0.0),
+        ),
+        (
+            M_DIAG,
+            [110.0, 110.0, 540.0, 490.0],
+            rgba(pal.diag.0, pal.diag.1),
+            rgba(pal.diag.0, 0.0),
+        ),
+        (
+            M_SOFTSHEEN,
+            [0.0, 112.0, 0.0, 178.0],
+            rgba(pal.softsheen.0, pal.softsheen.1),
+            rgba(pal.softsheen.0, 0.0),
+        ),
+        (
+            M_SPEC,
+            [0.0, 102.0, 0.0, 148.0],
+            rgba(pal.spec.0, pal.spec.1),
+            rgba(pal.spec.0, 0.0),
+        ),
+        (
+            M_BOTCORE,
+            [0.0, 918.0, 0.0, 872.0],
+            rgba(pal.botcore.0, pal.botcore.1),
+            rgba(pal.botcore.0, 0.0),
+        ),
+        (
+            M_T_BODY,
+            [512.0, 289.0, 512.0, 744.0],
+            rgba(pal.tbody_master.0, 1.0),
+            rgba(pal.tbody_master.1, 1.0),
+        ),
+        (
+            M_T_INNER,
+            [512.0, 308.0, 512.0, 726.0],
+            rgba(pal.tinner.0, pal.tinner.1),
+            rgba(pal.tinner.0, pal.tinner.2),
+        ),
+        (
+            M_T_CROWN,
+            [512.0, 300.0, 512.0, 360.0],
+            rgba(pal.tcrown.0, pal.tcrown.1),
+            rgba(pal.tcrown.0, pal.tcrown.2),
+        ),
+        (
+            M_T_STEM,
+            [512.0, 436.0, 512.0, 694.0],
+            rgba(pal.tstem.0, pal.tstem.1),
+            rgba(pal.tstem.0, 0.0),
+        ),
+        (
+            M_T_FOOT,
+            [512.0, 726.0, 512.0, 688.0],
+            rgba(pal.tfoot.0, pal.tfoot.1),
+            rgba(pal.tfoot.0, 0.0),
+        ),
+    ];
+    for (ops, p, c0, c1) in &layers[..8] {
+        fill_grad(pm, ops, x0, y0, u, *p, *c0, *c1);
+    }
+    fill_solid(
+        pm,
+        M_T_BODY,
+        x0,
+        y0 + 22.0 * u,
+        u,
+        rgba(pal.drop.0, pal.drop.1),
+    );
+    fill_solid(
+        pm,
+        M_T_BODY,
+        x0,
+        y0 + 11.0 * u,
+        u,
+        rgba(pal.drop.0, pal.drop.2),
+    );
+    for (ops, p, c0, c1) in &layers[8..] {
+        fill_grad(pm, ops, x0, y0, u, *p, *c0, *c1);
+    }
+}
+
+fn draw_optical_16(pm: &mut PixmapMut<'_>, x0: f32, y0: f32, sz: f32, pal: &EGlassPalette) {
+    let u = sz / 16.0;
+    let layers: [(&[Op], [f32; 4], Color, Color); 5] = [
+        (
+            O_SQUIRCLE,
+            [0.0, 1.0, 0.0, 15.0],
+            rgba(pal.base_top, 1.0),
+            rgba(pal.base_bot, 1.0),
+        ),
+        (
+            O_DOME,
+            [0.0, 1.0, 0.0, 7.59375],
+            rgba(pal.dome.0, pal.dome.2),
+            rgba(pal.dome.0, 0.0),
+        ),
+        (
+            O_CAUSTIC,
+            [0.0, 15.0, 0.0, 10.59375],
+            rgba(pal.caustic.0, pal.caustic.1),
+            rgba(pal.caustic.0, 0.0),
+        ),
+        (
+            O_SPEC,
+            [0.0, 1.34375, 0.0, 2.59375],
+            rgba(pal.spec.0, pal.spec.2),
+            rgba(pal.spec.0, 0.0),
+        ),
+        (
+            O_T_BODY,
+            [8.0, 3.8125, 8.0, 12.40625],
+            rgba(pal.tbody_opt16.0, 1.0),
+            rgba(pal.tbody_opt16.1, 1.0),
+        ),
+    ];
+    for (ops, p, c0, c1) in layers {
+        fill_grad(pm, ops, x0, y0, u, p, c0, c1);
+    }
+}
+
+/// Draw Scheme E-Glass App Icon (`ClearLight` or `Deep`) in physical pixels.
+#[inline(never)]
+pub fn draw_app_icon_variant(
+    pm: &mut PixmapMut<'_>,
+    x_px: f32,
+    y_px: f32,
+    size_px: f32,
+    variant: AppIconVariant,
+) {
+    if !(x_px.is_finite() && y_px.is_finite() && size_px.is_finite() && size_px >= 4.0) {
         return;
+    }
+    let pal = match variant {
+        AppIconVariant::ClearLight => &CLEAR_LIGHT,
+        AppIconVariant::Deep => &DEEP,
     };
-    let mut paint = Paint {
-        anti_alias: true,
-        ..Paint::default()
-    };
-    paint.set_color(color);
-    let stroke = Stroke {
-        width,
-        line_cap: LineCap::Round,
-        ..Stroke::default()
-    };
-    pm.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    if size_px <= 26.0 {
+        draw_optical_16(pm, x_px, y_px, size_px, pal);
+    } else {
+        draw_master(pm, x_px, y_px, size_px, pal);
+    }
 }
 
-/// Draw Soft-Bevel Obsidian Gauge icon in physical pixels (`<= 26px` uses optical-16 profile).
+/// Draw default Scheme E-Glass `Clear / Light` icon in physical pixels.
 #[inline(never)]
 pub fn draw_app_icon(
     pm: &mut PixmapMut<'_>,
     x_px: f32,
     y_px: f32,
     size_px: f32,
-    status: AppIconStatus,
+    _status: AppIconStatus,
 ) {
-    if !(x_px.is_finite() && y_px.is_finite() && size_px.is_finite() && size_px >= 4.0) {
-        return;
-    }
-    let white = Color::from_rgba8(0xF8, 0xFA, 0xFC, 255);
-    let track = Color::from_rgba8(0x42, 0x4A, 0x5C, 255);
-    let arc_stops = [(0x1D, 0x7C, 0xF2), (0x63, 0xB3, 0xFF)];
-    let (dot_top, dot_bot) = status_dot_colors(status);
-    let bevel_w = app_icon_bevel_stroke_px(size_px);
-
-    if size_px <= 26.0 {
-        let u = size_px / 16.0;
-        let pad = 0.8 * u;
-        let inner = 14.4 * u;
-        let rad = 3.4 * u;
-        let rect = [x_px + pad, y_px + pad, inner, inner, rad];
-        fill_v_grad_rrect(
-            pm,
-            rect,
-            Color::from_rgba8(0x2E, 0x34, 0x40, 255),
-            Color::from_rgba8(0x1F, 0x23, 0x2C, 255),
-        );
-        stroke_bevel_rrect(pm, rect, bevel_w);
-        let arc_w = (2.1 * u).max(1.4);
-        let (cx, cy, ar) = (x_px + 8.0 * u, y_px + 8.0 * u, 4.95 * u);
-        stroke_arc_solid(pm, [cx, cy, ar, 135.0, 270.0, arc_w], track);
-        draw_chord_ring_grad(pm, [cx, cy, ar, 135.0, 210.0, arc_w], arc_stops);
-        fill_rounded_rect(
-            pm,
-            x_px + 5.3 * u,
-            y_px + 5.1 * u,
-            5.4 * u,
-            1.65 * u,
-            0.825 * u,
-            white,
-        );
-        fill_rounded_rect(
-            pm,
-            x_px + 7.175 * u,
-            y_px + 5.9 * u,
-            1.65 * u,
-            4.4 * u,
-            0.825 * u,
-            white,
-        );
-        fill_circle(
-            pm,
-            x_px + 8.0 * u,
-            y_px + 12.6 * u,
-            (1.15 * u).max(0.95),
-            rgb_color(dot_top, 255),
-        );
-        return;
-    }
-
-    let u = size_px / 1024.0;
-    let rect = [
-        x_px + 52.0 * u,
-        y_px + 52.0 * u,
-        920.0 * u,
-        920.0 * u,
-        212.0 * u,
-    ];
-    fill_v_grad_rrect(
-        pm,
-        rect,
-        Color::from_rgba8(0x34, 0x3A, 0x46, 255),
-        Color::from_rgba8(0x1E, 0x22, 0x2B, 255),
-    );
-    stroke_bevel_rrect(pm, rect, bevel_w);
-    let arc_w = (82.0 * u).max(2.0);
-    let (cx, cy, ar) = (x_px + 512.0 * u, y_px + 512.0 * u, 268.0 * u);
-    stroke_arc_solid(pm, [cx, cy, ar, 135.0, 270.0, arc_w], track);
-    draw_chord_ring_grad(pm, [cx, cy, ar, 135.0, 210.0, arc_w], arc_stops);
-    fill_rounded_rect(
-        pm,
-        x_px + 386.0 * u,
-        y_px + 380.0 * u,
-        252.0 * u,
-        74.0 * u,
-        37.0 * u,
-        white,
-    );
-    fill_rounded_rect(
-        pm,
-        x_px + 475.0 * u,
-        y_px + 414.0 * u,
-        74.0 * u,
-        234.0 * u,
-        37.0 * u,
-        white,
-    );
-    let (dcx, dcy, dr) = (x_px + 512.0 * u, y_px + 754.0 * u, (42.0 * u).max(1.2));
-    if dr >= 2.0 {
-        fill_v_grad_rrect(
-            pm,
-            [dcx - dr, dcy - dr, dr * 2.0, dr * 2.0, dr],
-            rgb_color(dot_top, 255),
-            rgb_color(dot_bot, 255),
-        );
-    } else {
-        fill_circle(pm, dcx, dcy, dr, rgb_color(dot_top, 255));
-    }
+    draw_app_icon_variant(pm, x_px, y_px, size_px, AppIconVariant::ClearLight);
 }
 
-/// Draw Soft-Bevel Obsidian Gauge icon using logical `dp` coordinates multiplied by DPI `scale`.
+/// Draw default Scheme E-Glass `Clear / Light` icon in logical `dp` coordinates.
 #[inline(never)]
 pub fn draw_app_icon_dp(
     pm: &mut PixmapMut<'_>,
@@ -223,6 +362,26 @@ pub fn draw_app_icon_dp(
     status: AppIconStatus,
 ) {
     draw_app_icon(pm, x_dp * scale, y_dp * scale, size_dp * scale, status);
+}
+
+/// Draw pure monochrome solid rounded `"T"` silhouette (zero frame, zero dots).
+#[inline(never)]
+pub fn draw_tray_mono_t(
+    pm: &mut PixmapMut<'_>,
+    x_px: f32,
+    y_px: f32,
+    size_px: f32,
+    on_dark_surface: bool,
+) {
+    if !(x_px.is_finite() && y_px.is_finite() && size_px.is_finite() && size_px >= 4.0) {
+        return;
+    }
+    let color = if on_dark_surface {
+        Color::from_rgba8(0xF4, 0xF6, 0xFA, 255)
+    } else {
+        Color::from_rgba8(0x14, 0x16, 0x1B, 255)
+    };
+    fill_solid(pm, MONO_T, x_px, y_px, size_px / 16.0, color);
 }
 
 #[cfg(test)]

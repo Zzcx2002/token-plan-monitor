@@ -6,7 +6,7 @@ use tiny_skia::PixmapMut;
 use tpm_core::presentation::SemanticPalette;
 
 use crate::main_window::controls::{estimate_text_width_dp, fit_dp};
-use crate::render::app_icon::{draw_app_icon, AppIconStatus};
+use crate::render::app_icon::{draw_app_icon_variant, AppIconVariant};
 use crate::render::canvas::fill_rounded_rect;
 use crate::render::menu_icons::{draw_menu_icon, MenuIconKind};
 use crate::state::ViewState;
@@ -84,12 +84,12 @@ pub(in crate::surfaces) fn draw_expanded_header(
     } else {
         TextRole::Body
     };
-    draw_app_icon(
+    draw_app_icon_variant(
         view,
         pad_f + outer_pad * s,
         pad_f + (cy_dp + 4.0) * s,
         14.0 * s,
-        AppIconStatus::Ok,
+        AppIconVariant::Deep,
     );
     let pill_x = outer_pad + 20.0;
     let sp_w = (estimate_text_width_dp(&pill_txt, 10.0) + 16.0).min((wf - 84.0).max(24.0));

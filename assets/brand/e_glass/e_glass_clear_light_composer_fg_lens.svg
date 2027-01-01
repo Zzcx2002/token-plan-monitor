@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Scheme E-Glass Clear / Light Composer FG Lens">
+  <title>Scheme E-Glass Clear / Light Composer FG Lens</title>
+  <defs>
+    <linearGradient id="egc_clens" x1="0" y1="108" x2="0" y2="435" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E4F8FF" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#E4F8FF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="egc_cdiag" x1="110" y1="110" x2="540" y2="490" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A8ECFF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#A8ECFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="egc_csoft" x1="0" y1="112" x2="0" y2="178" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="egc_cspec" x1="0" y1="102" x2="0" y2="148" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.68"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="egc_cbot" x1="0" y1="918" x2="0" y2="872" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D2FCFF" stop-opacity="0.56"/>
+      <stop offset="100%" stop-color="#D2FCFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <path d="M 108.000 435.000 L 108.000 400.496 C 108.000 295.456, 108.000 242.936, 126.584 198.496 C 141.451 162.944, 162.944 141.451, 198.496 126.584 C 242.936 108.000, 295.456 108.000, 400.496 108.000 L 623.504 108.000 C 728.544 108.000, 781.064 108.000, 825.504 126.584 C 861.056 141.451, 882.549 162.944, 897.416 198.496 C 916.000 242.936, 916.000 295.456, 916.000 400.496 L 916.000 435.000 C 738.774 392.000, 285.226 392.000, 108.000 435.000 Z" fill="url(#egc_clens)"/>
+  <path d="M 110.000 549.925 L 110.000 401.048 C 110.000 296.528, 110.000 244.268, 128.492 200.048 C 143.285 164.672, 164.672 143.285, 200.048 128.492 C 244.268 110.000, 296.528 110.000, 401.048 110.000 L 652.321 110.000 C 562.250 322.377, 379.264 470.283, 110.000 549.925 Z" fill="url(#egc_cdiag)"/>
+  <path d="M 188.00 176.00 C 278.00 124.00, 392.00 112.00, 512.00 112.00 C 632.00 112.00, 746.00 124.00, 836.00 176.00 C 752.00 156.00, 636.00 164.00, 512.00 164.00 C 388.00 164.00, 272.00 156.00, 188.00 176.00 Z" fill="url(#egc_csoft)"/>
+  <path d="M 218.00 134.00 C 296.00 106.00, 396.00 102.00, 512.00 102.00 C 628.00 102.00, 728.00 106.00, 806.00 134.00 C 736.00 126.00, 628.00 136.00, 512.00 136.00 C 396.00 136.00, 288.00 126.00, 218.00 134.00 Z" fill="url(#egc_cspec)"/>
+  <path d="M 236.00 888.00 C 314.00 914.00, 404.00 918.00, 512.00 918.00 C 620.00 918.00, 710.00 914.00, 788.00 888.00 C 712.00 894.00, 616.00 880.00, 512.00 880.00 C 408.00 880.00, 312.00 894.00, 236.00 888.00 Z" fill="url(#egc_cbot)"/>
+</svg>

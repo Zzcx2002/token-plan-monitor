@@ -82,7 +82,8 @@ let package = Package(
             dependencies: ["CTpmFfi"],
             path: "Sources/TokenPlanMonitorApp",
             resources: [
-                .copy("Resources/brand_icons")
+                .copy("Resources/brand_icons"),
+                .copy("Resources/app_icons")
             ],
             linkerSettings: [
                 .unsafeFlags(rustLinkerFlags)

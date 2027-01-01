@@ -311,12 +311,10 @@ impl Drop for Win32TrayHandle {
     }
 }
 
-/// Detect Windows app light/dark theme via lazy `advapi32.dll` (`AppsUseLightTheme`).
-/// Returns `Some(true)` for Light mode, `Some(false)` for Dark mode.
-pub fn read_system_apps_use_light_theme() -> Option<bool> {
+fn read_personalize_dword(name: &str) -> Option<bool> {
     let adv = advapi32()?;
     let subkey = to_wide_nul(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-    let value_name = to_wide_nul("AppsUseLightTheme");
+    let value_name = to_wide_nul(name);
     let mut hkey: isize = 0;
     // SAFETY: Valid NUL-terminated UTF-16 registry key name and read-only access mask.
     let status = unsafe {
@@ -346,6 +344,17 @@ pub fn read_system_apps_use_light_theme() -> Option<bool> {
     } else {
         None
     }
+}
+
+/// Detect Windows app light/dark theme via lazy `advapi32.dll` (`AppsUseLightTheme`).
+/// Returns `Some(true)` for Light mode, `Some(false)` for Dark mode.
+pub fn read_system_apps_use_light_theme() -> Option<bool> {
+    read_personalize_dword("AppsUseLightTheme")
+}
+
+/// Detect Windows taskbar/shell light/dark theme via lazy `advapi32.dll` (`SystemUsesLightTheme`).
+pub fn read_system_taskbar_uses_light_theme() -> Option<bool> {
+    read_personalize_dword("SystemUsesLightTheme")
 }
 
 /// Outcome of a zero-polling `MsgWaitForMultipleObjectsEx` wait.
