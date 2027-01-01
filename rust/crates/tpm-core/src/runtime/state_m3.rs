@@ -158,19 +158,53 @@ impl TokenRange {
     }
 }
 
-pub const TOKEN_SOURCES: &[(&str, &str)] = &[
-    ("all", "全部来源"),
-    ("claude_code", "Claude Code"),
-    ("codex", "Codex"),
-    ("antigravity", "Antigravity"),
-    ("mimo_code", "MiMo Code"),
-    ("opencode", "OpenCode"),
-    ("hermes", "Hermes"),
-    ("openclaw", "OpenClaw"),
-    ("orca", "Orca"),
-    ("proxy", "本地代理"),
-    ("official", "官方账单"),
-];
+const TOKEN_SOURCES_LEN: usize = 1 + crate::metered::readers::LOG_SOURCES.len() + 3;
+
+const fn build_token_sources() -> [(&'static str, &'static str); TOKEN_SOURCES_LEN] {
+    let mut out = [("", ""); TOKEN_SOURCES_LEN];
+    out[0] = ("all", "全部来源");
+    let mut i = 0;
+    while i < crate::metered::readers::LOG_SOURCES.len() {
+        let src = crate::metered::readers::LOG_SOURCES[i];
+        out[1 + i] = (src.source_key, src.label);
+        i += 1;
+    }
+    let tail = 1 + crate::metered::readers::LOG_SOURCES.len();
+    out[tail] = ("orca", "Orca");
+    out[tail + 1] = ("proxy", "本地代理");
+    out[tail + 2] = ("official", "官方账单");
+    out
+}
+
+const TOKEN_SOURCES_DATA: [(&str, &str); TOKEN_SOURCES_LEN] = build_token_sources();
+
+pub const TOKEN_SOURCES: &[(&str, &str)] = &TOKEN_SOURCES_DATA;
+
+#[cfg(test)]
+mod token_sources_tests {
+    use super::TOKEN_SOURCES;
+    use crate::metered::readers::LOG_SOURCES;
+
+    #[test]
+    fn token_sources_matches_all_16_log_sources() {
+        assert_eq!(LOG_SOURCES.len(), 16);
+        assert_eq!(TOKEN_SOURCES.len(), 1 + LOG_SOURCES.len() + 3);
+        assert_eq!(TOKEN_SOURCES[0].0, "all");
+        for spec in LOG_SOURCES {
+            assert!(
+                TOKEN_SOURCES
+                    .iter()
+                    .any(|(k, lbl)| *k == spec.source_key && *lbl == spec.label),
+                "missing LOG_SOURCE {} ({}) in TOKEN_SOURCES",
+                spec.source_key,
+                spec.label
+            );
+        }
+        for tail in ["orca", "proxy", "official"] {
+            assert!(TOKEN_SOURCES.iter().any(|(k, _)| *k == tail));
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenSort {

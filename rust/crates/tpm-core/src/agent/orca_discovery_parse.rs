@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::agent::orca_sqlite::{
     extract_account_home, extract_lease_meta, extract_native_ids, extract_workspace_info,
     normalize_orca_provider, open_sqlite_readonly, timestamp_ms_from_raw, try_table_columns,
+    SQLITE_RO_BUSY_TIMEOUT_MS,
 };
 
 /// Metadata for one Orca-managed agent session (zero prompt/message text).
@@ -218,7 +219,7 @@ pub fn try_load_domain_sessions_with_bots(
     worktree_labels: &BTreeMap<String, String>,
     bot_folder_ws_ids: &HashSet<String>,
 ) -> Option<Vec<OrcaSessionInfo>> {
-    let conn = open_sqlite_readonly(domain_db, 1500)?;
+    let conn = open_sqlite_readonly(domain_db, SQLITE_RO_BUSY_TIMEOUT_MS)?;
     try_load_domain_sessions_on_conn(&conn, folder_labels, worktree_labels, bot_folder_ws_ids).ok()
 }
 

@@ -25,6 +25,8 @@ mod tests_v2_dto;
 #[cfg(test)]
 mod tests_v2_h1;
 #[cfg(test)]
+mod tests_v2_h2;
+#[cfg(test)]
 mod tests_v2_m2;
 
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -356,7 +358,7 @@ pub unsafe extern "C" fn tpm_runtime_cli_agent_hook(
     args_json_utf8: *const c_char,
     stdin_utf8: *const c_char,
 ) -> i32 {
-    ffi_catch_unwind(-1, || {
+    ffi_catch_unwind(0, || {
         let args: Vec<String> = if args_json_utf8.is_null() {
             Vec::new()
         } else {

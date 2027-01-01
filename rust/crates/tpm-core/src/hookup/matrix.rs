@@ -4,7 +4,12 @@
 //! exact official Plan host helpers, and pure-Chinese compliance disclosures.
 
 use crate::hookup::catalog_parse::is_valid_model_id;
-pub use crate::hookup::matrix_table::{lookup_plan_cli_route, PLAN_CLI_MATRIX};
+pub use crate::hookup::matrix_table::{
+    bailian_coding_endpoint_from_base_url, bailian_coding_host_for_endpoint, lookup_plan_cli_route,
+    normalize_bailian_coding_endpoint, BAILIAN_CODING_ENDPOINT_CN, BAILIAN_CODING_ENDPOINT_INTL,
+    BAILIAN_CODING_HOST_CN, BAILIAN_CODING_HOST_INTL, BAILIAN_CODING_QUOTA_BEIJING_ONLY_HINT,
+    PLAN_CLI_MATRIX,
+};
 pub use crate::hookup::matrix_url::{
     canonicalize_plan_base_url, is_plan_endpoint_for_proxy_blacklist, resolve_route_base_url,
     resolve_route_base_url_for_mode,

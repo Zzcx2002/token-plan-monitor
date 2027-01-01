@@ -12,8 +12,9 @@ use serde_json::Value;
 
 use crate::agent::orca_sqlite::{
     norm_path_key, open_sqlite_readonly, sanitize_label, try_table_columns,
+    SQLITE_RO_BUSY_TIMEOUT_MS,
 };
-use crate::atomic_io::is_unsafe_path;
+use crate::atomic_io::{is_unsafe_path, is_unsafe_path_tree};
 
 fn is_safe_profile_id(id: &str) -> bool {
     !id.is_empty()
@@ -207,10 +208,10 @@ fn try_load_profile_maps_on_conn(conn: &Connection) -> rusqlite::Result<OrcaProf
 
 /// Fallible loader for `profile-state.db` workspace labels, paths, and `bot_folder_ws_ids`.
 pub fn try_load_profile_workspace_maps_with_bots(profile_db: &Path) -> Option<OrcaProfileMaps> {
-    if is_unsafe_path(profile_db) || !profile_db.is_file() {
+    if is_unsafe_path_tree(profile_db) || !profile_db.is_file() {
         return Some(OrcaProfileMaps::default());
     }
-    let conn = open_sqlite_readonly(profile_db, 1500)?;
+    let conn = open_sqlite_readonly(profile_db, SQLITE_RO_BUSY_TIMEOUT_MS)?;
     try_load_profile_maps_on_conn(&conn).ok()
 }
 

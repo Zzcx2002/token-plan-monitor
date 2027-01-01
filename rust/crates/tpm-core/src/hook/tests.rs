@@ -181,3 +181,79 @@ fn session_end_cleans_up_child_subagent_files_and_concurrent_writes_stay_valid()
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
 }
+
+#[test]
+fn json_hook_agents_emit_pure_empty_object_catch_unwind_and_lossy_args() -> CoreResult<()> {
+    let tmp = std::env::temp_dir().join(format!(
+        "tpm-hook-json-contract-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&tmp)?;
+    let data_dir = tmp.to_string_lossy().to_string();
+
+    for agent in [
+        Some("antigravity"),
+        Some("gemini_cli"),
+        Some("gemini"),
+        Some("claude_code"),
+        Some("qwen_code"),
+        Some("copilot_cli"),
+        None,
+    ] {
+        let mut args = vec!["--data-dir".to_string(), data_dir.clone()];
+        if let Some(a) = agent {
+            args.push("--agent".to_string());
+            args.push(a.to_string());
+        }
+        let mut out = Vec::new();
+        let rc = crate::hook::run_hook_cli_with_writer(
+            &args,
+            Some(r#"{"session_id":"s-json","hook_event_name":"Stop"}"#),
+            &mut out,
+        );
+        assert_eq!(rc, 0, "agent={agent:?}");
+        assert_eq!(out, b"{}\n", "agent={agent:?} must emit pure {{}}\\n");
+    }
+
+    // Non-JSON notify hook (codex) exits 0 cleanly without error diagnostics.
+    let mut codex_out = Vec::new();
+    let codex_rc = crate::hook::run_hook_cli_with_writer(
+        &[
+            "--agent".to_string(),
+            "codex".to_string(),
+            "--data-dir".to_string(),
+            data_dir,
+        ],
+        Some(r#"{"type":"agent-turn-complete","thread-id":"t1"}"#),
+        &mut codex_out,
+    );
+    assert_eq!(codex_rc, 0);
+    assert!(codex_out.is_empty());
+
+    // Unwind inside JSON-hook body must still emit pure {}\n via JsonStdoutGuard Drop.
+    let mut panic_out = Vec::new();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = crate::hook::JsonStdoutGuard::new(&mut panic_out, true);
+        panic!("boom");
+    }));
+    assert!(res.is_err());
+    assert_eq!(panic_out, b"{}\n");
+
+    // Non-UTF-8 OS args must convert lossily without panicking.
+    #[cfg(windows)]
+    let bad_os = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[0xD800, b'a' as u16])
+    };
+    #[cfg(unix)]
+    let bad_os = {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(vec![0xFF, 0xFE, b'a'])
+    };
+    let converted = crate::hook::lossy_os_args(vec![bad_os]);
+    assert_eq!(converted.len(), 1);
+    assert!(converted[0].contains('a'));
+
+    let _ = fs::remove_dir_all(&tmp);
+    Ok(())
+}

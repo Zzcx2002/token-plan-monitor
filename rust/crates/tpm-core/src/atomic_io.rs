@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -129,6 +129,11 @@ pub fn guard_safe_config_path(path: &Path) -> CoreResult<()> {
     Ok(())
 }
 
+/// Reject symlinks/junctions on `path` itself or any ancestor directory.
+pub fn is_unsafe_path_tree(path: &Path) -> bool {
+    is_unsafe_path(path) || guard_safe_config_path(path).is_err()
+}
+
 /// Compute the external config lock file path compatible with Python `core/atomic_io.py`:
 /// `<data_dir>/locks/.{filename}.{sha256(lower(abs_path))[:16]}.lock`.
 #[inline(never)]
@@ -203,12 +208,7 @@ pub fn acquire_lock_on_path(
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)?;
+    let file = crate::atomic_io_unix::open_lock_file(&lock_path)?;
 
     let mut proc_delay = Duration::from_millis(5);
     loop {

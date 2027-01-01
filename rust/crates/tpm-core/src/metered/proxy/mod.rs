@@ -47,7 +47,9 @@ pub use spool::{
     SPOOL_ROTATED_FILE_NAME,
 };
 pub use sse::{SseUsageAccumulator, MAX_SSE_LINE_BYTES, SSE_ROLLING_TAIL_BYTES};
+pub(crate) use ssrf::connect_pinned_tls_stream;
 pub use ssrf::{
-    is_forbidden_host, is_forbidden_ip, resolve_and_pin_target, validate_resolved_ips, DnsResolver,
-    PinnedUpstreamTarget, ResolveFuture, SsrfError, SystemDnsResolver, TtlDnsCache,
+    is_forbidden_host, is_forbidden_ip, resolve_and_pin_target, resolve_and_validate_host,
+    validate_resolved_ips, DnsResolver, PinnedUpstreamTarget, ResolveFuture, SsrfError,
+    SystemDnsResolver, TtlDnsCache,
 };

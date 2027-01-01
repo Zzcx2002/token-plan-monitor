@@ -4,14 +4,71 @@
 //! provider/CLI switch resets (`item:262 #3`). Prevents `anthropic_messages` + `/api/plan`
 //! cross-poisoning while remaining backward-compatible with legacy `targets[cli][provider]`.
 
+use std::path::Path;
+
 use crate::error::{CoreError, CoreResult};
 use crate::hookup::matrix::{
-    lookup_plan_cli_route, resolve_route_base_url_for_mode, PlanScopeKind,
+    bailian_coding_endpoint_from_base_url, bailian_coding_host_for_endpoint, lookup_plan_cli_route,
+    normalize_bailian_coding_endpoint, resolve_route_base_url_for_mode, PlanScopeKind,
+    BAILIAN_CODING_ENDPOINT_CN, BAILIAN_CODING_ENDPOINT_INTL,
 };
 use crate::hookup::resolve_context::{key_placeholder_for_scope, resolve_plan_scope_kind};
 use crate::hookup::targets::get_hookup_target;
 use crate::hookup::url_util::split_url;
 use crate::schema::hookup::{GenericHookupPrefs, HookupPrefsFile};
+use crate::schema::{read_json_value, write_schema_json};
+
+pub const HOOKUP_PREFS_FILENAME: &str = "hookup_prefs.json";
+pub const BAILIAN_CODING_ENDPOINT_PREF_KEY: &str = "bailian_coding_endpoint";
+
+/// Load `hookup_prefs.json`; returns default only when missing, propagating I/O or JSON errors.
+pub fn load_hookup_prefs_file(data_dir: &Path) -> CoreResult<HookupPrefsFile> {
+    let path = data_dir.join(HOOKUP_PREFS_FILENAME);
+    match read_json_value(&path)? {
+        None => Ok(HookupPrefsFile::default()),
+        Some(val) => serde_json::from_value(val).map_err(CoreError::Json),
+    }
+}
+
+/// Persist `hookup_prefs.json` atomically.
+pub fn save_hookup_prefs_file(data_dir: &Path, file: &HookupPrefsFile) -> CoreResult<()> {
+    let path = data_dir.join(HOOKUP_PREFS_FILENAME);
+    write_schema_json(&path, file, true)
+}
+
+/// Read persisted Bailian Coding Plan endpoint (`"cn"` or `"intl"`).
+pub fn read_bailian_coding_endpoint_pref(file: &HookupPrefsFile) -> &'static str {
+    if let Some(raw) = file
+        .extra
+        .get(BAILIAN_CODING_ENDPOINT_PREF_KEY)
+        .and_then(serde_json::Value::as_str)
+    {
+        if let Ok(norm) = normalize_bailian_coding_endpoint(raw) {
+            return norm;
+        }
+    }
+    for prov_map in file.scoped_targets.values() {
+        if let Some(pref) = prov_map.get("bailian").and_then(|s| s.get("coding_plan")) {
+            if let Some(ep) = bailian_coding_endpoint_from_base_url(&pref.base_url) {
+                return ep;
+            }
+        }
+    }
+    BAILIAN_CODING_ENDPOINT_CN
+}
+
+/// Validate and store the Bailian Coding Plan endpoint (`"cn"` or `"intl"`) in `hookup_prefs.json`.
+pub fn write_bailian_coding_endpoint_pref(
+    file: &mut HookupPrefsFile,
+    endpoint: &str,
+) -> CoreResult<&'static str> {
+    let norm = normalize_bailian_coding_endpoint(endpoint)?;
+    file.extra.insert(
+        BAILIAN_CODING_ENDPOINT_PREF_KEY.to_string(),
+        serde_json::Value::String(norm.to_string()),
+    );
+    Ok(norm)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookupSwitchState {
@@ -145,12 +202,25 @@ pub fn validate_and_sanitize_pref(
         spec.auth_style.to_string()
     };
 
-    let base_url =
-        if url_matches_scope_and_mode(plan_scope_kind, cli_target, &api_mode, &pref.base_url) {
-            pref.base_url.trim().trim_end_matches('/').to_string()
-        } else {
-            resolve_route_base_url_for_mode(spec, eff_region, &api_mode).ok()?
-        };
+    let expected_bailian_host = (plan_scope_kind == PlanScopeKind::BailianCoding
+        && !region.trim().is_empty())
+    .then(|| normalize_bailian_coding_endpoint(region).ok())
+    .flatten()
+    .map(bailian_coding_host_for_endpoint);
+    let url_host_ok = match expected_bailian_host {
+        Some(want_host) => split_url(pref.base_url.trim())
+            .ok()
+            .and_then(|p| p.hostname)
+            .is_some_and(|h| h.trim_end_matches('.').eq_ignore_ascii_case(want_host)),
+        None => true,
+    };
+    let base_url = if url_host_ok
+        && url_matches_scope_and_mode(plan_scope_kind, cli_target, &api_mode, &pref.base_url)
+    {
+        pref.base_url.trim().trim_end_matches('/').to_string()
+    } else {
+        resolve_route_base_url_for_mode(spec, eff_region, &api_mode).ok()?
+    };
 
     let mut clean = pref.clone();
     clean.api_mode = api_mode;
@@ -192,7 +262,7 @@ pub fn read_scoped_hookup_pref(
         let wrong_bailian = (plan_scope_kind == PlanScopeKind::BailianCoding
             && lower.contains("token-plan."))
             || (plan_scope_kind == PlanScopeKind::BailianToken
-                && lower.contains("coding.dashscope"));
+                && (lower.contains("coding.dashscope") || lower.contains("coding-intl.dashscope")));
         if wrong_volc || wrong_bailian {
             return None;
         }
@@ -218,6 +288,7 @@ pub fn write_scoped_hookup_pref(
         .entry(provider.to_string())
         .or_default()
         .insert(slug.to_string(), clean.clone());
+    let _ = BAILIAN_CODING_ENDPOINT_INTL;
     Ok(clean)
 }
 

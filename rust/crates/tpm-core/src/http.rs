@@ -185,6 +185,9 @@ impl HttpError {
 /// Platform-agnostic synchronous HTTP transport.
 pub trait HttpTransport: Send + Sync {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError>;
+    fn uses_system_dns(&self) -> bool {
+        true
+    }
 }
 
 /// Parsed URL components required by WinHTTP and security validators.
@@ -460,6 +463,9 @@ impl MockTransport {
 }
 
 impl HttpTransport for MockTransport {
+    fn uses_system_dns(&self) -> bool {
+        false
+    }
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse, HttpError> {
         // Enforce the exact same URL + loopback insecure TLS guard as WinHTTP.
         parse_and_validate_http_url(&req.url, req.allow_localhost_insecure)?;
@@ -528,6 +534,12 @@ mod tests {
         ] {
             assert!(!is_loopback_host(bad), "{bad}");
         }
+        assert!(matches!(
+            parse_and_validate_http_url("https://open.volcengineapi.com/", true),
+            Err(HttpError::InsecureNonLoopback(_))
+        ));
+        assert!(parse_and_validate_http_url("https://127.0.0.1:54321/rpc", true).is_ok());
+        assert!(parse_and_validate_http_url("https://[::1]:54321/rpc", true).is_ok());
     }
 
     #[test]
@@ -553,24 +565,15 @@ mod tests {
     }
 
     #[test]
-    fn insecure_tls_is_rejected_for_non_loopback() {
-        assert!(matches!(
-            parse_and_validate_http_url("https://open.volcengineapi.com/", true),
-            Err(HttpError::InsecureNonLoopback(_))
-        ));
-        assert!(parse_and_validate_http_url("https://127.0.0.1:54321/rpc", true).is_ok());
-        assert!(parse_and_validate_http_url("https://[::1]:54321/rpc", true).is_ok());
-    }
-
-    #[test]
     fn mock_transport_retries_stale_keepalive_reset() {
         let mock = MockTransport::from_responses(vec![
-            Err(HttpError::ConnectionReset("stale".to_string())),
+            Err(HttpError::ConnectionReset("stale".into())),
             Ok(HttpResponse::json(200, r#"{"ok":true}"#)),
         ]);
-        let res =
-            send_with_keepalive_retry(&mock, 2, || Ok(HttpRequest::get("https://example.com/api")));
-        assert!(res.is_ok());
+        assert!(send_with_keepalive_retry(&mock, 2, || Ok(HttpRequest::get(
+            "https://example.com/api"
+        )))
+        .is_ok());
         assert_eq!(mock.recorded_requests().len(), 2);
     }
 

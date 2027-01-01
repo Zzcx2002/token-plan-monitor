@@ -17,23 +17,20 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 
-use crate::atomic_io::{guard_safe_config_path, is_unsafe_path};
-
-pub(crate) fn is_unsafe_path_tree(path: &Path) -> bool {
-    is_unsafe_path(path) || guard_safe_config_path(path).is_err()
-}
+pub(crate) use crate::atomic_io::is_unsafe_path_tree;
 use crate::metered::pricing::estimate_cost;
 use crate::metered::pricing_catalog::METERED_PROVIDER_OPENAI_COMPAT;
+pub use crate::metered::readers::SQLITE_RO_BUSY_TIMEOUT_MS;
 use crate::metered::readers::{
     build_local_log_event, companion_sqlite_path, sqlite_mtime_signature, sqlite_readonly_uri,
+    sqlite_ro_open_flags,
 };
 use crate::schema::metered_ledger::{MeteredLedgerEvent, TokenUsageBreakdown};
 
 pub const MAX_TAIL_READ_BYTES: u64 = 256 * 1024;
 pub const MAX_TAIL_LINE_BYTES: usize = 128 * 1024;
-pub const SQLITE_RO_BUSY_TIMEOUT_MS: u32 = 250;
 pub const WATCHER_ACTIVE_LOOKBACK_SECS: i64 = 180;
 pub const WATCHER_COMPLETED_TTL_SECS: i64 = 15;
 
@@ -261,7 +258,10 @@ impl SqliteRoPollCursor {
     pub fn open_if_changed(&mut self, db_path: &Path) -> SqlitePollOpen {
         let wal_path = companion_sqlite_path(db_path, "-wal");
         let shm_path = companion_sqlite_path(db_path, "-shm");
-        if is_unsafe_path_tree(db_path) || is_unsafe_path(&wal_path) || is_unsafe_path(&shm_path) {
+        if is_unsafe_path_tree(db_path)
+            || is_unsafe_path_tree(&wal_path)
+            || is_unsafe_path_tree(&shm_path)
+        {
             return SqlitePollOpen::MissingOrUnsafe;
         }
         let sig = sqlite_mtime_signature(db_path);
@@ -275,9 +275,7 @@ impl SqliteRoPollCursor {
         let Some(uri) = sqlite_readonly_uri(db_path) else {
             return SqlitePollOpen::MissingOrUnsafe;
         };
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_URI
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let flags = sqlite_ro_open_flags();
         #[cfg(test)]
         {
             self.open_count += 1;

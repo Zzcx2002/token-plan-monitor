@@ -8,6 +8,57 @@ use crate::hookup::matrix::{
 };
 use crate::hookup::targets::{CliTarget, HOOKUP_TARGETS};
 
+pub const BAILIAN_CODING_ENDPOINT_CN: &str = "cn";
+pub const BAILIAN_CODING_ENDPOINT_INTL: &str = "intl";
+pub const BAILIAN_CODING_HOST_CN: &str = "coding.dashscope.aliyuncs.com";
+pub const BAILIAN_CODING_HOST_INTL: &str = "coding-intl.dashscope.aliyuncs.com";
+pub const BAILIAN_CODING_QUOTA_BEIJING_ONLY_HINT: &str =
+    "说明：百炼额度监控仅支持中国内地（北京）节点；国际站仅用于 CLI 接入推理端点。";
+
+pub fn normalize_bailian_coding_endpoint(raw: &str) -> crate::error::CoreResult<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "cn" | "cn-beijing" | "domestic" | "coding.dashscope.aliyuncs.com" => {
+            Ok(BAILIAN_CODING_ENDPOINT_CN)
+        }
+        "intl" | "international" | "coding-intl" | "coding-intl.dashscope.aliyuncs.com" => {
+            Ok(BAILIAN_CODING_ENDPOINT_INTL)
+        }
+        _ => Err(crate::error::CoreError::Validation(
+            "百炼 Coding Plan 仅支持国内站（cn）或国际站（intl）接入端点".to_string(),
+        )),
+    }
+}
+
+pub const fn bailian_coding_host_for_endpoint(endpoint: &str) -> &'static str {
+    let bytes = endpoint.as_bytes();
+    if bytes.len() == 4
+        && (bytes[0] == b'i' || bytes[0] == b'I')
+        && (bytes[1] == b'n' || bytes[1] == b'N')
+        && (bytes[2] == b't' || bytes[2] == b'T')
+        && (bytes[3] == b'l' || bytes[3] == b'L')
+    {
+        BAILIAN_CODING_HOST_INTL
+    } else {
+        BAILIAN_CODING_HOST_CN
+    }
+}
+
+pub fn bailian_coding_endpoint_from_base_url(base_url: &str) -> Option<&'static str> {
+    let parsed = crate::hookup::url_util::split_url(base_url.trim()).ok()?;
+    let host = parsed
+        .hostname
+        .as_deref()?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host == BAILIAN_CODING_HOST_INTL {
+        Some(BAILIAN_CODING_ENDPOINT_INTL)
+    } else if host == BAILIAN_CODING_HOST_CN {
+        Some(BAILIAN_CODING_ENDPOINT_CN)
+    } else {
+        None
+    }
+}
+
 const KEY_PREFIX_BAILIAN_CODING: &[&str] = &["sk-sp-"];
 const KEY_PREFIX_MIMO_TOKEN: &[&str] = &["tp-", "ttp-", "tpp-"];
 
@@ -86,8 +137,8 @@ const PLAN_SCOPE_SPECS: [PlanScopeTemplate; 7] = [
     },
     PlanScopeTemplate {
         plan_scope: PlanScopeKind::BailianCoding,
-        anthropic_url_tpl: "https://coding.dashscope.aliyuncs.com/apps/anthropic",
-        openai_url_tpl: "https://coding.dashscope.aliyuncs.com/v1",
+        anthropic_url_tpl: "https://{bailian_coding_host}/apps/anthropic",
+        openai_url_tpl: "https://{bailian_coding_host}/v1",
         codex_api_mode: "chat",
         codex_protocol: ApiProtocol::OpenAiChatCompletions,
         default_model: "auto",

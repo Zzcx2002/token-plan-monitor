@@ -100,11 +100,26 @@ struct PlanAccountDto<'a> {
     vault_masked_suffix: Option<&'a str>,
     vault_ak_masked_suffix: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    vault_error_zh: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     plan_name: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan_tier: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan_tier_source: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+struct MeteredVaultStatusDto<'a> {
+    account_id: &'a str,
+    provider: &'a str,
+    label: &'a str,
+    enabled: bool,
+    vault_saved: bool,
+    vault_masked_suffix: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vault_error_zh: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -168,11 +183,14 @@ pub(crate) fn window_json(w: &WindowQuotaView) -> Value {
     serde_json::to_value(dto).unwrap_or_else(|_| json!({}))
 }
 
+type PlanVaultStatus = (bool, Option<String>, Option<String>, Option<String>);
+
 pub(crate) fn plan_account_json(
     a: &PlanAccountView,
-    vault_status: Option<(bool, Option<String>, Option<String>)>,
+    vault_status: Option<PlanVaultStatus>,
 ) -> Value {
-    let (saved, masked_suffix, ak_masked_suffix) = vault_status.unwrap_or((false, None, None));
+    let (saved, masked_suffix, ak_masked_suffix, vault_error_zh) =
+        vault_status.unwrap_or((false, None, None, None));
     let dto = PlanAccountDto {
         id: &a.id,
         name: &a.name,
@@ -186,6 +204,7 @@ pub(crate) fn plan_account_json(
         vault_saved: saved,
         vault_masked_suffix: masked_suffix.as_deref(),
         vault_ak_masked_suffix: ak_masked_suffix.as_deref(),
+        vault_error_zh: vault_error_zh.as_deref(),
         plan_name: non_empty_opt(a.plan_name.as_deref()),
         plan_tier: non_empty_opt(a.plan_tier.as_deref()),
         plan_tier_source: non_empty_opt(a.plan_tier_source.as_deref()),
@@ -248,9 +267,9 @@ fn plan_vault_presence(
     backend: &dyn SecretBackend,
     provider: &str,
     account_id: &str,
-) -> (bool, Option<String>, Option<String>) {
+) -> PlanVaultStatus {
     if matches!(provider.trim(), "antigravity" | "codex") {
-        return (false, None, None);
+        return (false, None, None, None);
     }
     let cv = CredentialVault::new(backend);
     match cv.load_plan_credentials(provider, Some(account_id)) {
@@ -262,20 +281,50 @@ fn plan_vault_presence(
                 let m = mask_secret_for_display(&creds.access_key_id);
                 (!m.is_empty()).then_some(m)
             };
-            (true, (!sk.is_empty()).then_some(sk), ak)
+            (true, (!sk.is_empty()).then_some(sk), ak, None)
         }
-        _ => (false, None, None),
+        Ok(None) => (false, None, None, None),
+        Err(err) => (
+            false,
+            None,
+            None,
+            Some(format!("读取凭据库失败：{}", err.to_user_zh())),
+        ),
     }
 }
 
-fn metered_vault_presence(backend: &dyn SecretBackend, account_id: &str) -> (bool, Option<String>) {
+fn metered_vault_presence(
+    backend: &dyn SecretBackend,
+    account_id: &str,
+) -> (bool, Option<String>, Option<String>) {
     let cv = CredentialVault::new(backend);
     match cv.load_metered_secret(account_id, "api_key") {
         Ok(Some(val)) => {
             let m = mask_secret_for_display(&val);
-            (true, (!m.is_empty()).then_some(m))
+            (true, (!m.is_empty()).then_some(m), None)
         }
-        _ => (false, None),
+        Ok(None) => (false, None, None),
+        Err(err) => (
+            false,
+            None,
+            Some(format!("读取凭据库失败：{}", err.to_user_zh())),
+        ),
+    }
+}
+
+fn read_pref_or_warn<T: Default>(
+    path: &std::path::Path,
+    filename: &str,
+    warnings: &mut Vec<String>,
+    parse: impl FnOnce(&Value) -> T,
+) -> T {
+    match read_json_value(path) {
+        Ok(Some(v)) => parse(&v),
+        Ok(None) => T::default(),
+        Err(err) => {
+            warnings.push(format!("读取 {filename} 失败：{}", err.to_user_zh()));
+            T::default()
+        }
     }
 }
 
@@ -292,32 +341,39 @@ pub(crate) fn build_snapshot_json(rt: &TpmRuntime) -> String {
             (*load_live_view_state_with_default_idle(&rt.data_dir, false, false)).clone()
         });
 
-    let cfg = read_json_value(&rt.data_dir.join("config.json"))
-        .ok()
-        .flatten()
-        .map(|v| ConfigFile::from_json_tolerant(&v))
-        .unwrap_or_default();
-    let appearance = read_json_value(&rt.data_dir.join("appearance.json"))
-        .ok()
-        .flatten()
-        .map(|v| AppearancePreferences::from_json_tolerant(&v))
-        .unwrap_or_default();
-    let agents_file = read_json_value(&rt.data_dir.join("agents.json"))
-        .ok()
-        .flatten()
-        .map(|v| AgentsFile::from_json_with_migration(&v).0)
-        .unwrap_or_default();
-    let widget = read_json_value(&rt.data_dir.join("widget.json"))
-        .ok()
-        .flatten()
-        .map(|v| WidgetFile::from_json_tolerant(&v))
-        .unwrap_or_default();
-    let metered_prefs = read_json_value(&rt.data_dir.join("metered.json"))
-        .ok()
-        .flatten()
-        .map(|v| MeteredPreferences::from_json_tolerant(&v))
-        .unwrap_or_default();
+    let mut prefs_warnings: Vec<String> = Vec::new();
+    let cfg = read_pref_or_warn(
+        &rt.data_dir.join("config.json"),
+        "config.json",
+        &mut prefs_warnings,
+        ConfigFile::from_json_tolerant,
+    );
+    let appearance = read_pref_or_warn(
+        &rt.data_dir.join("appearance.json"),
+        "appearance.json",
+        &mut prefs_warnings,
+        AppearancePreferences::from_json_tolerant,
+    );
+    let agents_file = read_pref_or_warn(
+        &rt.data_dir.join("agents.json"),
+        "agents.json",
+        &mut prefs_warnings,
+        |v| AgentsFile::from_json_with_migration(v).0,
+    );
+    let widget = read_pref_or_warn(
+        &rt.data_dir.join("widget.json"),
+        "widget.json",
+        &mut prefs_warnings,
+        WidgetFile::from_json_tolerant,
+    );
+    let metered_prefs = read_pref_or_warn(
+        &rt.data_dir.join("metered.json"),
+        "metered.json",
+        &mut prefs_warnings,
+        MeteredPreferences::from_json_tolerant,
+    );
 
+    let mut first_vault_error: Option<String> = None;
     let mut plan_accounts_json = Vec::with_capacity(state.accounts.len());
     for acc in &state.accounts {
         let cfg_acc = cfg
@@ -327,6 +383,11 @@ pub(crate) fn build_snapshot_json(rt: &TpmRuntime) -> String {
             .find(|c| c.account_id == acc.id);
         let status =
             cfg_acc.map(|c| plan_vault_presence(rt.vault.as_ref(), &c.provider, &c.account_id));
+        if first_vault_error.is_none() {
+            if let Some((_, _, _, Some(ref msg))) = status {
+                first_vault_error = Some(msg.clone());
+            }
+        }
         plan_accounts_json.push(plan_account_json(acc, status));
     }
 
@@ -334,15 +395,22 @@ pub(crate) fn build_snapshot_json(rt: &TpmRuntime) -> String {
         .accounts
         .iter()
         .map(|a| {
-            let (saved, masked) = metered_vault_presence(rt.vault.as_ref(), &a.account_id);
-            json!({
-                "account_id": a.account_id,
-                "provider": a.provider,
-                "label": a.label,
-                "enabled": a.enabled,
-                "vault_saved": saved,
-                "vault_masked_suffix": masked,
-            })
+            let (saved, masked, verr) = metered_vault_presence(rt.vault.as_ref(), &a.account_id);
+            if first_vault_error.is_none() {
+                if let Some(ref msg) = verr {
+                    first_vault_error = Some(msg.clone());
+                }
+            }
+            let dto = MeteredVaultStatusDto {
+                account_id: &a.account_id,
+                provider: &a.provider,
+                label: &a.label,
+                enabled: a.enabled,
+                vault_saved: saved,
+                vault_masked_suffix: masked.as_deref(),
+                vault_error_zh: verr.as_deref(),
+            };
+            serde_json::to_value(dto).unwrap_or_else(|_| json!({}))
         })
         .collect();
 
@@ -422,6 +490,15 @@ pub(crate) fn build_snapshot_json(rt: &TpmRuntime) -> String {
     if let Some(obj) = payload.as_object_mut() {
         if let Value::Object(overlay) = settings_overlay_json(&cfg.settings, &metered_prefs) {
             obj.extend(overlay);
+        }
+        if let Some(ref verr) = first_vault_error {
+            obj.insert("vault_error_zh".to_string(), Value::String(verr.clone()));
+        }
+        if !prefs_warnings.is_empty() {
+            obj.insert(
+                "prefs_warning_zh".to_string(),
+                Value::String(prefs_warnings.join("；")),
+            );
         }
         if let Ok(guard) = rt.last_agent_scan.lock() {
             if let Some(ref scan) = *guard {

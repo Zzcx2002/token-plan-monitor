@@ -473,14 +473,21 @@ fn lifecycle_d39_guard_and_cli_hook_fast_path() -> Result<(), Box<dyn std::error
         .as_str()
         .is_some_and(|s| s.contains("/api/v3") || s.contains("按量计费端点")));
 
-    // Zero-GUI agent hook fast path (< 15ms).
-    let c_args = CString::new(r#"["--agent","claude_code"]"#)?;
+    // Zero-GUI agent hook fast path (< 15ms) isolated to test temp data dir (MEDIUM-1).
+    let args_json = json!([
+        "--agent",
+        "claude_code",
+        "--data-dir",
+        dir.0.to_string_lossy()
+    ]);
+    let c_args = CString::new(args_json.to_string())?;
     let c_stdin = CString::new(r#"{"session_id":"s1","hook_event_name":"Stop"}"#)?;
     let t0 = Instant::now();
     // SAFETY: valid C strings.
     let hook_rc = unsafe { tpm_runtime_cli_agent_hook(c_args.as_ptr(), c_stdin.as_ptr()) };
-    assert!(hook_rc >= 0);
+    assert_eq!(hook_rc, 0);
     assert!(t0.elapsed() < Duration::from_millis(500));
+    assert!(dir.0.join("agent-state").is_dir());
 
     // SAFETY: free once.
     unsafe { tpm_runtime_free(rt) };

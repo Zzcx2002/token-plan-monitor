@@ -11,7 +11,7 @@ use crate::hookup::url_util::{
     DEEPSEEK_OFFICIAL_HOST, MIMO_TOKEN_PLAN_HOSTS,
 };
 use crate::http::is_loopback_host;
-use crate::metered::proxy::router::has_unsafe_path;
+use crate::metered::proxy::router::{double_percent_decode, has_unsafe_path};
 use crate::metered::proxy::ssrf::is_forbidden_host;
 use crate::providers::models::{PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO};
 use crate::vault::validate_metered_account_id;
@@ -58,10 +58,41 @@ pub fn is_own_local_proxy_url(base_url: &str, running_proxy_port: Option<u16>) -
     )
 }
 
+fn matches_payg_v3_or_compatible(path: &str) -> bool {
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in path.split(['/', '\\']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            s => stack.push(s),
+        }
+    }
+    stack.len() >= 2
+        && stack[0].eq_ignore_ascii_case("api")
+        && (stack[1].eq_ignore_ascii_case("v3") || stack[1].eq_ignore_ascii_case("compatible"))
+}
+
+pub(crate) fn is_plan_forbidden_payg_path(raw_path: &str) -> bool {
+    matches_payg_v3_or_compatible(raw_path)
+        || matches_payg_v3_or_compatible(&double_percent_decode(raw_path))
+}
+
 pub fn resolve_catalog_endpoint(
     base_url: &str,
     provider: &str,
     plan_scope: &str,
+    running_proxy_port: Option<u16>,
+) -> CoreResult<CatalogEndpoint> {
+    resolve_catalog_endpoint_for_source(base_url, provider, plan_scope, "", running_proxy_port)
+}
+
+pub fn resolve_catalog_endpoint_for_source(
+    base_url: &str,
+    provider: &str,
+    plan_scope: &str,
+    source_kind: &str,
     running_proxy_port: Option<u16>,
 ) -> CoreResult<CatalogEndpoint> {
     let (_, parsed) = parse_validated_base_url(base_url)?;
@@ -104,12 +135,20 @@ pub fn resolve_catalog_endpoint(
         });
     }
     if host.contains('%')
+        || host.contains('\\')
         || host.to_ascii_lowercase().ends_with(".internal")
         || is_loopback_host(&host)
         || is_forbidden_host(&host)
     {
         return Err(CoreError::Validation(
             "已拦截：禁止向本机或内网地址查询模型目录".to_string(),
+        ));
+    }
+    if source_kind.trim().eq_ignore_ascii_case("plan") && is_plan_forbidden_payg_path(&parsed.path)
+    {
+        return Err(CoreError::Validation(
+            "已拦截：套餐模式禁止向按量计费端点（/api/v3 或 /api/compatible）查询模型目录"
+                .to_string(),
         ));
     }
     let https_std_port =
@@ -349,5 +388,58 @@ mod tests {
                 "expected SSRF block for {bad}"
             );
         }
+    }
+
+    #[test]
+    fn plan_source_rejects_payg_v3_and_compatible_paths() {
+        for bad in [
+            "https://ark.cn-beijing.volces.com/api/v3",
+            "https://ark.cn-beijing.volces.com/api/v3/models",
+            "https://ark.cn-beijing.volces.com/api/compatible",
+            "https://ark.cn-beijing.volces.com/api/compatible/v1",
+            "https://ark.cn-beijing.volces.com/api/./v3",
+            "https://ark.cn-beijing.volces.com/api/coding/../v3",
+            "https://ark.cn-beijing.volces.com/api/plan/../compatible",
+            "https://ark.cn-beijing.volces.com/api\\v3",
+            "https://ark.cn-beijing.volces.com/api\\compatible",
+            "https://ark.cn-beijing.volces.com/api/coding/%2e%2e/v3",
+            "https://ark.cn-beijing.volces.com/api/coding/%252e%252e/v3",
+            "https://ark.cn-beijing.volces.com/api/%25763",
+            "https://ark.cn-beijing.volces.com/api/%2563ompatible",
+            "https://ark.cn-beijing.volces.com/api/coding/..%255cv3",
+            "https://ark.cn-beijing.volces.com\\api\\v3",
+        ] {
+            assert!(
+                resolve_catalog_endpoint_for_source(
+                    bad,
+                    "volcengine",
+                    "coding_plan",
+                    "plan",
+                    None,
+                )
+                .is_err(),
+                "expected D-39 plan block for {bad}"
+            );
+        }
+        for ok in [
+            "https://ark.cn-beijing.volces.com/api/coding",
+            "https://ark.cn-beijing.volces.com/api/coding/v3",
+            "https://ark.cn-beijing.volces.com/api/plan",
+            "https://ark.cn-beijing.volces.com/api/plan/v3",
+        ] {
+            assert!(
+                resolve_catalog_endpoint_for_source(ok, "volcengine", "coding_plan", "plan", None,)
+                    .is_ok(),
+                "expected valid plan path for {ok}"
+            );
+        }
+        assert!(resolve_catalog_endpoint_for_source(
+            "https://ark.cn-beijing.volces.com/api/v3",
+            "volcengine",
+            "",
+            "manual",
+            None,
+        )
+        .is_ok());
     }
 }

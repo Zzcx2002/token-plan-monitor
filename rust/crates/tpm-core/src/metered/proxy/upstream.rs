@@ -3,7 +3,6 @@
 //! Request handling, pinned DNS TCP/TLS upstream forwarding, zero-copy
 //! response relaying, and ledger event emission.
 
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -32,7 +31,10 @@ use crate::metered::proxy::security::{
     filter_response_headers, is_allowed_loopback_host, is_forbidden_origin_or_fetch,
 };
 use crate::metered::proxy::server::ProxySharedState;
-use crate::metered::proxy::ssrf::{resolve_and_pin_target, PinnedUpstreamTarget};
+use crate::metered::proxy::ssrf::{
+    connect_pinned_tcp_with_timeout, handshake_pinned_tls, resolve_and_pin_target,
+    PinnedUpstreamTarget,
+};
 use crate::metered::proxy::stream_body::{
     empty_proxy_body, full_bytes_body, ActiveStreamGuard, InFlightGuard, MeteredTeeBody,
     ProxyBoxBody,
@@ -221,7 +223,7 @@ async fn send_pinned_upstream(
         let _ = stream.set_nodelay(true);
         stream
     } else {
-        connect_pinned_tcp(&pinned.addrs).await?
+        connect_pinned_tcp_with_timeout(&pinned.addrs, UPSTREAM_CONNECT_TIMEOUT).await?
     };
     if is_https && env_proxy.is_some() {
         open_http_connect_tunnel(
@@ -236,13 +238,13 @@ async fn send_pinned_upstream(
         let Some(connector) = tls_connector else {
             return Err("TLS connector unavailable".to_string());
         };
-        let tls_stream = tokio::time::timeout(
+        let tls_stream = handshake_pinned_tls(
+            &pinned.sni_hostname,
             UPSTREAM_CONNECT_TIMEOUT,
-            connector.connect(&pinned.sni_hostname, tcp_stream),
+            connector,
+            tcp_stream,
         )
-        .await
-        .map_err(|_| "Upstream TLS handshake timed out".to_string())?
-        .map_err(|_| "Upstream TLS handshake failed".to_string())?;
+        .await?;
         let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls_stream))
             .await
             .map_err(|_| "Upstream HTTP handshake failed".to_string())?;
@@ -299,21 +301,6 @@ async fn send_pinned_upstream(
         .await
         .map_err(|_| "Upstream response timed out".to_string())?
         .map_err(|_| "Upstream connection error".to_string())
-}
-
-async fn connect_pinned_tcp(addrs: &[SocketAddr]) -> Result<TcpStream, String> {
-    let mut last_err = "No validated upstream address".to_string();
-    for &addr in addrs {
-        match tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
-            Ok(Ok(stream)) => {
-                let _ = stream.set_nodelay(true);
-                return Ok(stream);
-            }
-            Ok(Err(_)) => last_err = "Upstream TCP connect failed".to_string(),
-            Err(_) => last_err = "Upstream TCP connect timed out".to_string(),
-        }
-    }
-    Err(last_err)
 }
 
 #[allow(clippy::too_many_arguments)]

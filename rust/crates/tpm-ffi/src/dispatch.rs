@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use tpm_core::__serde::Serialize;
 use tpm_core::metered::proxy::is_forbidden_host;
 use tpm_core::runtime::export_helper::{
     export_metered_csv_from_data_dir, query_history_snapshot, refresh_local_provider_now,
@@ -33,8 +34,37 @@ fn ok_json(extra: Value) -> String {
     Value::Object(obj).to_string()
 }
 
+#[derive(Serialize)]
+#[serde(crate = "tpm_core::__serde")]
+struct ErrorDto<'a> {
+    ok: bool,
+    error_zh: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_kind: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vault_error_zh: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefs_warning_zh: Option<&'a str>,
+}
+
 fn err_json(msg: &str) -> String {
     json!({"ok": false, "error_zh": msg}).to_string()
+}
+
+pub(crate) fn err_json_kind(
+    kind: &str,
+    msg: &str,
+    vault_error_zh: Option<&str>,
+    prefs_warning_zh: Option<&str>,
+) -> String {
+    let dto = ErrorDto {
+        ok: false,
+        error_zh: msg,
+        error_kind: Some(kind),
+        vault_error_zh,
+        prefs_warning_zh,
+    };
+    serde_json::to_string(&dto).unwrap_or_else(|_| err_json(msg))
 }
 
 /// Reload `rt.current_state` without holding any mutex across disk I/O or collector wake.
@@ -209,11 +239,19 @@ fn handle_delete_plan_account(rt: &TpmRuntime, payload: &serde_json::Map<String,
         return err_json("缺少 account_id");
     };
     let path = rt.data_dir.join("config.json");
-    let mut cfg = read_json_value(&path)
-        .ok()
-        .flatten()
-        .map(|v| ConfigFile::from_json_tolerant(&v))
-        .unwrap_or_default();
+    let mut cfg = match read_json_value(&path) {
+        Ok(Some(v)) => ConfigFile::from_json_tolerant(&v),
+        Ok(None) => ConfigFile::default(),
+        Err(e) => {
+            let warn = format!("读取 config.json 失败：{}", e.to_user_zh());
+            return err_json_kind(
+                "prefs_error",
+                &format!("读取套餐配置失败：{}", e.to_user_zh()),
+                None,
+                Some(&warn),
+            );
+        }
+    };
     let Some(target) = cfg
         .settings
         .accounts
@@ -225,17 +263,24 @@ fn handle_delete_plan_account(rt: &TpmRuntime, payload: &serde_json::Map<String,
     };
     cfg.settings.accounts.retain(|a| a.account_id != account_id);
     if let Err(e) = write_schema_json(&path, &cfg, true) {
-        return err_json(&format!("删除账号更新配置失败：{e}"));
+        return err_json_kind(
+            "io_error",
+            &format!("删除账号更新配置失败：{}", e.to_user_zh()),
+            None,
+            None,
+        );
     }
     let cv = CredentialVault::new(rt.vault.as_ref());
     let include_legacy = default_plan_account_id(&target.provider).ok().as_deref()
         == Some(target.account_id.as_str());
     if let Err(e) = cv.delete_plan_credentials(&target.provider, &target.account_id, include_legacy)
     {
-        return err_json(&format!("账号已移除，但清理凭据失败：{e}"));
+        let msg = format!("账号已移除，但清理凭据失败：{}", e.to_user_zh());
+        return err_json_kind("vault_error", &msg, Some(&msg), None);
     }
     if let Err(e) = cv.delete_plan_inference_keys(&target.provider, &target.account_id) {
-        return err_json(&format!("账号已移除，但清理推理密钥失败：{e}"));
+        let msg = format!("账号已移除，但清理推理密钥失败：{}", e.to_user_zh());
+        return err_json_kind("vault_error", &msg, Some(&msg), None);
     }
     refresh_state_after_config_change(rt);
     let rev = rt.bump_and_notify(TPM_EVENT_CONFIG_CHANGED);
@@ -248,11 +293,19 @@ fn handle_set_metered_account(rt: &TpmRuntime, payload: &serde_json::Map<String,
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let path = rt.data_dir.join("metered.json");
-    let mut prefs = read_json_value(&path)
-        .ok()
-        .flatten()
-        .map(|v| MeteredPreferences::from_json_tolerant(&v))
-        .unwrap_or_default();
+    let mut prefs = match read_json_value(&path) {
+        Ok(Some(v)) => MeteredPreferences::from_json_tolerant(&v),
+        Ok(None) => MeteredPreferences::default(),
+        Err(e) => {
+            let warn = format!("读取 metered.json 失败：{}", e.to_user_zh());
+            return err_json_kind(
+                "prefs_error",
+                &format!("读取按量配置失败：{}", e.to_user_zh()),
+                None,
+                Some(&warn),
+            );
+        }
+    };
     if delete {
         let Some(id) = payload
             .get("account_id")
@@ -264,12 +317,29 @@ fn handle_set_metered_account(rt: &TpmRuntime, payload: &serde_json::Map<String,
         };
         prefs.accounts.retain(|a| a.account_id != id);
         if let Err(e) = write_schema_json(&path, &prefs, true) {
-            return err_json(&format!("保存按量配置失败：{e}"));
+            return err_json_kind(
+                "io_error",
+                &format!("保存按量配置失败：{}", e.to_user_zh()),
+                None,
+                None,
+            );
         }
         let cv = CredentialVault::new(rt.vault.as_ref());
-        let _ = cv.delete_metered_secrets(id);
+        let vault_err = cv.delete_metered_secrets(id).err();
         refresh_state_after_config_change(rt);
         let rev = rt.bump_and_notify(TPM_EVENT_CONFIG_CHANGED);
+        if let Some(err) = vault_err {
+            let msg = format!("账号已移除，但清理按量凭据失败：{}", err.to_user_zh());
+            return json!({
+                "ok": false,
+                "error_zh": msg,
+                "error_kind": "vault_error",
+                "vault_error_zh": msg,
+                "deleted_account_id": id,
+                "revision": rev,
+            })
+            .to_string();
+        }
         return ok_json(json!({"deleted_account_id": id, "revision": rev}));
     }
     let acc_val = payload
@@ -309,16 +379,19 @@ fn handle_query_history(rt: &TpmRuntime, payload: &serde_json::Map<String, Value
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let cfg = read_json_value(&rt.data_dir.join("config.json"))
-        .ok()
-        .flatten()
-        .map(|v| ConfigFile::from_json_tolerant(&v))
-        .unwrap_or_default();
-    let metered_prefs = read_json_value(&rt.data_dir.join("metered.json"))
-        .ok()
-        .flatten()
-        .map(|v| MeteredPreferences::from_json_tolerant(&v))
-        .unwrap_or_default();
+    let mut warnings = Vec::new();
+    let cfg = read_json_or_warn(
+        &rt.data_dir.join("config.json"),
+        "config.json",
+        &mut warnings,
+        ConfigFile::from_json_tolerant,
+    );
+    let metered_prefs = read_json_or_warn(
+        &rt.data_dir.join("metered.json"),
+        "metered.json",
+        &mut warnings,
+        MeteredPreferences::from_json_tolerant,
+    );
     let (plan_hist, m_points) =
         query_history_snapshot(&rt.data_dir, &cfg, &metered_prefs, selected);
     let metered_points: Vec<Value> = m_points
@@ -349,11 +422,16 @@ fn handle_query_history(rt: &TpmRuntime, payload: &serde_json::Map<String, Value
             })
         })
         .collect();
-    ok_json(json!({
-        "currency_symbol": plan_hist.currency_symbol,
-        "cycles": cycles,
-        "metered_points": metered_points,
-    }))
+    let mut extra = json!({ "currency_symbol": plan_hist.currency_symbol, "cycles": cycles, "metered_points": metered_points });
+    if !warnings.is_empty() {
+        if let Some(obj) = extra.as_object_mut() {
+            obj.insert(
+                "prefs_warning_zh".to_string(),
+                Value::String(warnings.join("；")),
+            );
+        }
+    }
+    ok_json(extra)
 }
 
 fn handle_export_metered_csv(rt: &TpmRuntime, payload: &serde_json::Map<String, Value>) -> String {
@@ -382,11 +460,13 @@ fn handle_refresh_offline_provider(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let cfg = read_json_value(&rt.data_dir.join("config.json"))
-        .ok()
-        .flatten()
-        .map(|v| ConfigFile::from_json_tolerant(&v))
-        .unwrap_or_default();
+    let mut warnings = Vec::new();
+    let cfg = read_json_or_warn(
+        &rt.data_dir.join("config.json"),
+        "config.json",
+        &mut warnings,
+        ConfigFile::from_json_tolerant,
+    );
     let threshold = f64::from(cfg.settings.alert.threshold_percent);
     let mut refreshed = Vec::new();
     for acc in cfg.settings.accounts.iter().filter(|a| {
@@ -409,7 +489,32 @@ fn handle_refresh_offline_provider(
         *g = Some(Arc::clone(&next_state));
     }
     let rev = rt.bump_and_notify(TPM_EVENT_SNAPSHOT_UPDATED);
-    ok_json(json!({"refreshed": refreshed, "revision": rev}))
+    let mut out = json!({"refreshed": refreshed, "revision": rev});
+    if !warnings.is_empty() {
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert(
+                "prefs_warning_zh".to_string(),
+                Value::String(warnings.join("；")),
+            );
+        }
+    }
+    ok_json(out)
+}
+
+fn read_json_or_warn<T: Default>(
+    path: &std::path::Path,
+    label: &str,
+    warnings: &mut Vec<String>,
+    parse: impl FnOnce(&Value) -> T,
+) -> T {
+    match read_json_value(path) {
+        Ok(Some(v)) => parse(&v),
+        Ok(None) => T::default(),
+        Err(e) => {
+            warnings.push(format!("读取 {label} 失败：{}", e.to_user_zh()));
+            T::default()
+        }
+    }
 }
 
 pub(crate) fn handle_dispatch_json(rt: &TpmRuntime, raw_json: &str) -> String {

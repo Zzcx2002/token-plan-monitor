@@ -139,7 +139,7 @@ use tpm_core::paths::data_directory;
 const SELF_CHECK_REPORT: &str = "self-check-result.txt";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().collect();
+    let args: Vec<String> = tpm_core::hook::lossy_os_args(env::args_os());
     if args.get(1).map(String::as_str) == Some("agent-hook") {
         let code = run_hook_cli(&args[2..], None);
         return ExitCode::from((code & 0xFF) as u8);

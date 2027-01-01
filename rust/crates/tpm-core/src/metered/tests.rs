@@ -315,13 +315,43 @@ fn readonly_sqlite_creates_zero_wal_shm_and_blocks_writes() {
     assert!(!wal.exists());
     assert!(!shm.exists());
 
-    // Verify open_sqlite_readonly enforces query_only and creates zero sidecar files
-    let ro = open_sqlite_readonly(&db_path, 250);
+    // Verify open_sqlite_readonly enforces NO_MUTEX, ?mode=ro (no immutable=1),
+    // query_only=ON, busy_timeout<=250, and rejects unsafe symlink/dir targets.
+    let flags = crate::metered::readers::sqlite_ro_open_flags();
+    assert!(flags.contains(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY));
+    assert!(flags.contains(rusqlite::OpenFlags::SQLITE_OPEN_URI));
+    assert!(flags.contains(rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX));
+    let uri = crate::metered::readers::sqlite_readonly_uri(&db_path).unwrap_or_default();
+    assert!(uri.contains("?mode=ro") && !uri.contains("immutable=1"));
+    let ro = open_sqlite_readonly(&db_path, 1500);
     assert!(ro.is_some());
     if let Some(conn) = ro {
+        let q_only: i64 = conn
+            .query_row("PRAGMA query_only", [], |r| r.get(0))
+            .unwrap_or(0);
+        let busy: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap_or(0);
+        assert_eq!(q_only, 1);
+        assert_eq!(busy, 250);
+        assert!(conn.execute("CREATE TABLE bad(id INT)", []).is_err());
         assert!(conn
             .execute("INSERT INTO session VALUES ('bad', 'x')", [])
             .is_err());
+    }
+    assert!(open_sqlite_readonly(&dir, 250).is_none());
+    #[cfg(unix)]
+    {
+        let link_db = dir.join("sym.db");
+        if std::os::unix::fs::symlink(&db_path, &link_db).is_ok() {
+            assert!(open_sqlite_readonly(&link_db, 250).is_none());
+        }
+        let link_dir = test_temp_dir("sqlite-sym-anc");
+        let anc_link = link_dir.join("anc");
+        if std::os::unix::fs::symlink(&dir, &anc_link).is_ok() {
+            assert!(open_sqlite_readonly(&anc_link.join("mimocode.db"), 250).is_none());
+        }
+        let _ = fs::remove_dir_all(&link_dir);
     }
     assert!(!wal.exists());
     assert!(!shm.exists());

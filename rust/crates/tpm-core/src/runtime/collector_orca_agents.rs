@@ -11,7 +11,7 @@ use crate::agent::orca_discovery::{
     OrcaLiveActivity, OrcaSessionIndex,
 };
 use crate::agent::orca_profile::try_load_profile_workspace_maps_with_bots;
-use crate::agent::orca_sqlite::open_sqlite_readonly;
+use crate::agent::orca_sqlite::{open_sqlite_readonly, SQLITE_RO_BUSY_TIMEOUT_MS};
 use crate::agent::{
     agent_display_label, merge_orca_sessions, read_active_profile_id,
     resolve_authoritative_orca_parent, sanitize_id, AgentSession, OrcaOrchestrationSnapshot,
@@ -79,7 +79,7 @@ pub(crate) fn load_orca_domain_bundle(
     profile_maps: &ProfileWorkspaceMaps,
     now: DateTime<Utc>,
 ) -> Option<OrcaDomainBundle> {
-    let conn = open_sqlite_readonly(domain_db, 1500)?;
+    let conn = open_sqlite_readonly(domain_db, SQLITE_RO_BUSY_TIMEOUT_MS)?;
     let infos = try_load_domain_sessions_on_conn(
         &conn,
         &profile_maps.folder_labels,

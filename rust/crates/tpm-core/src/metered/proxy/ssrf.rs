@@ -223,6 +223,42 @@ impl DnsResolver for SystemDnsResolver {
     }
 }
 
+/// Resolve and freshly validate every IP for `host` (zero DNS cache reuse)
+/// and pin them into `SocketAddr`s while preserving the original hostname for TLS SNI.
+pub async fn resolve_and_validate_host(
+    host: &str,
+    port: u16,
+    resolver: &Arc<dyn DnsResolver>,
+) -> Result<PinnedUpstreamTarget, SsrfError> {
+    let clean_host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if clean_host.is_empty() {
+        return Err(SsrfError::new("上游域名为空"));
+    }
+    if is_forbidden_host(clean_host) {
+        return Err(SsrfError::new("上游域名解析指向本机或内网地址"));
+    }
+    if let Ok(ip) = clean_host.parse::<IpAddr>() {
+        if is_forbidden_ip(ip) {
+            return Err(SsrfError::new("上游域名解析指向本机或内网地址"));
+        }
+        return Ok(PinnedUpstreamTarget {
+            sni_hostname: clean_host.to_string(),
+            port,
+            addrs: vec![SocketAddr::new(ip, port)],
+        });
+    }
+    let resolved = resolver.resolve(clean_host, port).await?;
+    let valid = validate_resolved_ips(clean_host, &resolved)?;
+    Ok(PinnedUpstreamTarget {
+        sni_hostname: clean_host.to_string(),
+        port,
+        addrs: valid
+            .into_iter()
+            .map(|ip| SocketAddr::new(ip, port))
+            .collect(),
+    })
+}
+
 /// Resolve and validate all IPs for `host`, pin them into `SocketAddr`s, and
 /// preserve the original hostname for TLS SNI / certificate verification.
 pub async fn resolve_and_pin_target(
@@ -296,6 +332,51 @@ pub async fn resolve_and_pin_target(
             .map(|ip| SocketAddr::new(ip, port))
             .collect(),
     })
+}
+
+pub(crate) async fn connect_pinned_tcp_with_timeout(
+    addrs: &[SocketAddr],
+    timeout: Duration,
+) -> Result<tokio::net::TcpStream, String> {
+    let mut last_err = "No validated upstream address".to_string();
+    for &addr in addrs {
+        match tokio::time::timeout(timeout, tokio::net::TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => {
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
+            Ok(Err(_)) => last_err = "Upstream TCP connect failed".to_string(),
+            Err(_) => last_err = "Upstream TCP connect timed out".to_string(),
+        }
+    }
+    Err(last_err)
+}
+
+pub(crate) async fn handshake_pinned_tls(
+    sni_hostname: &str,
+    timeout: Duration,
+    tls_connector: &tokio_native_tls::TlsConnector,
+    tcp_stream: tokio::net::TcpStream,
+) -> Result<tokio_native_tls::TlsStream<tokio::net::TcpStream>, String> {
+    tokio::time::timeout(timeout, tls_connector.connect(sni_hostname, tcp_stream))
+        .await
+        .map_err(|_| "Upstream TLS handshake timed out".to_string())?
+        .map_err(|_| "Upstream TLS handshake failed".to_string())
+}
+
+pub(crate) async fn connect_pinned_tls_stream(
+    pinned: &PinnedUpstreamTarget,
+    connect_timeout: Duration,
+    tls_connector: &tokio_native_tls::TlsConnector,
+) -> Result<tokio_native_tls::TlsStream<tokio::net::TcpStream>, String> {
+    let tcp_stream = connect_pinned_tcp_with_timeout(&pinned.addrs, connect_timeout).await?;
+    handshake_pinned_tls(
+        &pinned.sni_hostname,
+        connect_timeout,
+        tls_connector,
+        tcp_stream,
+    )
+    .await
 }
 
 #[cfg(test)]

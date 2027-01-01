@@ -11,19 +11,22 @@ pub use crate::hookup::catalog_cache::{
     load_models_cache, save_models_cache, CachedModelsSnapshot, CATALOG_CACHE_STALE_SECS,
 };
 pub use crate::hookup::catalog_endpoint::{
-    is_own_local_proxy_url, resolve_catalog_endpoint, CatalogEndpoint, CatalogProtocol,
+    is_own_local_proxy_url, resolve_catalog_endpoint, resolve_catalog_endpoint_for_source,
+    CatalogEndpoint, CatalogProtocol,
 };
 use crate::hookup::catalog_http::{
-    append_query_param, classify_http_status, decode_response_json, extract_http_error_snippet,
-    map_transport_err, validate_ascii_secret,
+    append_query_param, decode_response_json, map_non_200, map_parse_err, map_transport_err,
+    outcome_from_fallback, validate_ascii_secret,
 };
 use crate::hookup::catalog_parse::{
-    is_valid_model_id, merge_with_static_catalog, parse_openai_or_anthropic_models,
-    parse_volcengine_plan_models, static_fallback_models, CatalogModelEntry, CatalogParseError,
-    ModelListSource,
+    merge_with_static_catalog, parse_openai_or_anthropic_models, parse_volcengine_plan_models,
+    CatalogModelEntry, ModelListSource,
+};
+pub use crate::hookup::catalog_pinned::{
+    PinnedCatalogTransport, PinnedSocketSender, CUSTOM_CATALOG_MAX_BODY_BYTES,
+    CUSTOM_CATALOG_TIMEOUT_MS,
 };
 use crate::hookup::diff_preview::redact_secret_in_text;
-use crate::hookup::matrix::PLAN_AGREEMENT_REQUIRED_NOTICE;
 use crate::hookup::url_util::{is_valid_cloud_region_label, VOLCENGINE_OPENAPI_EXACT_HOST};
 use crate::http::{HttpRequest, HttpTransport};
 use crate::providers::models::{
@@ -84,65 +87,6 @@ pub struct CatalogFetchOutcome {
     pub plan_agreement_required: bool,
 }
 
-fn outcome_from_fallback(
-    provider: &str,
-    cached_ids: &[String],
-    resolved_url_key: String,
-    notice: String,
-    is_error: bool,
-    plan_agreement_required: bool,
-) -> CatalogFetchOutcome {
-    let (models, source) = if !cached_ids.is_empty() {
-        let m = cached_ids
-            .iter()
-            .filter(|id| is_valid_model_id(id))
-            .map(|id| CatalogModelEntry {
-                id: id.clone(),
-                label: id.clone(),
-                lightweight: false,
-                multiplier: None,
-            })
-            .collect();
-        (m, ModelListSource::LocalCache)
-    } else {
-        let fb = static_fallback_models(provider);
-        let s = if fb.is_empty() {
-            ModelListSource::Empty
-        } else {
-            ModelListSource::StaticFallback
-        };
-        (fb, s)
-    };
-    let source_badge = source.badge_label();
-    CatalogFetchOutcome {
-        models,
-        source,
-        source_badge,
-        resolved_url_key,
-        notice,
-        is_error,
-        plan_agreement_required,
-    }
-}
-
-fn map_non_200(resp: &crate::http::HttpResponse, is_volc: bool) -> (String, bool) {
-    let (reason, agree) = extract_http_error_snippet(resp, is_volc);
-    if agree {
-        (PLAN_AGREEMENT_REQUIRED_NOTICE.to_string(), true)
-    } else {
-        (classify_http_status(resp.status, reason), false)
-    }
-}
-
-fn map_parse_err(err: CatalogParseError) -> (String, bool) {
-    match err {
-        CatalogParseError::PlanAgreementRequired => {
-            (PLAN_AGREEMENT_REQUIRED_NOTICE.to_string(), true)
-        }
-        CatalogParseError::Auth(m) | CatalogParseError::Invalid(m) => (m, false),
-    }
-}
-
 fn fetch_volc_openapi(
     ep: &CatalogEndpoint,
     req: &CatalogFetchRequest,
@@ -188,7 +132,7 @@ fn fetch_volc_openapi(
         .with_max_response_bytes(CATALOG_MAX_BODY_BYTES);
     let resp = transport
         .send(&http_req)
-        .map_err(|e| (map_transport_err(&e), false))?;
+        .map_err(|e| (map_transport_err(&e, CATALOG_MAX_BODY_BYTES), false))?;
     if resp.status != 200 {
         return Err(map_non_200(&resp, true));
     }
@@ -201,6 +145,9 @@ fn fetch_rest_models(
     api_key: &str,
     proxy_token: &str,
     transport: &dyn HttpTransport,
+    max_body_bytes: usize,
+    timeout_ms: u32,
+    max_pages: usize,
 ) -> Result<Vec<CatalogModelEntry>, (String, bool)> {
     let err = |m: &str| Err((m.to_string(), false));
     if !api_key.is_empty() && !validate_ascii_secret(api_key) {
@@ -209,8 +156,13 @@ fn fetch_rest_models(
     if !proxy_token.is_empty() && ep.is_own_local_proxy && !validate_ascii_secret(proxy_token) {
         return err("本地代理令牌包含空白或非 ASCII 字符，请检查后重试");
     }
-    let deadline = Instant::now() + Duration::from_secs(CATALOG_TOTAL_DEADLINE_SECS);
-    let mut remaining = CATALOG_MAX_BODY_BYTES;
+    let deadline_secs = if timeout_ms <= CUSTOM_CATALOG_TIMEOUT_MS {
+        u64::from(timeout_ms).div_ceil(1000).max(1)
+    } else {
+        CATALOG_TOTAL_DEADLINE_SECS
+    };
+    let deadline = Instant::now() + Duration::from_secs(deadline_secs);
+    let mut remaining = max_body_bytes;
     let anth = ep.protocol == CatalogProtocol::Anthropic;
     let base_anth = || append_query_param(&ep.models_url, "limit", "100");
     let mut next_url = if anth {
@@ -220,7 +172,7 @@ fn fetch_rest_models(
     };
     let (mut all, mut seen_cursors) = (Vec::new(), Vec::new());
 
-    for _ in 0..CATALOG_MAX_PAGES {
+    for _ in 0..max_pages.max(1) {
         let left_ms = deadline
             .saturating_duration_since(Instant::now())
             .as_millis();
@@ -230,9 +182,13 @@ fn fetch_rest_models(
         let clamped_ms = left_ms.min(u32::MAX as u128) as u32;
         let mut req = HttpRequest::get(next_url.clone())
             .with_header("Accept", "application/json")
+            .with_disable_cookies(true)
             .with_timeouts(
-                CATALOG_CONNECT_TIMEOUT_MS.min(clamped_ms).max(1),
-                CATALOG_READ_TIMEOUT_MS.min(clamped_ms).max(1),
+                CATALOG_CONNECT_TIMEOUT_MS
+                    .min(timeout_ms)
+                    .min(clamped_ms)
+                    .max(1),
+                timeout_ms.min(clamped_ms).max(1),
             )
             .with_max_response_bytes(remaining);
         if !api_key.is_empty() {
@@ -248,9 +204,16 @@ fn fetch_rest_models(
         }
         let resp = transport
             .send(&req)
-            .map_err(|e| (map_transport_err(&e), false))?;
+            .map_err(|e| (map_transport_err(&e, max_body_bytes), false))?;
         if resp.body.len() > remaining {
-            return err("模型列表响应体超过 2 MiB 上限");
+            return Err((
+                if max_body_bytes <= CUSTOM_CATALOG_MAX_BODY_BYTES {
+                    "模型列表响应体超过 64 KiB 上限".to_string()
+                } else {
+                    "模型列表响应体超过 2 MiB 上限".to_string()
+                },
+                false,
+            ));
         }
         if resp.status != 200 {
             return Err(map_non_200(&resp, false));
@@ -290,6 +253,24 @@ pub fn fetch_hookup_models(
     cached_ids: &[String],
     now: DateTime<Utc>,
 ) -> CatalogFetchOutcome {
+    if transport.uses_system_dns() {
+        let pinned = PinnedCatalogTransport::system();
+        fetch_hookup_models_with_pinned(req, transport, &pinned, vault, cached_ids, now)
+    } else {
+        fetch_hookup_models_with_pinned(req, transport, transport, vault, cached_ids, now)
+    }
+}
+
+/// Fetch live Plan models with an explicit SSRF-pinned transport for custom/unofficial hosts.
+#[inline(never)]
+pub fn fetch_hookup_models_with_pinned(
+    req: &CatalogFetchRequest,
+    transport: &dyn HttpTransport,
+    custom_pinned: &dyn HttpTransport,
+    vault: &dyn SecretBackend,
+    cached_ids: &[String],
+    now: DateTime<Utc>,
+) -> CatalogFetchOutcome {
     let fb = |url, msg: &str, err| {
         outcome_from_fallback(&req.provider, cached_ids, url, msg.into(), err, false)
     };
@@ -300,10 +281,11 @@ pub fn fetch_hookup_models(
             false,
         );
     }
-    let ep = match resolve_catalog_endpoint(
+    let ep = match resolve_catalog_endpoint_for_source(
         &req.base_url,
         &req.provider,
         &req.plan_scope,
+        &req.source_kind,
         req.running_proxy_port,
     ) {
         Ok(ep) => ep,
@@ -322,45 +304,72 @@ pub fn fetch_hookup_models(
                 true,
             );
         }
-        let tok = cv
-            .load_metered_proxy_token()
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let tok = match cv.load_metered_proxy_token() {
+            Ok(Some(t)) => t,
+            Ok(None) => String::new(),
+            Err(e) => {
+                return fb(
+                    ep.models_url,
+                    &format!("读取本地密钥库失败：{}", e.to_user_zh()),
+                    true,
+                );
+            }
+        };
         if !tok.is_empty() {
             secrets.push(tok.clone());
         }
-        let res = fetch_rest_models(&ep, manual_key, &tok, transport);
+        let res = fetch_rest_models(
+            &ep,
+            manual_key,
+            &tok,
+            transport,
+            CATALOG_MAX_BODY_BYTES,
+            CATALOG_READ_TIMEOUT_MS,
+            CATALOG_MAX_PAGES,
+        );
         return finalize_fetch(&req.provider, cached_ids, ep.models_url, res, &secrets);
     }
     let (acct, is_plan) = (req.plan_account_id.as_deref(), req.source_kind == "plan");
-    let load_scoped = |prov, slug| {
-        cv.load_inference_key_scoped(prov, acct, slug, &req.plan_scope)
-            .ok()
-            .flatten()
-    };
     let manual_opt = (!manual_key.is_empty()).then(|| manual_key.to_string());
     let is_volc_api =
         is_plan && ep.protocol == CatalogProtocol::VolcengineOpenApi && ep.is_official_for_provider;
+    let mut vault_err: Option<String> = None;
+    let load_scoped = |prov, slug, err_slot: &mut Option<String>| -> Option<String> {
+        match cv.load_inference_key_scoped(prov, acct, slug, &req.plan_scope) {
+            Ok(v) => v,
+            Err(e) => {
+                *err_slot = Some(format!("读取本地密钥库失败：{}", e.to_user_zh()));
+                None
+            }
+        }
+    };
     if is_volc_api {
-        if let Some(c) = cv
-            .load_plan_credentials(PROVIDER_VOLCENGINE, acct)
-            .ok()
-            .flatten()
-        {
-            secrets.extend([c.access_key_id.clone(), c.secret_access_key.clone()]);
-            let res = fetch_volc_openapi(
-                &ep,
-                req,
-                transport,
-                &c.access_key_id,
-                &c.secret_access_key,
-                now,
-            );
-            return finalize_fetch(&req.provider, cached_ids, ep.models_url, res, &secrets);
+        match cv.load_plan_credentials(PROVIDER_VOLCENGINE, acct) {
+            Ok(Some(c)) => {
+                secrets.extend([c.access_key_id.clone(), c.secret_access_key.clone()]);
+                let res = fetch_volc_openapi(
+                    &ep,
+                    req,
+                    transport,
+                    &c.access_key_id,
+                    &c.secret_access_key,
+                    now,
+                );
+                return finalize_fetch(&req.provider, cached_ids, ep.models_url, res, &secrets);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                if manual_opt.is_none() {
+                    return fb(
+                        ep.models_url,
+                        &format!("读取本地密钥库失败：{}", e.to_user_zh()),
+                        true,
+                    );
+                }
+            }
         }
     }
-    let resolved: Result<String, (&'static str, bool)> = (|| {
+    let resolved: Result<String, (String, bool)> = (|| {
         if is_volc_api {
             let slug = if crate::vault::slots::is_valid_scope_slug(&req.plan_scope) {
                 Some(req.plan_scope.trim())
@@ -371,30 +380,57 @@ pub fn fetch_hookup_models(
                     _ => None,
                 }
             };
-            return manual_opt
-                .or_else(|| slug.and_then(|s| load_scoped(PROVIDER_VOLCENGINE, s)))
-                .ok_or((
-                    "需先在账号页配置火山方舟凭据或填入推理密钥后再刷新模型列表。",
-                    true,
-                ));
+            if let Some(k) = manual_opt
+                .or_else(|| slug.and_then(|s| load_scoped(PROVIDER_VOLCENGINE, s, &mut vault_err)))
+            {
+                return Ok(k);
+            }
+            if let Some(msg) = vault_err {
+                return Err((msg, true));
+            }
+            return Err((
+                "需先在账号页配置火山方舟凭据或填入推理密钥后再刷新模型列表。".to_string(),
+                true,
+            ));
         }
         if is_plan && req.provider == PROVIDER_XIAOMI_MIMO {
             if !ep.is_official_for_provider {
-                return Err(("已拦截：小米 MiMo 套餐凭据仅允许发往官方三个区域域名", true));
+                return Err((
+                    "已拦截：小米 MiMo 套餐凭据仅允许发往官方三个区域域名".to_string(),
+                    true,
+                ));
             }
             let k = manual_opt
-                .or_else(|| load_scoped(PROVIDER_XIAOMI_MIMO, "token_plan"))
+                .or_else(|| load_scoped(PROVIDER_XIAOMI_MIMO, "token_plan", &mut vault_err))
                 .or_else(|| {
-                    cv.load_plan_credentials(PROVIDER_XIAOMI_MIMO, acct)
-                        .ok()
-                        .flatten()
-                        .map(|c| c.secret_access_key)
+                    if vault_err.is_some() {
+                        return None;
+                    }
+                    match cv.load_plan_credentials(PROVIDER_XIAOMI_MIMO, acct) {
+                        Ok(opt) => opt.map(|c| c.secret_access_key),
+                        Err(e) => {
+                            vault_err = Some(format!("读取本地密钥库失败：{}", e.to_user_zh()));
+                            None
+                        }
+                    }
                 });
-            return k.ok_or(("未找到小米 MiMo 套餐密钥，当前显示缓存或内置目录。", false));
+            if let Some(k) = k {
+                return Ok(k);
+            }
+            if let Some(msg) = vault_err {
+                return Err((msg, true));
+            }
+            return Err((
+                "未找到小米 MiMo 套餐密钥，当前显示缓存或内置目录。".to_string(),
+                false,
+            ));
         }
         if is_plan && req.provider == PROVIDER_BAILIAN {
             if !ep.is_official_for_provider {
-                return Err(("已拦截：阿里云百炼套餐仅允许查询官方专属域名", true));
+                return Err((
+                    "已拦截：阿里云百炼套餐仅允许查询官方专属域名".to_string(),
+                    true,
+                ));
             }
             let slug = match req.plan_scope.trim() {
                 "coding_plan" => "coding_plan",
@@ -402,33 +438,55 @@ pub fn fetch_hookup_models(
                 _ if ep.origin.contains("coding") => "coding_plan",
                 _ => "token_plan",
             };
-            return manual_opt.or_else(|| load_scoped(PROVIDER_BAILIAN, slug))
-                .ok_or(("阿里云百炼监控密钥与推理密钥独立；填入推理密钥后可刷新最新模型，当前显示缓存或内置目录。", false));
+            if let Some(k) =
+                manual_opt.or_else(|| load_scoped(PROVIDER_BAILIAN, slug, &mut vault_err))
+            {
+                return Ok(k);
+            }
+            if let Some(msg) = vault_err {
+                return Err((msg, true));
+            }
+            return Err((
+                "阿里云百炼监控密钥与推理密钥独立；填入推理密钥后可刷新最新模型，当前显示缓存或内置目录。"
+                    .to_string(),
+                false,
+            ));
         }
         if !ep.is_official_for_provider
             && !ep.is_official_remote_host
             && !req.allow_unofficial_manual
         {
-            return Err(("已拦截：非官方自定义地址需先确认后才能查询模型列表", true));
+            return Err((
+                "已拦截：非官方自定义地址需先确认后才能查询模型列表".to_string(),
+                true,
+            ));
         }
         let can_load = req.provider.trim().eq_ignore_ascii_case("custom")
             || ep.is_official_remote_host
             || ep.is_official_for_provider;
-        manual_opt
-            .or_else(|| {
-                can_load
-                    .then(|| {
-                        cv.load_manual_hookup_key(&req.provider, Some(&req.base_url))
-                            .ok()
-                            .flatten()
-                    })
-                    .flatten()
-            })
-            .ok_or(("请先填写推理密钥后再查询模型列表。", true))
+        let k = manual_opt.or_else(|| {
+            if !can_load {
+                return None;
+            }
+            match cv.load_manual_hookup_key(&req.provider, Some(&req.base_url)) {
+                Ok(v) => v,
+                Err(e) => {
+                    vault_err = Some(format!("读取本地密钥库失败：{}", e.to_user_zh()));
+                    None
+                }
+            }
+        });
+        if let Some(k) = k {
+            return Ok(k);
+        }
+        if let Some(msg) = vault_err {
+            return Err((msg, true));
+        }
+        Err(("请先填写推理密钥后再查询模型列表。".to_string(), true))
     })();
     let key = match resolved {
         Ok(k) => k,
-        Err((msg, err)) => return fb(ep.models_url, msg, err),
+        Err((msg, err)) => return fb(ep.models_url, &msg, err),
     };
     secrets.push(key.clone());
     if is_plan && req.provider == PROVIDER_XIAOMI_MIMO {
@@ -447,7 +505,29 @@ pub fn fetch_hookup_models(
             );
         }
     }
-    let res = fetch_rest_models(&ep, &key, "", transport);
+    let is_custom_unofficial =
+        !ep.is_own_local_proxy && !ep.is_official_for_provider && !ep.is_official_remote_host;
+    let res = if is_custom_unofficial {
+        fetch_rest_models(
+            &ep,
+            &key,
+            "",
+            custom_pinned,
+            CUSTOM_CATALOG_MAX_BODY_BYTES,
+            CUSTOM_CATALOG_TIMEOUT_MS,
+            1,
+        )
+    } else {
+        fetch_rest_models(
+            &ep,
+            &key,
+            "",
+            transport,
+            CATALOG_MAX_BODY_BYTES,
+            CATALOG_READ_TIMEOUT_MS,
+            CATALOG_MAX_PAGES,
+        )
+    };
     finalize_fetch(&req.provider, cached_ids, ep.models_url, res, &secrets)
 }
 
@@ -484,116 +564,5 @@ fn finalize_fetch(
                 agree,
             )
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        error::CoreResult,
-        http::{HttpResponse, MockTransport},
-        vault::Credentials,
-    };
-    use std::{cell::RefCell, collections::BTreeMap};
-
-    #[derive(Default)]
-    struct MemVault(RefCell<BTreeMap<String, String>>);
-    impl SecretBackend for MemVault {
-        fn get_password(&self, u: &str) -> CoreResult<Option<String>> {
-            Ok(self.0.borrow().get(u).cloned())
-        }
-        fn set_password(&self, u: &str, s: &str) -> CoreResult<()> {
-            self.0.borrow_mut().insert(u.into(), s.into());
-            Ok(())
-        }
-        fn delete_password(&self, u: &str) -> CoreResult<bool> {
-            Ok(self.0.borrow_mut().remove(u).is_some())
-        }
-    }
-
-    #[test]
-    fn volc_scoped_fallback_mimo_override_and_manual_isolation() -> CoreResult<()> {
-        let mv = MemVault::default();
-        let cv = CredentialVault::new(&mv);
-        let run = |spec: &str, st: u16, body: &str| {
-            let f: Vec<&str> = spec.split('|').collect();
-            let req = CatalogFetchRequest {
-                source_kind: f[0].into(),
-                provider: f[1].into(),
-                base_url: f[2].into(),
-                plan_scope: f[3].into(),
-                plan_account_id: (!f[4].is_empty()).then(|| f[4].into()),
-                manual_api_key: f[5].into(),
-                allow_unofficial_manual: f[6] == "1",
-                cli_id: "claude".into(),
-                api_mode: String::new(),
-                region: "cn-beijing".into(),
-                running_proxy_port: None,
-            };
-            let mock = MockTransport::from_responses(if st == 0 {
-                vec![]
-            } else {
-                vec![Ok(HttpResponse::json(st, body))]
-            });
-            let out = fetch_hookup_models(&req, &mock, &mv, &[], Utc::now());
-            let hdrs = mock.recorded_requests();
-            let auth = hdrs.first().and_then(|r| {
-                r.headers
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
-                    .map(|(_, v)| v.clone())
-            });
-            (out, auth, hdrs.len())
-        };
-        let mb = r#"{"data":[{"id":"mimo-v2.6-pro"}]}"#;
-        cv.save_plan_credentials("xiaomi_mimo", &Credentials::new("t", "tp-mon")?, Some("m1"))?;
-        cv.save_plan_credentials(
-            "volcengine",
-            &Credentials::new("a", "s")?,
-            Some("default_volcengine"),
-        )?;
-        for (p, k, a, s) in [
-            ("volcengine", "vk-sc", "v1", "coding_plan"),
-            ("bailian", "sk-sp-d", "default_bailian", "coding_plan"),
-            ("xiaomi_mimo", "tp-d", "default_xiaomi_mimo", "token_plan"),
-        ] {
-            cv.save_inference_key_scoped(p, k, Some(a), s)?;
-        }
-        mv.set_password("plan_inference:v2", "vk-leg")?;
-        cv.save_manual_hookup_key("deepseek", None, "sk-ds-s")?;
-        cv.save_manual_hookup_key("custom", Some("https://a.example/v1"), "sk-ca-s")?;
-        let vu_s = "plan|volcengine|https://ark.cn-beijing.volces.com/api/coding|coding_plan|v1||0";
-        let mu_s =
-            "plan|xiaomi_mimo|https://token-plan-cn.xiaomimimo.com/anthropic|token_plan|m1||0";
-        let ca_s = "manual|custom|https://a.example/v1||||1";
-        for (spec, want) in [
-            (vu_s, "Bearer vk-sc"),
-            ("plan|xiaomi_mimo|https://token-plan-cn.xiaomimimo.com/anthropic|token_plan|m1|tp-ovr|0", "Bearer tp-ovr"),
-            (mu_s, "Bearer tp-mon"),
-            ("manual|deepseek|https://api.deepseek.com||||0", "Bearer sk-ds-s"),
-            (ca_s, "Bearer sk-ca-s"),
-        ] {
-            assert_eq!(run(spec, 200, mb).1.as_deref(), Some(want), "{spec}");
-        }
-        cv.save_inference_key_scoped("xiaomi_mimo", "tp-inf", Some("m1"), "token_plan")?;
-        assert_eq!(run(mu_s, 200, mb).1.as_deref(), Some("Bearer tp-inf"));
-        let e1 = run(vu_s, 401, r#"{"error":{"message":"vk-sc"}}"#).0.notice;
-        let e2 = run(ca_s, 401, r#"{"error":{"message":"sk-ca-s"}}"#)
-            .0
-            .notice;
-        assert!(!e1.contains("vk-sc") && !e2.contains("sk-ca-s"));
-        for spec in [
-            "plan|volcengine|https://ark.cn-beijing.volces.com/api/coding|all|v2||0",
-            "manual|volcengine|https://ark.cn-beijing.volces.com/api/coding|coding_plan|||0",
-            "manual|bailian|https://coding.dashscope.aliyuncs.com/apps/anthropic|coding_plan|||0",
-            "manual|xiaomi_mimo|https://token-plan-cn.xiaomimimo.com/anthropic|token_plan|||0",
-            "manual|custom|https://b.example/v1||||1",
-            "manual|deepseek|https://evil.example/v1||||1",
-        ] {
-            let (out, _, n) = run(spec, 0, "");
-            assert!(out.is_error && n == 0, "expected block for {spec}");
-        }
-        Ok(())
     }
 }

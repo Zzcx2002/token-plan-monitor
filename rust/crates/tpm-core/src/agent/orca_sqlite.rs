@@ -21,6 +21,7 @@ use serde_json::Value;
 use crate::agent::catalog::sanitize_detail;
 pub use crate::metered::readers::{
     norm_path_key, open_sqlite_readonly, sqlite_mtime_signature, sqlite_readonly_uri,
+    SQLITE_RO_BUSY_TIMEOUT_MS,
 };
 
 /// Dual-file SQLite cache signature `(db_path, db_mtime_ns, db_size, wal_mtime_ns, wal_size)`.

@@ -21,6 +21,9 @@ use tpm_core::hookup::targets::HOOKUP_TARGETS;
 use tpm_core::hookup::zcode_probe::{probe_zcode_running, ZCODE_RUNNING_BLOCK_MSG};
 use tpm_core::vault::CredentialVault;
 
+use crate::dispatch_hookup_h1::{
+    classify_core_error_kind, classify_report_error_kind, typed_err_json,
+};
 use crate::vault_write::zeroize_string;
 use crate::TpmRuntime;
 
@@ -139,15 +142,25 @@ fn parse_target_input(
     plan_scope: PlanScopeKind,
     is_manual_mode: bool,
     secrets_to_wipe: &mut Vec<String>,
-) -> Result<MultiCliTargetInput, String> {
+) -> Result<MultiCliTargetInput, (&'static str, String)> {
     let Some(obj) = raw.as_object() else {
-        return Err("接入目标配置必须是 JSON 对象".to_string());
+        return Err((
+            "validation_error",
+            "接入目标配置必须是 JSON 对象".to_string(),
+        ));
     };
-    let cli_id = opt_str(obj, "cli_target").ok_or_else(|| "缺少 cli_target".to_string())?;
-    let spec = tpm_core::hookup::targets::get_hookup_target(cli_id).map_err(|e| e.to_string())?;
+    let cli_id = opt_str(obj, "cli_target")
+        .ok_or_else(|| ("validation_error", "缺少 cli_target".to_string()))?;
+    let spec = tpm_core::hookup::targets::get_hookup_target(cli_id)
+        .map_err(|e| (classify_core_error_kind(&e), e.to_user_zh()))?;
     let cfg_path = opt_str(obj, "config_path")
         .map(PathBuf::from)
-        .ok_or_else(|| format!("{} 缺少 config_path", spec.display_name))?;
+        .ok_or_else(|| {
+            (
+                "validation_error",
+                format!("{} 缺少 config_path", spec.display_name),
+            )
+        })?;
     let openclaw_paths = if cli_id == "openclaw" {
         let auth_path = opt_str(obj, "auth_profiles_path").map(PathBuf::from);
         let models_path = opt_str(obj, "models_path").map(PathBuf::from);
@@ -180,7 +193,7 @@ fn parse_target_input(
         let custom_url = opt_str(obj, "base_url");
         if let Some(prov) = provider {
             let loaded = if is_manual_mode {
-                cv.load_manual_hookup_key(prov, custom_url).ok().flatten()
+                cv.load_manual_hookup_key(prov, custom_url)
             } else {
                 cv.load_inference_key_scoped(
                     prov,
@@ -188,11 +201,16 @@ fn parse_target_input(
                     scope_slug_for_kind(plan_scope),
                     opt_str(obj, "account_plan_scope").unwrap_or("all"),
                 )
-                .ok()
-                .flatten()
             };
-            if let Some(k) = loaded {
-                api_key = k;
+            match loaded {
+                Ok(Some(k)) => api_key = k,
+                Ok(None) => {}
+                Err(err) => {
+                    return Err((
+                        "vault_error",
+                        format!("读取本地密钥库失败：{}", err.to_user_zh()),
+                    ));
+                }
             }
         }
     }
@@ -240,14 +258,29 @@ fn build_request(
     rt: &TpmRuntime,
     payload: &serde_json::Map<String, Value>,
     secrets_to_wipe: &mut Vec<String>,
-) -> Result<MultiCliApplyRequest, String> {
-    let plan_scope = parse_plan_scope(payload)?;
+) -> Result<MultiCliApplyRequest, (&'static str, String)> {
+    let plan_scope = parse_plan_scope(payload).map_err(|e| ("validation_error", e))?;
     let is_manual_mode = opt_str(payload, "mode").is_some_and(|m| m.eq_ignore_ascii_case("manual"));
-    let region = opt_str(payload, "region").unwrap_or("").to_string();
+    let region = if let Some(r) = opt_str(payload, "region") {
+        r.to_string()
+    } else if plan_scope == PlanScopeKind::BailianCoding {
+        if let Some(ep) = opt_str(payload, "bailian_coding_endpoint") {
+            tpm_core::hookup::matrix::normalize_bailian_coding_endpoint(ep)
+                .map_err(|e| ("validation_error", e.to_user_zh()))?
+                .to_string()
+        } else {
+            tpm_core::hookup::prefs::load_hookup_prefs_file(&rt.data_dir)
+                .map(|pf| tpm_core::hookup::prefs::read_bailian_coding_endpoint_pref(&pf))
+                .unwrap_or(tpm_core::hookup::matrix::BAILIAN_CODING_ENDPOINT_CN)
+                .to_string()
+        }
+    } else {
+        String::new()
+    };
     let arr = payload
         .get("targets")
         .and_then(Value::as_array)
-        .ok_or_else(|| "targets 必须为数组".to_string())?;
+        .ok_or_else(|| ("validation_error", "targets 必须为数组".to_string()))?;
     let mut targets = Vec::with_capacity(arr.len());
     for item in arr {
         targets.push(parse_target_input(
@@ -361,11 +394,11 @@ pub(crate) fn handle_hookup_cmd(
             let mut secrets = Vec::new();
             let req = match build_request(rt, payload, &mut secrets) {
                 Ok(r) => r,
-                Err(msg) => {
+                Err((kind, msg)) => {
                     let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
                     let safe = redact_secret_in_text(&msg, &refs);
                     wipe_all(&mut secrets);
-                    return Some(json!({"ok": false, "error_zh": safe}).to_string());
+                    return Some(typed_err_json(kind, &safe).to_string());
                 }
             };
             let res = plan_multi_cli_apply(&req);
@@ -381,8 +414,8 @@ pub(crate) fn handle_hookup_cmd(
                     preview_to_json(&plan_id, &plan)
                 }
                 Err(e) => {
-                    let safe = redact_secret_in_text(&e.to_string(), &refs);
-                    json!({"ok": false, "error_zh": safe})
+                    let safe = redact_secret_in_text(&e.to_user_zh(), &refs);
+                    typed_err_json(classify_core_error_kind(&e), &safe)
                 }
             };
             wipe_all(&mut secrets);
@@ -400,7 +433,7 @@ pub(crate) fn handle_hookup_cmd(
                     Some(p) => p,
                     None => {
                         return Some(
-                            json!({"ok": false, "error_zh": "预检计划已失效，请重新预览"})
+                            typed_err_json("validation_error", "预检计划已失效，请重新预览")
                                 .to_string(),
                         );
                     }
@@ -408,20 +441,22 @@ pub(crate) fn handle_hookup_cmd(
             } else {
                 let req = match build_request(rt, payload, &mut secrets) {
                     Ok(r) => r,
-                    Err(msg) => {
+                    Err((kind, msg)) => {
                         let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
                         let safe = redact_secret_in_text(&msg, &refs);
                         wipe_all(&mut secrets);
-                        return Some(json!({"ok": false, "error_zh": safe}).to_string());
+                        return Some(typed_err_json(kind, &safe).to_string());
                     }
                 };
                 match plan_multi_cli_apply(&req) {
                     Ok(p) => p,
                     Err(e) => {
                         let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
-                        let safe = redact_secret_in_text(&e.to_string(), &refs);
+                        let safe = redact_secret_in_text(&e.to_user_zh(), &refs);
                         wipe_all(&mut secrets);
-                        return Some(json!({"ok": false, "error_zh": safe}).to_string());
+                        return Some(
+                            typed_err_json(classify_core_error_kind(&e), &safe).to_string(),
+                        );
                     }
                 }
             };
@@ -448,18 +483,25 @@ pub(crate) fn handle_hookup_cmd(
                 .map(|m| redact_secret_in_text(m, &refs))
                 .collect();
             wipe_all(&mut secrets);
-            Some(
-                json!({
-                    "ok": report.succeeded,
-                    "applied_clis": report.applied_clis,
-                    "failed_cli": report.failed_cli,
-                    "error_zh": safe_err,
-                    "rolled_back": report.rolled_back,
-                    "rollback_errors": safe_rb_errs,
-                    "journal_id": journal_id,
-                })
-                .to_string(),
-            )
+            let mut body = json!({
+                "ok": report.succeeded,
+                "applied_clis": report.applied_clis,
+                "failed_cli": report.failed_cli,
+                "error_zh": safe_err,
+                "rolled_back": report.rolled_back,
+                "rollback_errors": safe_rb_errs,
+                "journal_id": journal_id,
+            });
+            if !report.succeeded {
+                if let (Some(msg), Some(obj)) = (safe_err.as_deref(), body.as_object_mut()) {
+                    let kind = classify_report_error_kind(msg);
+                    obj.insert("error_kind".to_string(), Value::String(kind.to_string()));
+                    if kind == "vault_error" {
+                        obj.insert("vault_error_zh".to_string(), Value::String(msg.to_string()));
+                    }
+                }
+            }
+            Some(body.to_string())
         }
         "hookup_rollback" => {
             let requested = opt_str(payload, "journal_id");
@@ -525,7 +567,9 @@ pub(crate) fn handle_hookup_cmd(
                     })
                     .to_string(),
                 ),
-                Err(e) => Some(json!({"ok": false, "error_zh": e.to_string()}).to_string()),
+                Err(e) => {
+                    Some(typed_err_json(classify_core_error_kind(&e), &e.to_user_zh()).to_string())
+                }
             }
         }
         _ => None,

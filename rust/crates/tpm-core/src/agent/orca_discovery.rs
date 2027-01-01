@@ -23,6 +23,7 @@ pub use crate::agent::orca_discovery_parse::{
 use crate::agent::orca_sqlite::{
     norm_path_key, open_sqlite_readonly, sanitize_label, sqlite_cache_key, timestamp_from_sql,
     try_query_journal_activity_rows, try_read_journal_subagent_links, SqliteCacheKey,
+    SQLITE_RO_BUSY_TIMEOUT_MS,
 };
 
 /// Max transitional window (seconds) to show `lastTurn.state == "open"` without live journal work.
@@ -433,7 +434,7 @@ pub fn poll_live_activities_from_db(
     lookback_seconds: f64,
     completed_ttl_seconds: f64,
 ) -> Vec<OrcaLiveActivity> {
-    let Some(conn) = open_sqlite_readonly(domain_db, 1500) else {
+    let Some(conn) = open_sqlite_readonly(domain_db, SQLITE_RO_BUSY_TIMEOUT_MS) else {
         return Vec::new();
     };
     try_poll_live_activities_on_conn(

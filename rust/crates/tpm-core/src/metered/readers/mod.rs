@@ -26,7 +26,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::atomic_io::is_unsafe_path;
+use crate::atomic_io::{is_unsafe_path, is_unsafe_path_tree};
 use crate::decimal::optional_decimal_to_str;
 use crate::metered::datetime_from_iso;
 use crate::metered::pricing::PriceEstimate;
@@ -68,7 +68,7 @@ pub struct LogSourceSpec {
     pub reader_kind: &'static str,
 }
 
-/// Declarative catalog of all 7 passive local agent token-log sources.
+/// Declarative catalog of all 16 passive local agent token-log sources.
 pub const LOG_SOURCES: &[LogSourceSpec] = &[
     LogSourceSpec {
         source_key: "claude_code",
@@ -506,13 +506,25 @@ pub fn sqlite_readonly_uri(db_path: &Path) -> Option<String> {
     Some(encoded)
 }
 
-/// Open an external SQLite database strictly read-only (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_URI`,
-/// `file:<path>?mode=ro`, `PRAGMA query_only = ON`, `PRAGMA busy_timeout`).
-/// Rejects symlinks / NTFS junctions on db, `-wal`, and `-shm` files.
+pub const SQLITE_RO_BUSY_TIMEOUT_MS: u32 = 250;
+
+pub const fn sqlite_ro_open_flags() -> OpenFlags {
+    OpenFlags::SQLITE_OPEN_READ_ONLY
+        .union(OpenFlags::SQLITE_OPEN_URI)
+        .union(OpenFlags::SQLITE_OPEN_NO_MUTEX)
+}
+
+/// Open an external SQLite database strictly read-only
+/// (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NO_MUTEX`,
+/// `file:<path>?mode=ro`, `PRAGMA query_only = ON`, `PRAGMA busy_timeout <= 250`).
+/// Rejects symlinks / NTFS junctions on ancestor dirs, db, `-wal`, and `-shm` files.
 pub fn open_sqlite_readonly(db_path: &Path, timeout_ms: u32) -> Option<Connection> {
     let wal_path = companion_sqlite_path(db_path, "-wal");
     let shm_path = companion_sqlite_path(db_path, "-shm");
-    if is_unsafe_path(db_path) || is_unsafe_path(&wal_path) || is_unsafe_path(&shm_path) {
+    if is_unsafe_path_tree(db_path)
+        || is_unsafe_path_tree(&wal_path)
+        || is_unsafe_path_tree(&shm_path)
+    {
         return None;
     }
     let meta = fs::symlink_metadata(db_path).ok()?;
@@ -520,9 +532,8 @@ pub fn open_sqlite_readonly(db_path: &Path, timeout_ms: u32) -> Option<Connectio
         return None;
     }
     let uri = sqlite_readonly_uri(db_path)?;
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
-    let conn = Connection::open_with_flags(uri, flags).ok()?;
-    let busy = timeout_ms.max(50);
+    let conn = Connection::open_with_flags(uri, sqlite_ro_open_flags()).ok()?;
+    let busy = timeout_ms.clamp(50, SQLITE_RO_BUSY_TIMEOUT_MS);
     if conn
         .execute_batch(&format!(
             "PRAGMA query_only = ON; PRAGMA busy_timeout = {busy};"

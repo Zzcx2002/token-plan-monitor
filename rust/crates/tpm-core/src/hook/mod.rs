@@ -53,18 +53,65 @@ struct HookStateDoc<'a> {
     subagent_type: &'a str,
 }
 
+/// Lossily convert OS command-line arguments to UTF-8 strings without panicking on non-UTF-8 inputs.
+pub fn lossy_os_args<I>(args: I) -> Vec<String>
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+{
+    args.into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// RAII guard guaranteeing JSON-hook agents emit pure `{}\n` even on unwind (`panic=unwind`).
+pub(crate) struct JsonStdoutGuard<'a, W: Write> {
+    out: &'a mut W,
+    pub(crate) needs_json_stdout: bool,
+    emitted: bool,
+}
+
+impl<'a, W: Write> JsonStdoutGuard<'a, W> {
+    pub(crate) fn new(out: &'a mut W, needs_json_stdout: bool) -> Self {
+        Self {
+            out,
+            needs_json_stdout,
+            emitted: false,
+        }
+    }
+
+    pub(crate) fn emit_now(&mut self) {
+        if self.needs_json_stdout && !self.emitted {
+            let _ = self.out.write_all(b"{}\n");
+            let _ = self.out.flush();
+            self.emitted = true;
+        }
+    }
+}
+
+impl<W: Write> Drop for JsonStdoutGuard<'_, W> {
+    fn drop(&mut self) {
+        self.emit_now();
+    }
+}
+
 /// Fast zero-GUI `agent-hook` CLI dispatcher compatible with Python `agent/hook_cli.py`.
 ///
-/// Guarantees: when `--agent antigravity` is specified, stdout ALWAYS receives `{}\n`
-/// and the process exits `0` regardless of I/O or parse errors.
+/// Guarantees: panic-free core logic (no `catch_unwind` under `panic=abort` release-win;
+/// `tpm-ffi` wraps this entry in `ffi_catch_unwind`), exits `0`, and emits pure `{}\n` to
+/// stdout for all JSON-hook agents (zero diagnostics mixed into stdout).
 pub fn run_hook_cli(args: &[String], stdin_override: Option<&str>) -> i32 {
-    let mut needs_json_stdout = argv_needs_json_stdout(args);
-    let _ = run_hook_cli_inner(args, stdin_override, &mut needs_json_stdout);
-    if needs_json_stdout {
-        let mut out = io::stdout();
-        let _ = out.write_all(b"{}\n");
-        let _ = out.flush();
-    }
+    run_hook_cli_with_writer(args, stdin_override, &mut io::stdout())
+}
+
+/// Testable zero-GUI `agent-hook` dispatcher writing stdout bytes to `out`.
+pub fn run_hook_cli_with_writer<W: Write>(
+    args: &[String],
+    stdin_override: Option<&str>,
+    out: &mut W,
+) -> i32 {
+    let mut guard = JsonStdoutGuard::new(out, argv_needs_json_stdout(args));
+    let _ = run_hook_cli_inner(args, stdin_override, &mut guard.needs_json_stdout);
+    guard.emit_now();
     0
 }
 
@@ -157,10 +204,7 @@ fn run_hook_cli_inner(
     if agent_id.is_empty() || safe_filename_part(&agent_id, "").is_empty() {
         agent_id = "claude_code".to_string();
     }
-    if agent_id.eq_ignore_ascii_case("antigravity")
-        || agent_id.eq_ignore_ascii_case("gemini_cli")
-        || agent_id.eq_ignore_ascii_case("gemini")
-    {
+    if is_json_hook_agent(&agent_id) {
         *needs_json_stdout = true;
     }
 
@@ -483,24 +527,40 @@ fn read_bounded_stdin() -> (String, bool) {
     read_bounded_stdin_from(stdin.lock())
 }
 
+fn is_json_hook_agent(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "antigravity"
+            | "gemini_cli"
+            | "gemini"
+            | "claude_code"
+            | "claude"
+            | "qwen_code"
+            | "qwen"
+            | "copilot_cli"
+            | "copilot"
+    )
+}
+
 fn argv_needs_json_stdout(args: &[String]) -> bool {
-    let matches_agent = |raw: &str| {
-        matches!(
-            raw.trim().to_ascii_lowercase().as_str(),
-            "antigravity" | "gemini_cli" | "gemini"
-        )
-    };
     for (idx, arg) in args.iter().enumerate() {
-        if arg == "--agent" {
-            if let Some(next) = args.get(idx + 1) {
-                return matches_agent(next);
-            }
-        }
-        if let Some(val) = arg.strip_prefix("--agent=") {
-            return matches_agent(val);
+        let raw_val = if arg == "--agent" {
+            args.get(idx + 1).map(String::as_str)
+        } else {
+            arg.strip_prefix("--agent=")
+        };
+        if let Some(val) = raw_val {
+            let sanitized = parsers::sanitize_id(val, 64);
+            let effective = if sanitized.is_empty() || safe_filename_part(&sanitized, "").is_empty()
+            {
+                "claude_code"
+            } else {
+                sanitized.as_str()
+            };
+            return is_json_hook_agent(effective);
         }
     }
-    false
+    true
 }
 
 fn is_supported_phase(phase: &str) -> bool {
