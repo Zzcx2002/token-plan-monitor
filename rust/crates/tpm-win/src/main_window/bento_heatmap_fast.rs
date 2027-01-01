@@ -10,41 +10,11 @@ use std::cell::RefCell;
 use tiny_skia::{Color, FillRule, Mask, PixmapMut, Transform};
 
 use crate::render::canvas::{fill_rounded_rect, rounded_rect_path};
+pub(crate) use crate::render::tiny_lowp::{
+    blend_opaque_px, blend_translucent_px, in_bounds_rrect, tiny_div255, TinySolid,
+};
 
 const RRECT_MASK_CACHE_CAP: usize = 16;
-
-/// Pre-converted solid color matching `tiny-skia-0.11.4` `lowp` `UniformColorCtx` & `memset2d_color`.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct TinySolid {
-    r: u16,
-    g: u16,
-    b: u16,
-    a: u16,
-    opaque_rgba: Option<[u8; 4]>,
-}
-
-impl TinySolid {
-    pub(crate) fn from_color(color: Color) -> Self {
-        let pc = color.premultiply();
-        let opaque_rgba = color.is_opaque().then(|| {
-            let u = pc.to_color_u8();
-            [u.red(), u.green(), u.blue(), u.alpha()]
-        });
-        Self {
-            r: (pc.red() * 255.0 + 0.5) as u16,
-            g: (pc.green() * 255.0 + 0.5) as u16,
-            b: (pc.blue() * 255.0 + 0.5) as u16,
-            a: (pc.alpha() * 255.0 + 0.5) as u16,
-            opaque_rgba,
-        }
-    }
-}
-
-/// Exact match to `tiny-skia-0.11.4/src/pipeline/lowp.rs:828` (`div255`).
-#[inline(always)]
-const fn tiny_div255(v: u16) -> u16 {
-    (v + 255) >> 8
-}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DashedCellGeom {
@@ -200,20 +170,7 @@ fn stamp_mask_exact(
                 .iter_mut()
                 .zip(cov_row.iter())
             {
-                if cv == 0 {
-                    continue;
-                }
-                if cv == 255 {
-                    *dst = op_px;
-                } else {
-                    // Opaque uniform color uses BlendMode::Source + Lerp1Float.
-                    let c = u16::from(cv);
-                    let inv = 255 - c;
-                    dst[0] = tiny_div255(u16::from(dst[0]) * inv + solid.r * c) as u8;
-                    dst[1] = tiny_div255(u16::from(dst[1]) * inv + solid.g * c) as u8;
-                    dst[2] = tiny_div255(u16::from(dst[2]) * inv + solid.b * c) as u8;
-                    dst[3] = tiny_div255(u16::from(dst[3]) * inv + solid.a * c) as u8;
-                }
+                blend_opaque_px(dst, cv, op_px, solid);
             }
         }
         return;
@@ -229,27 +186,7 @@ fn stamp_mask_exact(
             .iter_mut()
             .zip(cov_row.iter())
         {
-            if cv == 0 {
-                continue;
-            }
-            if cv == 255 {
-                dst[0] = (solid.r + tiny_div255(u16::from(dst[0]) * full_inv)) as u8;
-                dst[1] = (solid.g + tiny_div255(u16::from(dst[1]) * full_inv)) as u8;
-                dst[2] = (solid.b + tiny_div255(u16::from(dst[2]) * full_inv)) as u8;
-                dst[3] = (solid.a + tiny_div255(u16::from(dst[3]) * full_inv)) as u8;
-            } else {
-                // Translucent uniform color uses Scale1Float + SourceOver.
-                let c = u16::from(cv);
-                let sr = tiny_div255(solid.r * c);
-                let sg = tiny_div255(solid.g * c);
-                let sb = tiny_div255(solid.b * c);
-                let sa = tiny_div255(solid.a * c);
-                let inv = 255 - sa;
-                dst[0] = (sr + tiny_div255(u16::from(dst[0]) * inv)) as u8;
-                dst[1] = (sg + tiny_div255(u16::from(dst[1]) * inv)) as u8;
-                dst[2] = (sb + tiny_div255(u16::from(dst[2]) * inv)) as u8;
-                dst[3] = (sa + tiny_div255(u16::from(dst[3]) * inv)) as u8;
-            }
+            blend_translucent_px(dst, cv, solid, full_inv);
         }
     }
 }
@@ -266,21 +203,7 @@ pub(crate) fn fill_cached_rrect_exact(
     color: Color,
     solid: TinySolid,
 ) {
-    if !(px_x.is_finite()
-        && px_y.is_finite()
-        && w.is_finite()
-        && h.is_finite()
-        && r.is_finite()
-        && w > 0.0
-        && h > 0.0
-        && w <= 128.0
-        && h <= 128.0
-        && px_x.abs() <= 65536.0
-        && px_y.abs() <= 65536.0
-        && r > 0.01
-        && pm.width() < 8192
-        && pm.height() < 8192)
-    {
+    if !in_bounds_rrect(px_x, px_y, w, h, r, pm.width(), pm.height()) {
         fill_rounded_rect(pm, px_x, px_y, w, h, r, color);
         return;
     }

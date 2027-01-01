@@ -525,10 +525,22 @@ fn gate9_hookup_underscore_model_id_sanitized_in_ui_and_preserved_in_config() ->
             1.0,
             pal,
         );
+        let mut raw_copy_model_hits = 0usize;
         for item in &t {
+            if item.role == crate::win32_sys::dwrite::TextRole::Numeric
+                && item.text == "doubao_seed_code"
+            {
+                raw_copy_model_hits += 1;
+                continue;
+            }
             assert!(!item.text.contains('_'), "UI leaked `_` in {:?}", item.text);
             assert_eq!(check_display_text(&item.text, true), None);
         }
+        assert_eq!(
+            raw_copy_model_hits,
+            usize::from(s.hookup_confirm.is_none()),
+            "HIG-44 closed-IDE copy row must display exact copyable model ID once"
+        );
         (h, e)
     };
     let (hits, edits) = render(&mut pm, &st);

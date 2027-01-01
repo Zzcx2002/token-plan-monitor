@@ -383,7 +383,7 @@ pub(super) fn draw_card_body_animated(
             let msg = if st.is_refreshing {
                 "正在拉取套餐配额…"
             } else {
-                "暂未配置套餐账号，点击绿点刷新或打开设置添加"
+                "暂未配置套餐账号，点击左上角状态点刷新或前往设置添加"
             };
             let (mw, fdp) = (
                 (w_dp as f32 - pad * 2.0).max(40.0),

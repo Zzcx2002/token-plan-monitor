@@ -365,7 +365,7 @@ pub(crate) fn render_main_window_snapshot_with_opts(
 
 /// Overlay dashed-border placeholders showing exact native Win32 `EDIT` child HWND bounds.
 #[allow(clippy::too_many_arguments)]
-fn draw_edit_placeholders(
+pub(crate) fn draw_edit_placeholders(
     pmut: &mut tiny_skia::PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
     edits: &[EditFieldSpec],

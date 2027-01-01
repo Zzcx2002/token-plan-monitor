@@ -193,12 +193,13 @@ pub(super) fn render_closed_ide_section(
         11.0,
         palette.muted,
     );
+    let gw_url = (gw - 64.0).max(120.0);
     push_text(
         texts,
-        url_disp.to_string(),
+        fit_dp(url_disp, gw_url, 11.0),
         gx + 64.0,
         y + 4.0,
-        (gw - 64.0).max(120.0),
+        gw_url,
         15.0,
         TextRole::Numeric,
         11.0,
@@ -210,7 +211,7 @@ pub(super) fn render_closed_ide_section(
     let model_disp = if copy_model.is_empty() {
         "未选择模型".to_string()
     } else {
-        copy_model.replace('_', "-")
+        copy_model.to_string()
     };
     push_text(
         texts,

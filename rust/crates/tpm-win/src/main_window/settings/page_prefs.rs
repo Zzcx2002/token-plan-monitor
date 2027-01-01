@@ -220,11 +220,11 @@ pub fn render_prefs_page(
     );
     let density_items = [
         (
-            crate::state_dashboard::DashboardDensity::Bento.label(),
+            "看板视图",
             HitAction::SelectDashboardDensity(crate::state_dashboard::DashboardDensity::Bento),
         ),
         (
-            crate::state_dashboard::DashboardDensity::Classic.label(),
+            "经典视图",
             HitAction::SelectDashboardDensity(crate::state_dashboard::DashboardDensity::Classic),
         ),
     ];

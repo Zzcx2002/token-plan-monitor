@@ -5,13 +5,10 @@
 //! zero-redraw `0x605` `ULW` alpha fade (`135ms` in / `100ms` out, `4dp` shift),
 //! work-area clamped, releases backing buffers immediately on hide.
 
-use std::time::Instant;
-
-use tpm_core::presentation::{EaseKind, Tween1D};
-
-use super::layered_shadow::{
-    pad_px as shadow_pad_px, window_pos_from_content, POPUP_SHADOW_PAD_DP,
+use super::layered_popup_fade::{
+    FadeStepOutcome, LayeredPopupFade, LayeredPopupFadeConfig, ReduceMotionOutcome,
 };
+use super::layered_shadow::{pad_px as shadow_pad_px, POPUP_SHADOW_PAD_DP};
 use super::{
     clamp_to_work_area, dp_to_px, dpi_scale_from, hex_rgb, SharedRenderer, SurfaceBacking,
 };
@@ -33,22 +30,14 @@ const HOVER_FADE_OUT_S: f32 = 0.100;
 const HOVER_SHIFT_DP: f32 = 4.0;
 const HOVER_RADIUS_DP: f64 = 10.0;
 
-#[derive(Debug, Clone, Copy)]
-struct HoverFadeAnim {
-    alpha: Tween1D,
-    fading_out: bool,
-    shift_dir_y: i8,
-}
-
-impl HoverFadeAnim {
-    const fn new() -> Self {
-        Self {
-            alpha: Tween1D::new(0.0),
-            fading_out: false,
-            shift_dir_y: 1,
-        }
-    }
-}
+const HOVER_FADE_CFG: LayeredPopupFadeConfig = LayeredPopupFadeConfig {
+    timer_id: HOVER_ANIM_TIMER_ID,
+    tick_ms: HOVER_ANIM_TICK_MS,
+    shift_dp: HOVER_SHIFT_DP,
+    fade_in_s: HOVER_FADE_IN_S,
+    fade_out_s: HOVER_FADE_OUT_S,
+    log_tag: "hover_preview",
+};
 
 /// Compute clamped `(x, y)` centered above `anchor`, flipping below if near top work edge.
 pub fn compute_hover_geometry(
@@ -76,14 +65,9 @@ pub struct HoverPreviewSurface {
     visible: bool,
     pos: (i32, i32),
     scale: f64,
-    fade: HoverFadeAnim,
+    fade: LayeredPopupFade,
     show_timer_armed: bool,
     poll_timer_armed: bool,
-    anim_timer_armed: bool,
-    last_anim_tick: Option<Instant>,
-    reduce_motion: bool,
-    #[cfg(test)]
-    allow_motion_in_test: bool,
 }
 
 impl HoverPreviewSurface {
@@ -115,139 +99,62 @@ impl HoverPreviewSurface {
             visible: false,
             pos: (0, 0),
             scale,
-            fade: HoverFadeAnim::new(),
+            fade: LayeredPopupFade::new(HOVER_FADE_CFG, 1),
             show_timer_armed: false,
             poll_timer_armed: false,
-            anim_timer_armed: false,
-            last_anim_tick: None,
-            reduce_motion: false,
-            #[cfg(test)]
-            allow_motion_in_test: false,
         })
     }
 
-    fn motion_bypass(&self) -> bool {
-        #[cfg(test)]
-        if self.allow_motion_in_test && !self.reduce_motion {
-            return false;
-        }
-        self.reduce_motion
-            || cfg!(feature = "ui-snapshot")
-            || crate::win32_sys::window::no_activate_test_mode()
-    }
-
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_reduce_motion(&mut self, reduce: bool) {
-        self.reduce_motion = reduce;
-        if reduce {
-            self.kill_anim_timer();
-            if self.visible {
-                if self.fade.fading_out {
-                    self.hide();
-                } else {
-                    self.fade.alpha.snap(1.0);
-                    self.present_fade_frame();
-                }
+        match self
+            .fade
+            .set_reduce_motion(Some(&self.win), self.visible, reduce, true)
+        {
+            ReduceMotionOutcome::NoOp => {}
+            ReduceMotionOutcome::ShouldHide => self.hide(),
+            ReduceMotionOutcome::SnapAndPresent => {
+                self.fade
+                    .present_frame(&self.backing, &self.win, self.pos, self.scale, false);
             }
         }
     }
 
-    fn kill_anim_timer(&mut self) {
-        if self.anim_timer_armed {
-            self.win.kill_timer(HOVER_ANIM_TIMER_ID);
-            self.anim_timer_armed = false;
-            self.last_anim_tick = None;
-        }
-    }
-
-    fn arm_anim_timer(&mut self) {
-        if !self.anim_timer_armed && self.visible && !self.motion_bypass() {
-            self.win.set_timer(HOVER_ANIM_TIMER_ID, HOVER_ANIM_TICK_MS);
-            self.anim_timer_armed = true;
-            self.last_anim_tick = Some(Instant::now());
-        }
-    }
-
-    fn current_shift_pos(&self) -> (i32, i32) {
-        let t = (1.0 - self.fade.alpha.value()).clamp(0.0, 1.0);
-        let dy = (t * HOVER_SHIFT_DP * self.scale as f32 * f32::from(self.fade.shift_dir_y)).round()
-            as i32;
-        (self.pos.0, self.pos.1 + dy)
-    }
-
-    #[allow(dead_code)]
-    fn present_fade_frame(&self) {
-        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
-        let alpha = (self.fade.alpha.value() * 255.0).round().clamp(1.0, 255.0) as u8;
-        if let Err(err) = self.backing.present_layered(
-            &self.win,
-            window_pos_from_content(self.current_shift_pos(), pad),
-            alpha,
-        ) {
-            crate::logging::log_warn_rate_limited(
-                "hover_preview",
-                "present_fade_err",
-                std::time::Duration::from_secs(30),
-                &err,
-            );
-        }
-    }
-
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn fade_out(&mut self) {
-        if !self.visible {
-            return;
-        }
-        if self.motion_bypass() {
+        if self
+            .fade
+            .begin_fade_out(Some(&self.win), self.visible, false)
+            && self.visible
+        {
             self.hide();
-            return;
         }
-        self.fade.fading_out = true;
-        self.fade
-            .alpha
-            .animate_to(0.0, HOVER_FADE_OUT_S, EaseKind::Exit, false);
-        self.arm_anim_timer();
     }
 
     /// Zero-redraw `ULW` alpha + `4dp` shift frame step (`< 0.5ms/frame`).
-    #[allow(dead_code)]
     pub fn on_anim_timer(&mut self) {
-        if !self.visible {
-            self.kill_anim_timer();
-            return;
-        }
-        let now = Instant::now();
-        let dt_s = self
-            .last_anim_tick
-            .map_or(0.016, |p| now.saturating_duration_since(p).as_secs_f32());
-        self.last_anim_tick = Some(now);
-        let active = self.fade.alpha.step(dt_s.clamp(0.001, 0.05));
-        if self.fade.fading_out && self.fade.alpha.value() <= 0.01 {
-            self.hide();
-            return;
-        }
-        self.present_fade_frame();
-        if !active {
-            self.kill_anim_timer();
+        match self.fade.step_timer(Some(&self.win), self.visible, false) {
+            FadeStepOutcome::ShouldHide => {
+                if self.visible {
+                    self.hide();
+                }
+            }
+            FadeStepOutcome::PresentAndContinue | FadeStepOutcome::PresentAndSettled => {
+                self.fade
+                    .present_frame(&self.backing, &self.win, self.pos, self.scale, false);
+            }
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_mouse_move(&mut self) {
         if !self.visible {
             return;
         }
         track_mouse_leave(self.win.hwnd());
-        if self.fade.fading_out {
-            self.fade.fading_out = false;
+        if self.fade.reverse_fade_in(Some(&self.win), self.visible) {
             self.fade
-                .alpha
-                .animate_to(1.0, HOVER_FADE_IN_S, EaseKind::Enter, self.motion_bypass());
-            if self.motion_bypass() {
-                self.present_fade_frame();
-            } else {
-                self.arm_anim_timer();
-            }
+                .present_frame(&self.backing, &self.win, self.pos, self.scale, false);
         }
     }
 
@@ -330,19 +237,8 @@ impl HoverPreviewSurface {
         let ph = dp_to_px(h_dp, self.scale);
         let gap = dp_to_px(10.0, self.scale);
         self.pos = compute_hover_geometry(anchor, (pw, ph), work, gap);
-        self.fade.shift_dir_y = if self.pos.1 >= anchor.3 { -1 } else { 1 };
-        self.fade.fading_out = false;
-        let instant = self.motion_bypass();
-        let init_alpha = if instant {
-            self.fade.alpha.snap(1.0);
-            255u8
-        } else {
-            self.fade.alpha.snap(0.06);
-            self.fade
-                .alpha
-                .animate_to(1.0, HOVER_FADE_IN_S, EaseKind::Enter, false);
-            16u8
-        };
+        let shift_dir = if self.pos.1 >= anchor.3 { -1 } else { 1 };
+        let (init_alpha, instant) = self.fade.prepare_show(shift_dir, None);
         let prev = self.visible;
         self.visible = true;
         if let Err(err) = self.render_with_opacity(state, renderer, init_alpha) {
@@ -357,7 +253,7 @@ impl HoverPreviewSurface {
             self.poll_timer_armed = true;
         }
         if !instant {
-            self.arm_anim_timer();
+            self.fade.arm_timer(Some(&self.win), true);
         }
         Ok(())
     }
@@ -365,13 +261,11 @@ impl HoverPreviewSurface {
     /// Hide preview overlay immediately (`0ms`), kill timers, and free backing buffers.
     pub fn hide(&mut self) {
         self.cancel_show_delay();
-        self.kill_anim_timer();
         if self.poll_timer_armed {
             self.win.kill_timer(HOVER_POLL_TIMER_ID);
             self.poll_timer_armed = false;
         }
-        self.fade.fading_out = false;
-        self.fade.alpha.snap(0.0);
+        self.fade.reset_hidden(Some(&self.win));
         set_layered_hit_pad(self.win.hwnd_key(), None);
         self.backing.hide_surface(&self.win, &mut self.visible);
     }
@@ -409,11 +303,7 @@ impl HoverPreviewSurface {
     }
 
     pub fn render(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
-        let opacity = if self.fade.alpha.is_active() {
-            (self.fade.alpha.value() * 255.0).round().clamp(1.0, 255.0) as u8
-        } else {
-            255
-        };
+        let opacity = self.fade.active_opacity();
         self.render_with_opacity(state, renderer, opacity)
     }
 
@@ -426,11 +316,7 @@ impl HoverPreviewSurface {
         if !self.visible {
             return Ok(());
         }
-        let present_pos = if self.fade.alpha.is_active() {
-            self.current_shift_pos()
-        } else {
-            self.pos
-        };
+        let present_pos = self.fade.present_pos(self.pos, self.scale);
         let height_dp = self.height_dp(state);
         super::hover_render::render_hover_frame_opacity(
             &self.win,
@@ -448,12 +334,12 @@ impl HoverPreviewSurface {
 
     #[cfg(test)]
     pub(super) fn anim_timer_armed(&self) -> bool {
-        self.anim_timer_armed
+        self.fade.is_timer_armed()
     }
 
     #[cfg(test)]
     pub(super) fn set_test_allow_motion(&mut self, allow: bool) {
-        self.allow_motion_in_test = allow;
+        self.fade.allow_motion_in_test = allow;
     }
 
     #[cfg(test)]

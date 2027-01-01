@@ -24,7 +24,7 @@ pub(crate) fn is_window_reset_pending(w: &WindowQuotaView) -> bool {
 }
 
 fn tight_numeric_w_dp(text: &str, font_dp: f32) -> f32 {
-    estimate_text_width_dp(text, font_dp) * 0.86
+    estimate_text_width_dp(text, font_dp)
 }
 
 pub(crate) fn window_row_extra_h(w: &WindowQuotaView) -> f32 {
@@ -226,10 +226,11 @@ pub(crate) fn draw_overview_window_meta(
             format!("剩余 {:.0}% · {r_after}", rem)
         };
         let mw = tight_numeric_w_dp(&meta, 11.0);
+        let fitted = crate::main_window::controls::fit_dp(&meta, right_edge_x.max(40.0), 11.0);
         push_text(
             texts,
-            meta,
-            right_edge_x - mw,
+            fitted,
+            (right_edge_x - mw).max(0.0),
             wy,
             mw + 16.0,
             16.0,

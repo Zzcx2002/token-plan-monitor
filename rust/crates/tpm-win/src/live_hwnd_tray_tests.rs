@@ -44,6 +44,7 @@ fn single_edit_scroll_hide_returns_focus_to_parent() -> Result<(), String> {
     let _guard = crate::win32_sys::metrics::GUI_METRICS_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    // SAFETY: passing null returns the current process module handle with no side effects.
     let _ = unsafe { GetModuleHandleW(ptr::null()) };
     let win = Win32Window::create(&WindowSpec {
         title: "Edit Focus Test",

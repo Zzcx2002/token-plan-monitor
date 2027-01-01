@@ -79,22 +79,22 @@ pub(super) fn scene_hc_light_controls_and_pills(
         1.0,
         rgba_color(soft.border),
     );
-    // Matching 584dp sub-container framing the 560dp narrow collapsible header sample.
+    // Matching 584dp sub-container aligned flush with collapsible header top edge (`C-WIN-04c`).
     fill_rounded_rect(
         &mut pm,
         36.0,
-        64.0,
+        68.0,
         584.0,
-        50.0,
+        42.0,
         8.0,
         hex_color(pal.surface, 255),
     );
     stroke_rounded_rect(
         &mut pm,
         36.0,
-        64.0,
+        68.0,
         584.0,
-        50.0,
+        42.0,
         8.0,
         1.0,
         rgba_color(soft.border),
@@ -106,7 +106,7 @@ pub(super) fn scene_hc_light_controls_and_pills(
         &mut hits,
         "h2_hc_narrow_sec",
         48.0,
-        70.0,
+        68.0,
         560.0,
         "非常长的折叠标题用于验证窄屏自右向左预算分配不重叠",
         Some("摘要 12 项已启用"),
@@ -363,6 +363,18 @@ pub(super) fn scene_hc_light_controls_and_pills(
         pal,
     );
 
+    let empty_settings = crate::main_window::settings::SettingsState::default();
+    crate::main_window::snapshot_hooks::draw_edit_placeholders(
+        &mut pm,
+        &mut texts,
+        &edits,
+        &empty_settings,
+        0.0,
+        0.0,
+        h as f32,
+        scale,
+        pal,
+    );
     let _ = pm;
     dib.swizzle_rgba_to_bgra_in_place();
     chrome::draw_main_texts(dib, &texts, renderer.dwrite.as_ref(), scale);

@@ -187,8 +187,8 @@ fn p1_6_p2_1_plan_card_row_h_meta_alignment_and_hero_label_width() -> Result<(),
         .iter()
         .find(|t| t.text.starts_with("剩余 80%"))
         .ok_or("normal meta")?;
-    let mw_p = estimate_text_width_dp(&tp.text, 11.0) * 0.90;
-    let mw_n = estimate_text_width_dp(&tn.text, 11.0) * 0.90;
+    let mw_p = estimate_text_width_dp(&tp.text, 11.0);
+    let mw_n = estimate_text_width_dp(&tn.text, 11.0);
     let pw = (estimate_text_width_dp(RESET_PENDING_LABEL, 11.0) + 14.0).max(66.0);
     assert!((tp.x + mw_p - (right_edge_a - pw - 6.0)).abs() < 0.05);
     assert!((tn.x + mw_n - right_edge_a).abs() < 0.05);

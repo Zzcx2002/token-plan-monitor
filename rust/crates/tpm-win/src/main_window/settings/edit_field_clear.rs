@@ -77,14 +77,28 @@ pub(super) fn draw_vault_clear_confirm_bar(
             palette.text,
         );
     }
+    let (c_ht, c_pt) =
+        crate::main_window::anim::frame_hover_press(&HitAction::SettingsCancelClearSecret);
+    let c_base =
+        tpm_core::presentation::parse_hex_rgb(palette.well_inset).unwrap_or((234, 238, 245));
+    let c_hov = tpm_core::presentation::parse_hex_rgb(palette.hover).unwrap_or((229, 231, 235));
+    let c_prs = tpm_core::presentation::parse_hex_rgb(palette.pressed).unwrap_or((216, 220, 227));
+    let c_rgb = if c_pt > 0.05 {
+        tpm_core::presentation::mix_rgb(c_base, c_prs, c_pt.min(1.0))
+    } else if c_ht > 0.01 {
+        tpm_core::presentation::mix_rgb(c_base, c_hov, c_ht)
+    } else {
+        c_base
+    };
+    let c_ins = crate::main_window::anim::press_inset_px(c_pt, scale);
     fill_rounded_rect(
         pm,
-        cancel_x * scale,
-        btn_y * scale,
-        cancel_w * scale,
-        22.0 * scale,
-        6.0 * scale,
-        hex_color(palette.well_inset, 255),
+        cancel_x * scale + c_ins,
+        btn_y * scale + c_ins,
+        (cancel_w * scale - c_ins * 2.0).max(2.0),
+        (22.0 * scale - c_ins * 2.0).max(2.0),
+        (6.0 * scale - c_ins).max(2.0),
+        crate::render::canvas::rgb_color(c_rgb, 255),
     );
     push_text_centered(
         texts,
@@ -105,14 +119,28 @@ pub(super) fn draw_vault_clear_confirm_bar(
         action: HitAction::SettingsCancelClearSecret,
         tooltip: None,
     });
+    let (y_ht, y_pt) =
+        crate::main_window::anim::frame_hover_press(&HitAction::SettingsConfirmClearSecret);
+    let y_base =
+        tpm_core::presentation::parse_hex_rgb(palette.danger_bg).unwrap_or((254, 242, 242));
+    let y_bd =
+        tpm_core::presentation::parse_hex_rgb(palette.danger_border).unwrap_or((254, 202, 202));
+    let y_rgb = if y_pt > 0.05 {
+        tpm_core::presentation::mix_rgb(y_base, y_bd, 0.45 * y_pt.min(1.0))
+    } else if y_ht > 0.01 {
+        tpm_core::presentation::mix_rgb(y_base, y_bd, 0.22 * y_ht)
+    } else {
+        y_base
+    };
+    let y_ins = crate::main_window::anim::press_inset_px(y_pt, scale);
     fill_rounded_rect(
         pm,
-        yes_x * scale,
-        btn_y * scale,
-        yes_w * scale,
-        22.0 * scale,
-        6.0 * scale,
-        hex_color(palette.danger_bg, 255),
+        yes_x * scale + y_ins,
+        btn_y * scale + y_ins,
+        (yes_w * scale - y_ins * 2.0).max(2.0),
+        (22.0 * scale - y_ins * 2.0).max(2.0),
+        (6.0 * scale - y_ins).max(2.0),
+        crate::render::canvas::rgb_color(y_rgb, 255),
     );
     push_text_centered(
         texts,

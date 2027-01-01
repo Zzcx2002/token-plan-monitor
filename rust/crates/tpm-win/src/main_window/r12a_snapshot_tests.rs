@@ -180,7 +180,7 @@ fn r12a_14_scenes_167_total_gate7_alpha_tooltip_and_gate9_text() -> Result<(), S
         }
         if scene.variant == "tokens_r12a_narrow_700" {
             for must in [
-                "Bento",
+                "看板",
                 "经典",
                 "模型归因明细",
                 "模型",

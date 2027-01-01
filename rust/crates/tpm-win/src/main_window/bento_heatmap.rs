@@ -270,11 +270,23 @@ pub(crate) fn render_bento_heatmap_with_currency(
         HEATMAP_COLS as f32 * HEATMAP_CELL_DP + (HEATMAP_COLS as f32 - 1.0) * HEATMAP_GAP_DP;
     let rx = gx + grid_w + 24.0;
     let rw = (origin_x + content_w - 16.0 - rx).max(80.0);
+    let (sw_step, sw_w, sw_x0, hi_dx, leg_y) = if rw >= 120.0 {
+        (15.0_f32, cell_px, 22.0_f32, 100.0_f32, header_bottom + 12.0)
+    } else {
+        (
+            9.0_f32,
+            (7.0 * scale).min(cell_px),
+            18.0_f32,
+            18.0 + 5.0 * 9.0 + 3.0,
+            header_bottom + 12.0,
+        )
+    };
+    let sw_r = radius_px.min(sw_w * 0.35);
     push_text(
         texts,
         "低",
         rx,
-        header_bottom + 12.0,
+        leg_y,
         18.0,
         14.0,
         TextRole::BodyMedium,
@@ -282,14 +294,14 @@ pub(crate) fn render_bento_heatmap_with_currency(
         palette.muted,
     );
     for ti in 0..hm.len() {
-        let sx = rx + 22.0 + ti as f32 * 15.0;
+        let sx = rx + sw_x0 + ti as f32 * sw_step;
         fill_cached_rrect_exact(
             pm,
             sx * scale,
-            (header_bottom + 14.0) * scale,
-            cell_px,
-            cell_px,
-            radius_px,
+            (leg_y + 2.0) * scale,
+            sw_w,
+            sw_w,
+            sw_r,
             hm_colors_full[ti],
             hm_solids_full[ti],
         );
@@ -297,8 +309,8 @@ pub(crate) fn render_bento_heatmap_with_currency(
     push_text(
         texts,
         "高",
-        rx + 100.0,
-        header_bottom + 12.0,
+        rx + hi_dx,
+        leg_y,
         18.0,
         14.0,
         TextRole::BodyMedium,

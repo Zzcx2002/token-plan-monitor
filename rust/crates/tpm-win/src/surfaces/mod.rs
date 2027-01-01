@@ -23,6 +23,7 @@ mod island_render_collapsed;
 mod island_render_expanded;
 mod island_snap;
 pub(crate) mod island_title;
+pub(crate) mod layered_popup_fade;
 pub mod layered_shadow;
 pub mod menu;
 mod menu_input;

@@ -368,7 +368,7 @@ pub(super) fn render_menu_frame_opacity(
                         }
                         .max(40.0 * s);
                         push_text(
-                            label.clone(),
+                            crate::main_window::controls::fit_dp(label, text_mw / s, 12.0),
                             pad + 32.0 * s,
                             cy + 7.0 * s,
                             text_mw,

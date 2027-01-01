@@ -215,16 +215,32 @@ pub(super) fn render_token_model_card(
             pm,
             (icon_x + 14.5) * scale,
             (y + 24.5) * scale,
-            4.0 * scale,
+            4.5 * scale,
             hex_color(palette.card, 255),
+        );
+        crate::render::canvas::draw_status_ring(
+            pm,
+            (icon_x + 14.5) * scale,
+            (y + 24.5) * scale,
+            3.3 * scale,
+            1.2 * scale,
+            hex_color(palette.status_ok_dot, 255),
         );
         fill_circle(
             pm,
             (icon_x + 14.5) * scale,
             (y + 24.5) * scale,
-            2.5 * scale,
-            hex_color(palette.success, 255),
+            1.9 * scale,
+            hex_color(palette.status_ok_dot, 255),
         );
+        hits.push(HitRegion {
+            x: icon_x + 2.0,
+            y: y + 8.0,
+            w: 22.0,
+            h: 22.0,
+            action: HitAction::None,
+            tooltip: Some(vec!["实时活跃模型（近期有本地调用）".to_string()]),
+        });
     }
     push_text(
         texts,

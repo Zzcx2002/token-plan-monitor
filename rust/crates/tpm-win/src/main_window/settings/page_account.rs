@@ -527,20 +527,12 @@ pub fn render_account_page(
         HitAction::SettingsSaveAccount,
         palette,
     );
-    draw_action_button(
-        pm,
-        texts,
-        hits,
-        inner_x + 126.0,
-        fy,
-        88.0,
-        28.0,
-        scale,
-        "删除账号",
-        false,
-        HitAction::SettingsDeletePlanAccount,
-        palette,
-    );
+    crate::main_window::render_ctx::RenderCtx::new(pm, texts, hits, scale, palette)
+        .draw_danger_button(
+            [inner_x + 126.0, fy, 88.0, 28.0],
+            "删除账号",
+            HitAction::SettingsDeletePlanAccount,
+        );
     draw_action_button(
         pm,
         texts,

@@ -485,7 +485,7 @@ pub(crate) fn draw_focused_edit_outline(
         ring_w,
         spec.h_px as f32 + 10.0 * scale,
         7.0 * scale,
-        2.0,
+        2.0 * scale,
         crate::render::surface_tokens::rgba_color(soft.focus_ring),
     );
 }

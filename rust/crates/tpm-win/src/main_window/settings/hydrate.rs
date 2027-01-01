@@ -122,7 +122,12 @@ impl SettingsState {
                     .map(|c| c.pattern.as_str())
                     .collect::<Vec<_>>()
                     .join(", ");
-                if !a.agents.enabled_agents.is_empty() {
+                let explicit_enabled = v
+                    .get("agents")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(|o| o.get("enabled_agents"))
+                    .is_some_and(serde_json::Value::is_array);
+                if explicit_enabled || !a.agents.enabled_agents.is_empty() {
                     self.enabled_agents = a.agents.enabled_agents.into_iter().collect();
                 }
             }
