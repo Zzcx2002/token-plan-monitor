@@ -172,35 +172,23 @@ enum FFIBridge {
 
     /// Owned `TpmRuntime` handle wrapper with deterministic release.
     final class Runtime: @unchecked Sendable {
-        private static let allocationLock = NSRecursiveLock()
         private var raw: OpaquePointer?
         private var retainedCallbackBox: CallbackBox?
-        private var holdsAllocationLock = false
 
         init?(dataDir: String) {
             let trimmed = dataDir.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
-            Self.allocationLock.lock()
-            holdsAllocationLock = true
             try? FileManager.default.createDirectory(
                 atPath: trimmed,
                 withIntermediateDirectories: true
             )
             let handle = trimmed.withCString { tpm_runtime_new($0) }
-            guard let handle = handle else {
-                Self.allocationLock.unlock()
-                holdsAllocationLock = false
-                return nil
-            }
+            guard let handle = handle else { return nil }
             raw = handle
         }
 
         deinit {
             teardownRawHandle()
-            if holdsAllocationLock {
-                holdsAllocationLock = false
-                Self.allocationLock.unlock()
-            }
         }
 
         var isAlive: Bool { raw != nil }
@@ -234,23 +222,13 @@ enum FFIBridge {
         func freeHandle() -> Bool {
             guard raw != nil else { return false }
             teardownRawHandle()
-            if holdsAllocationLock {
-                holdsAllocationLock = false
-                Self.allocationLock.unlock()
-            }
             return true
         }
 
-        /// Free the runtime handle while keeping the allocation lock held to sample the
-        /// global probe deterministically even when test suites run in parallel.
+        /// Free the runtime handle and run `body` immediately after teardown.
         func withReleasedRuntime<T>(_ body: () -> T) -> T {
             teardownRawHandle()
-            let result = body()
-            if holdsAllocationLock {
-                holdsAllocationLock = false
-                Self.allocationLock.unlock()
-            }
-            return result
+            return body()
         }
 
         func scopeHash() throws -> String {
