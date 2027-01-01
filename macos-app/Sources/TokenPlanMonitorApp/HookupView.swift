@@ -26,6 +26,78 @@ struct HookupPage: View {
     @State private var copiedClosedIDEId: String? = nil
     @Environment(\.tpmPreviewRendering) private var previewRendering
 
+    static func makeInitialStore(
+        snapshot: DashboardSnapshot,
+        runtime: FFIBridge.Runtime? = nil,
+        previewMode: Bool = false,
+        previewForceZCodeRunning: Bool = true,
+        preselectedTargetIds: [String]? = nil,
+        previewDiffLines: [HookupDiffLineModel]? = nil,
+        previewProbeBlockMessage: String? = nil,
+        previewProvider: String? = nil,
+        previewPlanScope: String? = nil,
+        previewModel: String? = nil,
+        previewBaseUrl: String? = nil,
+        previewKeyPoolHint: String? = nil,
+        previewKeyPlaceholder: String? = nil,
+        previewVaultSaved: Bool? = nil,
+        previewVaultSuffix: String? = nil
+    ) -> HookupStore {
+        let initialStore = HookupStore(
+            runtime: runtime,
+            previewMode: previewMode,
+            forceZCodeRunning: previewMode && previewForceZCodeRunning
+        )
+        initialStore.hydrateFromSnapshot(snapshot)
+        if let previewProvider {
+            let defaults = HookupTargets.defaultContext(for: previewProvider, scope: previewPlanScope)
+            initialStore.provider = previewProvider
+            initialStore.planScope = previewPlanScope ?? defaults.scope
+            initialStore.accountPlanScope = initialStore.planScope
+            initialStore.canonicalScopeSlug = initialStore.planScope
+            initialStore.accountId = initialStore.configuredAccounts
+                .first(where: { $0.provider == previewProvider })?.accountId
+                ?? defaults.accountId
+            initialStore.region = defaults.region
+            initialStore.model = previewModel ?? defaults.model
+            initialStore.baseUrl = previewBaseUrl ?? defaults.baseUrl
+            initialStore.keyPoolHint = previewKeyPoolHint ?? defaults.keyPoolHint
+            initialStore.keyPlaceholder = previewKeyPlaceholder ?? defaults.keyPlaceholder
+        } else {
+            if let previewPlanScope {
+                initialStore.planScope = previewPlanScope
+                initialStore.accountPlanScope = previewPlanScope
+                initialStore.canonicalScopeSlug = previewPlanScope
+            }
+            if let previewModel { initialStore.model = previewModel }
+            if let previewBaseUrl { initialStore.baseUrl = previewBaseUrl }
+            if let previewKeyPoolHint { initialStore.keyPoolHint = previewKeyPoolHint }
+            if let previewKeyPlaceholder { initialStore.keyPlaceholder = previewKeyPlaceholder }
+        }
+        if let previewVaultSaved {
+            initialStore.vaultSaved = previewVaultSaved
+            initialStore.keyVault.saved = previewVaultSaved
+            initialStore.vaultMaskedSuffix = previewVaultSaved ? previewVaultSuffix : nil
+            initialStore.keyVault.maskedSuffix = previewVaultSaved ? previewVaultSuffix : nil
+        }
+        if let previewDiffLines {
+            initialStore.diffLines = previewDiffLines
+        }
+        if let previewProbeBlockMessage {
+            initialStore.probeAuthResult = HookupProbeAuthResult(
+                status: "auth_failed",
+                httpStatus: 401,
+                endpointProbed: nil,
+                latencyMs: 120,
+                errorKind: nil,
+                vaultErrorZh: nil,
+                messageZh: previewProbeBlockMessage
+            )
+        }
+        initialStore.applyPreselection(preselectedTargetIds)
+        return initialStore
+    }
+
     init(
         snapshot: DashboardSnapshot,
         runtime: FFIBridge.Runtime? = nil,
@@ -64,56 +136,23 @@ struct HookupPage: View {
         self.previewKeyPlaceholder = previewKeyPlaceholder
         self.previewVaultSaved = previewVaultSaved
         self.previewVaultSuffix = previewVaultSuffix
-        let initialStore = HookupStore(
+        let initialStore = Self.makeInitialStore(
+            snapshot: snapshot,
             runtime: runtime,
             previewMode: previewMode,
-            forceZCodeRunning: previewMode && previewForceZCodeRunning
+            previewForceZCodeRunning: previewForceZCodeRunning,
+            preselectedTargetIds: preselectedTargetIds,
+            previewDiffLines: previewDiffLines,
+            previewProbeBlockMessage: previewProbeBlockMessage,
+            previewProvider: previewProvider,
+            previewPlanScope: previewPlanScope,
+            previewModel: previewModel,
+            previewBaseUrl: previewBaseUrl,
+            previewKeyPoolHint: previewKeyPoolHint,
+            previewKeyPlaceholder: previewKeyPlaceholder,
+            previewVaultSaved: previewVaultSaved,
+            previewVaultSuffix: previewVaultSuffix
         )
-        initialStore.hydrateFromSnapshot(snapshot)
-        if let previewProvider {
-            let defaults = HookupTargets.defaultContext(for: previewProvider, scope: previewPlanScope)
-            initialStore.provider = previewProvider
-            initialStore.planScope = previewPlanScope ?? defaults.scope
-            initialStore.accountPlanScope = initialStore.planScope
-            initialStore.canonicalScopeSlug = initialStore.planScope
-            initialStore.accountId = defaults.accountId
-            initialStore.region = defaults.region
-            initialStore.model = previewModel ?? defaults.model
-            initialStore.baseUrl = previewBaseUrl ?? defaults.baseUrl
-            initialStore.keyPoolHint = previewKeyPoolHint ?? defaults.keyPoolHint
-            initialStore.keyPlaceholder = previewKeyPlaceholder ?? defaults.keyPlaceholder
-        } else {
-            if let previewPlanScope {
-                initialStore.planScope = previewPlanScope
-                initialStore.accountPlanScope = previewPlanScope
-                initialStore.canonicalScopeSlug = previewPlanScope
-            }
-            if let previewModel { initialStore.model = previewModel }
-            if let previewBaseUrl { initialStore.baseUrl = previewBaseUrl }
-            if let previewKeyPoolHint { initialStore.keyPoolHint = previewKeyPoolHint }
-            if let previewKeyPlaceholder { initialStore.keyPlaceholder = previewKeyPlaceholder }
-        }
-        if let previewVaultSaved {
-            initialStore.vaultSaved = previewVaultSaved
-            initialStore.keyVault.saved = previewVaultSaved
-            initialStore.vaultMaskedSuffix = previewVaultSaved ? previewVaultSuffix : nil
-            initialStore.keyVault.maskedSuffix = previewVaultSaved ? previewVaultSuffix : nil
-        }
-        if let previewDiffLines {
-            initialStore.diffLines = previewDiffLines
-        }
-        if let previewProbeBlockMessage {
-            initialStore.probeAuthResult = HookupProbeAuthResult(
-                status: "auth_failed",
-                httpStatus: 401,
-                endpointProbed: nil,
-                latencyMs: 120,
-                errorKind: nil,
-                vaultErrorZh: nil,
-                messageZh: previewProbeBlockMessage
-            )
-        }
-        initialStore.applyPreselection(preselectedTargetIds)
         _store = StateObject(wrappedValue: initialStore)
     }
 

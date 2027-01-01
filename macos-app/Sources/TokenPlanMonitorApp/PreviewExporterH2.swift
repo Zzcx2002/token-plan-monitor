@@ -73,7 +73,7 @@ enum PreviewExporterH2 {
                 directory: directory,
                 fileName: "h2_hc_light_dark_a11y_surfaces.png",
                 view: hcA11ySurfacesView(),
-                size: CGSize(width: 1080, height: 860),
+                size: CGSize(width: 1080, height: 960),
                 scale: 2,
                 opaque: true,
                 mode: "hcDual",
@@ -193,10 +193,10 @@ enum PreviewExporterH2 {
                     IslandView(snapshot: sampleSnap, hasNotch: false, notchHeight: 0, forceStaticPhases: true)
                 }
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("非刘海胶囊（独立显示重置待确认与离线徽章）")
+                    Text("非刘海胶囊（离线无缓存）")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Color(white: 0.85))
-                    IslandFloatingCapsuleView(snapshot: sampleSnap)
+                    IslandFloatingCapsuleView(snapshot: emptyOfflineCapsuleSnapshot())
                 }
             }
             Spacer(minLength: 0)
@@ -312,13 +312,25 @@ enum PreviewExporterH2 {
         .environment(\.tpmPreviewRendering, true)
     }
 
+    private static func emptyOfflineCapsuleSnapshot() -> DashboardSnapshot {
+        let lead = AgentModel(
+            id: "oc-cap", title: "OpenClaw · sync", brandId: "openclaw",
+            role: "执行", phase: .running, elapsedLabel: "00:12", elapsedBaseSecs: 12
+        )
+        return DashboardSnapshot(
+            planName: "Agent Plan", provider: "volcengine", offline: true,
+            updatedAt: "", quotaUsed: 0, quotaTotal: 0,
+            tokens: .zero, history: [], agents: [lead], models: [], resetPending: false
+        )
+    }
+
     private static func hcA11ySurfacesView() -> some View {
         HStack(alignment: .top, spacing: 18) {
             hcColumn(mode: .hcLight, scheme: .light, title: "HC Light (AAA)")
             hcColumn(mode: .hcDark, scheme: .dark, title: "HC Dark (AAA)")
         }
         .padding(18)
-        .frame(width: 1080, height: 860, alignment: .topLeading)
+        .frame(width: 1080, height: 960, alignment: .topLeading)
         .background(RGBA(hex: "#2C3038").color)
         .environment(\.tpmPreviewRendering, true)
     }
@@ -377,7 +389,16 @@ enum PreviewExporterH2 {
             VaultKeyFieldView(model: emptyModel, theme: theme, label: "禁用态显隐按钮检查", unsavedPlaceholder: "sk-sp-...")
             VaultKeyFieldView(model: savedModel, theme: theme, label: "已保存待清除", unsavedPlaceholder: "sk-sp-...")
             HonestWarningBannerView(title: "配置读取提示", message: "config.json 读取失败，请检查文件权限。", theme: theme)
-            AgentRowGridView(agent: ocAgent, mode: mode.isDark ? .island : .overview, theme: theme, rowWidth: 460, nested: false, phaseU: 0.2, elapsedTickSeconds: 0)
+            AgentRowGridView(
+                agent: ocAgent, mode: .overview, theme: theme,
+                rowWidth: 484, nested: false, phaseU: 0.2, elapsedTickSeconds: 0
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(theme.tokens.card.color))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1))
+            if mode == .hcDark {
+                hcDarkIslandSpecimen(agent: ocAgent, theme: theme)
+            }
             Spacer(minLength: 0)
         }
         .padding(14)
@@ -388,6 +409,41 @@ enum PreviewExporterH2 {
         .environment(\.tpmOverrides, TPMEnvironmentOverrides(mode: mode))
         .environment(\.colorScheme, scheme)
         .environment(\.tpmPaletteId, .hc)
+    }
+
+    private static func hcDarkIslandSpecimen(agent: AgentModel, theme: ResolvedTheme) -> some View {
+        let hairline = R10DTokens.islandFooterHairline(highContrast: true).color
+        let elapsedColor = R10DTokens.islandElapsedInactive(highContrast: true).color
+        let errColor = R10DTokens.islandStatusError(highContrast: true).color
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("HC Dark 灵动岛页脚（hairline #8E94A4 · elapsed #B8C0CE · err #FF9B95）")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(elapsedColor)
+            AgentRowGridView(
+                agent: agent, mode: .island, theme: theme,
+                rowWidth: IslandGridMetrics.expandedRowWidth, nested: false, phaseU: 0.2, elapsedTickSeconds: 0
+            )
+            HStack(spacing: 12) {
+                Text("异常态 #FF9B95")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(errColor)
+                Text("非计时 — #B8C0CE")
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(elapsedColor)
+                Spacer(minLength: 0)
+                Text("输入 182.4K · 缓存读 918.5K")
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(R10DTokens.islandTokenWellText.color)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(R10DTokens.islandTokenWellBackground.color))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(hairline, lineWidth: 1))
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(SemanticTokens.islandShell.color))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(hairline, lineWidth: 1))
     }
 
     private static func append<V: View>(

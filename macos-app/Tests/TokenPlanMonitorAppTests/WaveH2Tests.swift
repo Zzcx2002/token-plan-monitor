@@ -245,6 +245,33 @@ import Testing
         #expect(controller.window?.title == "设置 - Agent 监控")
     }
 
+    @Test func higHigh1PreviewAccountIdAndPickerFallback() {
+        let blocked = PreviewM2Fixtures.hookupBlockedSnapshot()
+        let store = HookupPage.makeInitialStore(
+            snapshot: blocked,
+            previewMode: true,
+            previewForceZCodeRunning: true,
+            previewProvider: "bailian",
+            previewPlanScope: "coding_plan"
+        )
+        #expect(store.accountId == "bailian_coding_1")
+        #expect(store.accountId != "default_bailian")
+
+        let accounts = blocked.configSettings?.accounts ?? []
+        let matchedOpts = HookupSourceSelectorsView.accountPickerOptions(
+            configuredAccounts: accounts,
+            selectedAccountId: "bailian_coding_1"
+        )
+        #expect(matchedOpts.contains(where: { $0.id == "bailian_coding_1" && $0.label == "百炼 Coding 个人 (bailian_coding_1)" }))
+        #expect(!matchedOpts.contains(where: { $0.label == "未配置（默认模板）" }))
+
+        let fallbackOpts = HookupSourceSelectorsView.accountPickerOptions(
+            configuredAccounts: accounts,
+            selectedAccountId: "default_xiaomi_mimo"
+        )
+        #expect(fallbackOpts.contains(where: { $0.id == "default_xiaomi_mimo" && $0.label == "未配置（默认模板）" }))
+    }
+
     @Test func unixLockFileModeIs0600() throws {
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("tpm-h2-lock-\(UUID().uuidString)", isDirectory: true)

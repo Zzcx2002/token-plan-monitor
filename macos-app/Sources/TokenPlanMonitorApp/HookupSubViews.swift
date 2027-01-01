@@ -118,9 +118,27 @@ struct HookupSourceSelectorsView: View {
     @ObservedObject var store: HookupStore
     let theme: ResolvedTheme
 
+    static func accountPickerOptions(
+        configuredAccounts: [PlanAccountConfigModel],
+        selectedAccountId: String
+    ) -> [(id: String, label: String)] {
+        var options: [(id: String, label: String)] = configuredAccounts.map { acc in
+            let label = acc.label.isEmpty ? acc.accountId : "\(acc.label) (\(acc.accountId))"
+            return (id: acc.accountId, label: label)
+        }
+        if !configuredAccounts.contains(where: { $0.accountId == selectedAccountId }) {
+            options.append((id: selectedAccountId, label: "未配置（默认模板）"))
+        }
+        return options
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !store.configuredAccounts.isEmpty {
+                let options = Self.accountPickerOptions(
+                    configuredAccounts: store.configuredAccounts,
+                    selectedAccountId: store.accountId
+                )
                 HStack(spacing: 8) {
                     Text("当前账号")
                         .font(.system(size: 12, weight: .medium))
@@ -134,9 +152,8 @@ struct HookupSourceSelectorsView: View {
                             }
                         }
                     )) {
-                        ForEach(store.configuredAccounts, id: \.accountId) { acc in
-                            let label = acc.label.isEmpty ? acc.accountId : "\(acc.label) (\(acc.accountId))"
-                            Text(label).tag(acc.accountId)
+                        ForEach(options, id: \.id) { opt in
+                            Text(opt.label).tag(opt.id)
                         }
                     }
                     .labelsHidden()
