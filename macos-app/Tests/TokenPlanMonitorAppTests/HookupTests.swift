@@ -251,7 +251,7 @@ import Testing
             Issue.record("runtime allocation failed")
             return
         }
-        let configPath = HookupPayloadBuilder.configPath(for: "claude", home: home).path
+        let configPath = home.appendingPathComponent(".claude/settings.json").path
         let preview = runtime.dispatchJSON([
             "cmd": "hookup_preview_batch",
             "payload": [
@@ -282,20 +282,27 @@ import Testing
             try? FileManager.default.removeItem(at: dataDir)
             try? FileManager.default.removeItem(at: home)
         }
-        let configPath = HookupPayloadBuilder.configPath(for: "claude", home: home).path
+        let configPath = home.appendingPathComponent(".claude/settings.json").path
+        let claudeTarget = ResolvedHookupTargetModel(
+            cliTarget: "claude",
+            configPath: configPath,
+            authProfilesPath: nil,
+            modelsPath: nil,
+            apiMode: "anthropic_messages",
+            baseUrl: "https://ark.cn-beijing.volces.com/api/coding",
+            envOverrideUsed: nil,
+            supportsRestoreDefault: true
+        )
         let payload = HookupPayloadBuilder.batchPayload(
             targetIds: ["claude"],
-            home: home,
+            resolvedTargets: ["claude": claudeTarget],
             provider: "volcengine",
             accountId: "default_volcengine",
             planScope: "coding_plan",
             region: "cn-beijing",
             model: "ark-code-latest",
             apiKey: "sk-test-batch-key",
-            baseUrl: "https://ark.cn-beijing.volces.com/api/coding",
-            envKey: "",
-            apiMode: "",
-            authStyle: ""
+            envKey: ""
         )
         guard let runtime = FFIBridge.Runtime(dataDir: dataDir.path) else {
             Issue.record("runtime allocation failed")
@@ -366,11 +373,21 @@ import Testing
         runtime.freeHandle()
     }
 
-    @Test func payloadBuilderResolvesNineConfigPaths() {
-        let home = URL(fileURLWithPath: "/tmp/tpm-home", isDirectory: true)
-        let paths = HookupTargets.ordered.map {
-            HookupPayloadBuilder.configPath(for: $0.id, home: home).path
+    @Test func resolveContextReturnsNineConfigPathsFromRust() throws {
+        enableMockEnvironment()
+        let dataDir = makeTempDir("ctx-data")
+        let home = makeTempDir("ctx-home")
+        defer {
+            try? FileManager.default.removeItem(at: dataDir)
+            try? FileManager.default.removeItem(at: home)
         }
+        guard let runtime = FFIBridge.Runtime(dataDir: dataDir.path) else {
+            Issue.record("runtime allocation failed")
+            return
+        }
+        let store = HookupStore(runtime: runtime, homeDirectory: home)
+        #expect(store.resolveContext())
+        let paths = HookupTargets.ordered.map { store.resolvedTargets[$0.id]?.configPath ?? "" }
         #expect(paths[0].hasSuffix("/.claude/settings.json"))
         #expect(paths[1].hasSuffix("/.codex/config.toml"))
         #expect(paths[2].hasSuffix("/.hermes/config.yaml"))
@@ -380,5 +397,7 @@ import Testing
         #expect(paths[6].hasSuffix("/.zcode/v2/provider_config.json"))
         #expect(paths[7].hasSuffix("/.minimax/config.yaml"))
         #expect(paths[8].hasSuffix("/.qwen/settings.json"))
+        #expect(store.resolvedTargets["openclaw"]?.modelsPath?.contains("/agents/main/") == true)
+        runtime.freeHandle()
     }
 }

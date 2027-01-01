@@ -277,8 +277,10 @@ import Testing
         #expect(menu.items.count == 5)
         #expect(menu.items[0].title == "打开主窗口")
         #expect(menu.items[1].title == "切换桌面悬浮卡")
-        #expect(menu.items[2].title == "设置...")
+        #expect(menu.items[2].title == "设置…")
+        #expect(menu.items[2].keyEquivalent == ",")
         #expect(menu.items[3].isSeparatorItem)
         #expect(menu.items[4].title == "退出 Token Plan Monitor")
+        #expect(menu.items[4].keyEquivalent == "q")
     }
 }

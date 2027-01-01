@@ -36,6 +36,130 @@ struct RevealToggleTokens: Equatable {
     let disabledText: RGBA
 }
 
+struct InlineBannerStyle: Equatable {
+    let foreground: RGBA
+    let background: RGBA
+    let border: RGBA?
+}
+
+enum HookupBannerTokens {
+    static func keyPoolHint(for mode: TPMThemeMode) -> InlineBannerStyle {
+        switch mode {
+        case .standardLight:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#1E3A8A"),
+                background: RGBA(hex: "#EFF4FF"),
+                border: nil
+            )
+        case .standardDark:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#BFDBFE"),
+                background: RGBA(hex: "#1A2438"),
+                border: nil
+            )
+        case .hcLight:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#083EA0"),
+                background: RGBA(hex: "#EEF2FA"),
+                border: RGBA(hex: "#083EA0")
+            )
+        case .hcDark:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#B8E0FF"),
+                background: RGBA(hex: "#141B29"),
+                border: RGBA(hex: "#B8E0FF")
+            )
+        }
+    }
+
+    static func probeAuthBlock(for mode: TPMThemeMode) -> InlineBannerStyle {
+        switch mode {
+        case .standardLight:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#B91C1C"),
+                background: RGBA(hex: "#FEF2F2"),
+                border: nil
+            )
+        case .standardDark:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#FCA5A5"),
+                background: RGBA(hex: "#2D1719"),
+                border: nil
+            )
+        case .hcLight:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#7F1D1D"),
+                background: RGBA(hex: "#FEF2F2"),
+                border: RGBA(hex: "#7F1D1D")
+            )
+        case .hcDark:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#FECACA"),
+                background: RGBA(hex: "#2A1214"),
+                border: RGBA(hex: "#FECACA")
+            )
+        }
+    }
+
+    static func diffAddedLine(for mode: TPMThemeMode) -> InlineBannerStyle {
+        switch mode {
+        case .standardLight:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#166534"),
+                background: RGBA(hex: "#ECFDF5"),
+                border: nil
+            )
+        case .standardDark:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#6EE79C"),
+                background: RGBA(hex: "#14291E"),
+                border: nil
+            )
+        case .hcLight:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#0D4F26"),
+                background: RGBA(hex: "#EBF9F0"),
+                border: nil
+            )
+        case .hcDark:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#86EFAC"),
+                background: RGBA(hex: "#10241A"),
+                border: nil
+            )
+        }
+    }
+
+    static func diffNeutralLine(for mode: TPMThemeMode) -> InlineBannerStyle {
+        switch mode {
+        case .standardLight:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#334155"),
+                background: RGBA(hex: "#F5F6F9"),
+                border: nil
+            )
+        case .standardDark:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#DCE3EE"),
+                background: RGBA(hex: "#181A20"),
+                border: nil
+            )
+        case .hcLight:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#1E2026"),
+                background: RGBA(hex: "#EDEEF3"),
+                border: nil
+            )
+        case .hcDark:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#F1F5F9"),
+                background: RGBA(hex: "#121316"),
+                border: nil
+            )
+        }
+    }
+}
+
 enum VaultUXTokens {
     static let savedBadgeHeight: CGFloat = 22
     static let savedSuffixMinWidth: CGFloat = 180
@@ -52,6 +176,47 @@ enum VaultUXTokens {
 
     static func placeholder(forWidth width: CGFloat) -> String {
         width >= placeholderWideThreshold ? placeholderWide : placeholderCompact
+    }
+
+    static func displayPlaceholder(
+        saved: Bool,
+        unsavedPlaceholder: String,
+        width: CGFloat
+    ) -> String {
+        if saved {
+            return placeholder(forWidth: width)
+        }
+        let trimmed = unsavedPlaceholder.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "请输入 API Key" : trimmed
+    }
+
+    static func unsavedPlaceholderStyle(for mode: TPMThemeMode) -> InlineBannerStyle {
+        switch mode {
+        case .standardLight:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#525D70"),
+                background: RGBA(hex: "#F5F6F9"),
+                border: nil
+            )
+        case .standardDark:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#9AA3B5"),
+                background: RGBA(hex: "#181A20"),
+                border: nil
+            )
+        case .hcLight:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#353840"),
+                background: RGBA(hex: "#EDEEF3"),
+                border: nil
+            )
+        case .hcDark:
+            return InlineBannerStyle(
+                foreground: RGBA(hex: "#CBD2DF"),
+                background: RGBA(hex: "#121316"),
+                border: nil
+            )
+        }
     }
 
     static func savedBadge(for mode: TPMThemeMode) -> SavedBadgeTokens {
@@ -327,14 +492,14 @@ enum ZCodeBlockedCardTokens {
             return ZCodeBlockedCardStyle(
                 text: RGBA(hex: "#4B5563"),
                 background: RGBA(hex: "#EDEEF2"),
-                border: DesignTokens.tokens(for: mode).cardBorder,
+                border: RGBA(hex: "#7A8396"),
                 hasHighContrastBorder: false
             )
         case .standardDark:
             return ZCodeBlockedCardStyle(
                 text: RGBA(hex: "#9CA3AF"),
                 background: RGBA(hex: "#1B1D22"),
-                border: DesignTokens.tokens(for: mode).cardBorder,
+                border: RGBA(hex: "#6E7687"),
                 hasHighContrastBorder: false
             )
         case .hcLight:

@@ -53,7 +53,7 @@ use crate::render::layout_kit::{concat2, concat3};
 pub fn resolve_openclaw_agent_id(st: &SettingsState) -> &str {
     let trimmed = st.hookup_openclaw_agent_id.trim();
     if trimmed.is_empty() {
-        "default"
+        tpm_core::hookup::openclaw_cli::DEFAULT_OPENCLAW_AGENT_ID
     } else {
         trimmed
     }

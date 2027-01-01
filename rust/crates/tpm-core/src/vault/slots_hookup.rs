@@ -168,20 +168,21 @@ fn guard_scoped_inference_value(provider: &str, slug: &str, secret: &str) -> Cor
     }
 }
 
-fn legacy_fallback_allowed(provider: &str, slug: &str, account_plan_scope: &str) -> bool {
-    if provider != "volcengine" {
-        return true;
+pub(crate) fn legacy_fallback_allowed(
+    provider: &str,
+    slug: &str,
+    account_plan_scope: &str,
+) -> bool {
+    let acct = account_plan_scope.trim();
+    match provider.trim() {
+        "volcengine" => acct == "coding_plan" && slug == "coding_plan",
+        "bailian" => matches!(
+            (acct, slug),
+            ("coding_plan", "coding_plan") | ("token_plan", "token_plan")
+        ),
+        "xiaomi_mimo" => acct == "token_plan" && slug == "token_plan",
+        _ => false,
     }
-    matches!(
-        (account_plan_scope.trim(), slug),
-        (
-            "coding_plan" | "coding_plan_team",
-            "coding_plan" | "coding_plan_team"
-        ) | (
-            "agent_plan" | "agent_plan_team",
-            "agent_plan" | "agent_plan_team"
-        )
-    )
 }
 
 fn read_non_empty<B: SecretBackend>(
@@ -470,65 +471,6 @@ mod tests {
             .load_manual_hookup_key("custom", Some("https://a.example"))?
             .is_none());
         Ok(())
-    }
-
-    #[test]
-    fn fallback_cross_scope_isolation_and_mimo_d_hm_3() -> CoreResult<()> {
-        let v = mock_vault();
-        let b = v.backend();
-        let chk = |p, a, s, ps, want: Option<&str>| -> CoreResult<()> {
-            assert_eq!(
-                v.load_inference_key_scoped(p, a, s, ps)?.as_deref(),
-                want,
-                "{p}/{a:?}/{s}/{ps}"
-            );
-            Ok(())
-        };
-        b.set_password("bailian_inference_api_key", "sk-sp-leg")?;
-        chk("bailian", None, "coding_plan", "all", Some("sk-sp-leg"))?;
-        chk("bailian", None, "token_plan", "all", None)?;
-        b.set_password("plan_inference:b2", "sk-leg-tok")?;
-        chk("bailian", Some("b2"), "coding_plan", "all", None)?;
-        chk(
-            "bailian",
-            Some("b2"),
-            "token_plan",
-            "all",
-            Some("sk-leg-tok"),
-        )?;
-        let d_mimo = Some("default_xiaomi_mimo");
-        let mon = Credentials::new("token_plan", "tp-mon")?;
-        v.save_plan_credentials("xiaomi_mimo", &mon, d_mimo)?;
-        chk("xiaomi_mimo", d_mimo, "token_plan", "token_plan", None)?;
-        b.set_password("xiaomi_mimo_inference_api_key", "sk-bad")?;
-        chk("xiaomi_mimo", d_mimo, "token_plan", "token_plan", None)?;
-        b.set_password("plan_inference:v1", "vk-leg")?;
-        for (s, ps) in [
-            ("coding_plan", ""),
-            ("coding_plan", "all"),
-            ("coding_plan", "ALL"),
-            ("coding_plan", "unknown"),
-            ("agent_plan", "coding_plan"),
-            ("coding_plan", "agent_plan"),
-        ] {
-            chk("volcengine", Some("v1"), s, ps, None)?;
-        }
-        for (s, ps) in [
-            ("coding_plan", "coding_plan"),
-            ("coding_plan_team", "coding_plan"),
-            ("agent_plan_team", "agent_plan"),
-        ] {
-            chk("volcengine", Some("v1"), s, ps, Some("vk-leg"))?;
-        }
-        v.save_inference_key_scoped("volcengine", "vk-sc", Some("v1"), "coding_plan")?;
-        chk(
-            "volcengine",
-            Some("v1"),
-            "coding_plan",
-            "all",
-            Some("vk-sc"),
-        )?;
-        chk("volcengine", Some("v1"), "agent_plan", "all", None)
     }
 
     #[test]

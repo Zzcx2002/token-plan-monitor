@@ -243,6 +243,109 @@ pub(crate) fn cycle_card_plan(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_surface_key_down(
+    hwnd_key: usize,
+    vk: u16,
+    state: &mut Arc<ViewState>,
+    card: &mut DesktopCardSurface,
+    island: &mut IslandSurface,
+    hover: &mut HoverPreviewSurface,
+    hover_anchor: &mut Option<(i32, i32, i32, i32)>,
+    main_win: &mut MainWindowSurface,
+    persistence: &mut AppPersistence,
+    collector: &BackgroundCollector,
+    settings_mailbox: &Arc<crate::main_window::settings::async_ops::SettingsAsyncMailbox>,
+    wake_hwnd_key: usize,
+    data_dir_buf: &std::path::Path,
+    renderer: &SharedRenderer,
+    now: Instant,
+) {
+    let ctrl = crate::win32_sys::edit_host::is_ctrl_down();
+    if hwnd_key == card.hwnd_key() {
+        use crate::surfaces::card::card_input::{handle_card_key, CardKeyAction};
+        match handle_card_key(vk, ctrl) {
+            CardKeyAction::Hide => crate::app_drag::hide_card_and_hover(
+                card,
+                main_win,
+                hover,
+                hover_anchor,
+                persistence,
+                state,
+                renderer,
+                now,
+            ),
+            CardKeyAction::OpenMainWindow => {
+                let _ = main_win.open_tab(MainTab::Overview, None, state, renderer);
+            }
+            CardKeyAction::None => {}
+        }
+        return;
+    }
+    if hwnd_key == island.hwnd_key() {
+        use crate::surfaces::island::{handle_island_key, IslandKeyAction};
+        match handle_island_key(vk, island.is_expanded(), ctrl) {
+            IslandKeyAction::Collapse => {
+                let _ = island.set_expanded(false, state, renderer);
+            }
+            IslandKeyAction::Hide => island.hide(),
+            IslandKeyAction::OpenMainWindow => {
+                let _ = main_win.open_tab(MainTab::Overview, None, state, renderer);
+            }
+            IslandKeyAction::None => {}
+        }
+        return;
+    }
+    if hwnd_key == main_win.hwnd_key() {
+        if handle_main_key_down(
+            vk,
+            state,
+            card,
+            main_win,
+            collector,
+            settings_mailbox,
+            wake_hwnd_key,
+            renderer,
+        ) {
+            let _ = crate::app_dispatch::handle_main_window_action(
+                crate::main_window::MainWindowAction::ToggleTheme,
+                state,
+                main_win,
+                card,
+                island,
+                hover,
+                persistence,
+                renderer,
+                collector,
+                settings_mailbox,
+                wake_hwnd_key,
+                data_dir_buf,
+                now,
+            );
+        }
+        if let Some(hit_act) = main_win.take_pending_key_action() {
+            let mw_act = crate::main_window::actions::apply_hit_action(
+                main_win, hit_act, 0.0, state, renderer,
+            );
+            let _ = crate::app_dispatch::handle_main_window_action(
+                mw_act,
+                state,
+                main_win,
+                card,
+                island,
+                hover,
+                persistence,
+                renderer,
+                collector,
+                settings_mailbox,
+                wake_hwnd_key,
+                data_dir_buf,
+                now,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_main_key_down(
     vk: u16,
     state: &mut Arc<ViewState>,

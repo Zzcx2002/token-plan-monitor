@@ -451,7 +451,10 @@ pub(super) fn render_target_drawer(
             12.0,
             scale,
             &ids,
-            usize::from(cur_oc == "main"),
+            usize::from(
+                cur_oc.trim().is_empty()
+                    || cur_oc == tpm_core::hookup::openclaw_cli::DEFAULT_OPENCLAW_AGENT_ID,
+            ),
             None,
             None,
             palette,

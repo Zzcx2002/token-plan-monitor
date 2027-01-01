@@ -9,6 +9,7 @@
 mod dispatch;
 mod dispatch_agents;
 mod dispatch_hookup;
+mod dispatch_hookup_h1;
 mod runtime_state;
 mod self_check;
 mod snapshot_dashboard_dto;
@@ -21,6 +22,8 @@ mod tests_v2;
 mod tests_v2_agents;
 #[cfg(test)]
 mod tests_v2_dto;
+#[cfg(test)]
+mod tests_v2_h1;
 #[cfg(test)]
 mod tests_v2_m2;
 

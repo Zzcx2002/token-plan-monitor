@@ -35,18 +35,48 @@ pub(crate) fn build_candidate_exes_impl(prefs: &AgentPreferences) -> HashSet<Str
             out.insert(format!("{low}.exe"));
         }
     };
+    let mut needs_interpreters = !prefs.custom_agents.is_empty();
+    let mut needs_cmd = false;
     for entry in crate::agent::all_catalog_entries() {
         if is_agent_enabled(&prefs.enabled_agents, entry.agent_id) {
             for &name in entry.process_names {
                 push(name);
             }
-            if entry.agent_id == "mimo_code" {
-                push("mimo");
-            } else if entry.agent_id == "dsh" {
-                push("dsh.cmd");
-            } else if entry.agent_id == "copilot_cli" {
-                push("gh");
+            crate::agent::detector_r12b::push_r12b_candidate_exes(entry.agent_id, &mut push);
+            if entry.agent_id == "hermes" {
+                needs_cmd = true;
+                needs_interpreters = true;
             }
+            if !entry.arg_markers.is_empty()
+                || matches!(
+                    entry.agent_id,
+                    "kimi_code"
+                        | "zcode"
+                        | "dsh"
+                        | "copilot_cli"
+                        | "hermes"
+                        | "claude_code"
+                        | "codex"
+                        | "openclaw"
+                        | "opencode"
+                        | "qwen_code"
+                        | "gemini_cli"
+                        | "minimax_code"
+                        | "trae"
+                        | "qoder"
+                        | "kiro"
+                )
+            {
+                needs_interpreters = true;
+            }
+        }
+    }
+    if needs_cmd {
+        push("cmd");
+    }
+    if needs_interpreters {
+        for interp in ["node", "nodejs", "bun", "deno", "python", "python3"] {
+            push(interp);
         }
     }
     for custom in &prefs.custom_agents {
@@ -190,4 +220,41 @@ pub(crate) fn synthesize_remote_sessions(
     }
 
     (sessions, active_creators)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_candidate_exes_includes_interpreters_and_r12b_hosts() {
+        let mut prefs = AgentPreferences {
+            enabled_agents: vec!["dsh".into(), "zcode".into(), "hermes".into()],
+            ..Default::default()
+        };
+        let exes = build_candidate_exes_impl(&prefs);
+        for want in [
+            "deepseek harness",
+            "deepseek harness.exe",
+            "cmd",
+            "cmd.exe",
+            "zcode preview",
+            "zcode preview.exe",
+            "node",
+            "node.exe",
+            "nodejs",
+            "bun",
+            "deno",
+            "python",
+            "python3",
+        ] {
+            assert!(exes.contains(want), "missing candidate exe {want}");
+        }
+
+        prefs.enabled_agents = vec!["codex".into()];
+        let limited = build_candidate_exes_impl(&prefs);
+        assert!(!limited.contains("deepseek harness"));
+        assert!(!limited.contains("zcode preview"));
+        assert!(limited.contains("node"));
+    }
 }

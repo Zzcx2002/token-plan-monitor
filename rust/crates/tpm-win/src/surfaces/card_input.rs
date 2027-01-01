@@ -11,6 +11,24 @@ use super::{
 };
 use crate::state::ViewState;
 
+/// Keyboard actions handled on the floating Desktop Card surface (`HIG-06`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardKeyAction {
+    None,
+    Hide,
+    OpenMainWindow,
+}
+
+/// Map a Win32 virtual key on the Desktop Card (`Esc` hides; `Enter`/`Space`/`Ctrl+M` opens main).
+pub const fn handle_card_key(vk: u16, ctrl_down: bool) -> CardKeyAction {
+    match vk {
+        0x1B => CardKeyAction::Hide,
+        0x0D | 0x20 => CardKeyAction::OpenMainWindow,
+        0x4D if ctrl_down => CardKeyAction::OpenMainWindow,
+        _ => CardKeyAction::None,
+    }
+}
+
 impl DesktopCardSurface {
     pub fn set_topmost(&mut self, topmost: bool) {
         self.topmost = topmost;

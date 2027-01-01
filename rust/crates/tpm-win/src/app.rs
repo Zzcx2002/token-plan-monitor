@@ -10,9 +10,7 @@ use tpm_core::instance::SingleInstance;
 
 use crate::app_dispatch::{dispatch_menu_action, sync_island_visibility};
 use crate::app_drag::WindowDrag;
-use crate::app_runtime_ops::{
-    cycle_card_plan, handle_main_key_down, handle_motion_setting_changed, handle_timer_event,
-};
+use crate::app_runtime_ops::{cycle_card_plan, handle_motion_setting_changed, handle_timer_event};
 use crate::collector::BackgroundCollector;
 use crate::main_window::settings::async_ops::SettingsAsyncMailbox;
 use crate::state::{AppPersistence, SharedStateHandle, ViewState};
@@ -271,45 +269,28 @@ pub fn run_resident_app(data_dir: &Path, cli_no_tray: bool) -> Result<(), String
                             &renderer,
                         );
                     }
-                    WindowEvent::KeyDown { vk } if hwnd_key == card.hwnd_key() && vk == 0x1B => {
-                        crate::app_drag::hide_card_and_hover(
-                            &mut card,
-                            &mut main_win,
-                            &mut hover,
-                            &mut hover_anchor,
-                            &mut persistence,
-                            &state,
-                            &renderer,
-                            now,
-                        );
-                    }
-                    WindowEvent::KeyDown { vk } if hwnd_key == main_win.hwnd_key() => {
-                        if handle_main_key_down(
+                    WindowEvent::KeyDown { vk }
+                        if hwnd_key == card.hwnd_key()
+                            || hwnd_key == island.hwnd_key()
+                            || hwnd_key == main_win.hwnd_key() =>
+                    {
+                        crate::app_runtime_ops::handle_surface_key_down(
+                            hwnd_key,
                             vk,
                             &mut state,
                             &mut card,
+                            &mut island,
+                            &mut hover,
+                            &mut hover_anchor,
                             &mut main_win,
+                            &mut persistence,
                             &collector,
                             &settings_mailbox,
                             wake_hwnd_key,
+                            &data_dir_buf,
                             &renderer,
-                        ) {
-                            let _ = crate::app_dispatch::handle_main_window_action(
-                                crate::main_window::MainWindowAction::ToggleTheme,
-                                &mut state,
-                                &mut main_win,
-                                &mut card,
-                                &mut island,
-                                &mut hover,
-                                &mut persistence,
-                                &renderer,
-                                &collector,
-                                &settings_mailbox,
-                                wake_hwnd_key,
-                                &data_dir_buf,
-                                now,
-                            );
-                        }
+                            now,
+                        );
                     }
                     WindowEvent::EditChanged { id } if hwnd_key == main_win.hwnd_key() => {
                         main_win.on_edit_changed(id);

@@ -10,17 +10,10 @@ struct SettingsWindowView: View {
     var onDensityChange: (DashboardDensityKind) -> Void = { _ in }
     var onBringToHookup: ([String]) -> Void = { _ in }
     @TPMTheme private var theme
-    @StateObject private var planVault: VaultKeyFieldModel
-    @StateObject private var inferenceVault: VaultKeyFieldModel
+    @StateObject private var vm: SettingsLiveViewModel
     @StateObject private var agentsStore: SettingsAgentsStore
-    @State private var provider: String = "volcengine"
-    @State private var planTierOverrideInput: String = ""
-    @State private var tierFeedback: String? = nil
     @State private var selectedPalette: DashboardPaletteKind
     @State private var selectedDensity: DashboardDensityKind
-    @State private var reduceMotionInApp = false
-    @State private var showOfflineBadge = true
-    @State private var proxyAutoStart = false
     @State private var draftCenterToken: UUID?
 
     init(
@@ -41,17 +34,32 @@ struct SettingsWindowView: View {
         self.onPaletteChange = onPaletteChange
         self.onDensityChange = onDensityChange
         self.onBringToHookup = onBringToHookup
-        let plan = VaultKeyFieldModel()
-        let inference = VaultKeyFieldModel()
+
+        let model = SettingsLiveViewModel()
+        model.hydrate(from: snapshot, runtime: runtime)
         if previewMode {
-            plan.saved = true
-            plan.maskedSuffix = "••••••••8f3c"
-            plan.confirmClearVisible = true
-            inference.saved = true
-            inference.maskedSuffix = "••••••••92ad"
+            if model.selectedPlanAccountId.isEmpty { model.selectedPlanAccountId = "default_volcengine" }
+            if model.selectedMeteredAccountId.isEmpty { model.selectedMeteredAccountId = "metered_default" }
+            if snapshot?.accounts.isEmpty ?? true {
+                switch model.planProvider {
+                case "bailian":
+                    if model.planScope == "token_plan" {
+                        model.planKeyPoolHint = "请填入阿里云百炼 Token Plan 专属密钥，避免混用 Coding Plan 或按量 Key。"
+                        model.planKeyPlaceholder = "阿里云百炼 Token Plan 专属密钥"
+                    } else {
+                        model.planKeyPoolHint = "请使用百炼 Coding Plan 专属密钥（sk-sp-...），禁止混用按量或 Token Plan 密钥。"
+                        model.planKeyPlaceholder = "sk-sp-..."
+                    }
+                case "xiaomi_mimo":
+                    model.planKeyPoolHint = "小米 MiMo Token Plan 专属密钥池（tp- / ttp- / tpp-...），禁止混用监控 Key。"
+                    model.planKeyPlaceholder = "tp- / ttp- / tpp-..."
+                default:
+                    model.planKeyPoolHint = "请填入对应套餐（Coding Plan）专属密钥，避免混用按量 Key。"
+                    model.planKeyPlaceholder = "UUID / ARK Key（方舟 API Key）"
+                }
+            }
         }
-        _planVault = StateObject(wrappedValue: plan)
-        _inferenceVault = StateObject(wrappedValue: inference)
+        _vm = StateObject(wrappedValue: model)
         _agentsStore = StateObject(
             wrappedValue: SettingsAgentsStore(
                 runtime: runtime,
@@ -68,21 +76,30 @@ struct SettingsWindowView: View {
         SchemeAPalette.resolve(selected: selectedPalette, theme: theme)
     }
 
+    private var planAccounts: [PlanAccountConfigModel] {
+        snapshot?.configSettings?.accounts ?? []
+    }
+
+    private var meteredAccounts: [MeteredAccountConfigModel] {
+        snapshot?.meteredPrefs?.accounts ?? []
+    }
+
+    private var activePlanName: String {
+        if let live = snapshot?.accounts.first(where: { $0.id == vm.selectedPlanAccountId }) {
+            return live.planName ?? live.name
+        }
+        if let name = snapshot?.planName, !name.isEmpty { return name }
+        return "—"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             tabBar
-            if previewMode {
-                previewContent
-            } else {
-                tabContent
-            }
+            if previewMode { previewContent } else { tabContent }
         }
         .background(theme.tokens.page.color)
         .onAppear {
-            draftCenterToken = VaultDraftCenter.shared.register {
-                planVault.windowHidden()
-                inferenceVault.windowHidden()
-            }
+            draftCenterToken = VaultDraftCenter.shared.register { vm.vaultPool.lockAndClearAll() }
         }
         .onDisappear {
             if let token = draftCenterToken {
@@ -90,10 +107,8 @@ struct SettingsWindowView: View {
                 draftCenterToken = nil
             }
         }
-        .onChange(of: selectedTab) { _, newTab in
-            planVault.switchContext(to: "tab:\(newTab.rawValue)")
-            inferenceVault.switchContext(to: "tab:\(newTab.rawValue)")
-        }
+        .onChange(of: selectedTab) { _, _ in vm.vaultPool.lockAndClearAll() }
+        .onChange(of: snapshot) { _, next in vm.hydrate(from: next, runtime: runtime) }
     }
 
     private var tabBar: some View {
@@ -105,9 +120,7 @@ struct SettingsWindowView: View {
                 } label: {
                     Text(tab.title)
                         .font(.system(size: 12, weight: selectedTab == tab ? .semibold : .regular))
-                        .foregroundStyle(
-                            selectedTab == tab ? theme.tokens.text.color : theme.tokens.sub.color
-                        )
+                        .foregroundStyle(selectedTab == tab ? theme.tokens.text.color : theme.tokens.sub.color)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(
@@ -139,23 +152,28 @@ struct SettingsWindowView: View {
                 switch selectedTab {
                 case .plan:
                     previewCard("套餐与凭据") {
+                        planAccountSelectorRow
                         providerSelector
-                        previewRow("套餐名称", "Agent Plan")
-                        previewRow("套餐额度", "3.42 / 5.00")
-                        previewRow("上次更新", "2026-12-30 09:30")
+                        scopeSelectorRow
+                        previewRow("套餐名称", activePlanName)
+                        previewRow("套餐额度", vm.planQuotaText(snapshot: snapshot))
+                        previewRow("上次更新", vm.planUpdatedText(snapshot: snapshot))
+                        SettingsTierOverrideRow(vm: vm, runtime: runtime, snapshot: snapshot, theme: theme)
                     }
                     previewVaultCard
                 case .metered:
                     previewCard("按量") {
-                        previewRow("余额", "¥ 48.60")
-                        previewRow("今日花费", "¥ 1.28")
-                        previewRow("启动本地代理", "关")
+                        meteredAccountSelectorRow
+                        previewRow("余额", vm.meteredBalanceText(snapshot: snapshot))
+                        previewRow("今日花费", vm.meteredTodayCostText(snapshot: snapshot))
+                        previewRow("随应用启动本地代理", vm.proxyAutoStart ? "开" : "关")
                     }
-                    previewVaultCard
+                    previewMeteredVaultCard
                 case .preferences:
                     previewCard("偏好") {
                         previewRow("外观", "跟随系统")
-                        previewRow("减弱界面动效", reduceMotionInApp ? "开" : "关")
+                        previewRow("显示离线徽章", vm.showOfflineBadge ? "开" : "关")
+                        previewRow("减弱界面动效", vm.reduceMotionInApp ? "开" : "关")
                         previewRow("降低透明度实色表面", "开")
                     }
                     previewCard("说明") {
@@ -184,15 +202,30 @@ struct SettingsWindowView: View {
     private var previewVaultCard: some View {
         previewCard("凭据（零回填）") {
             VaultKeyFieldView(
-                model: planVault,
+                model: vm.activePlanControlVault(),
                 theme: theme,
-                label: "套餐控制面凭据"
+                label: "套餐控制面凭据",
+                unsavedPlaceholder: "请输入 SK / 控制面密钥"
             )
             Divider().overlay(theme.tokens.cardBorder.color)
             VaultKeyFieldView(
-                model: inferenceVault,
+                model: vm.activePlanInferenceVault(),
                 theme: theme,
-                label: "推理 API Key"
+                label: "推理 API Key",
+                unsavedPlaceholder: vm.planKeyPlaceholder,
+                keyPoolHint: vm.planKeyPoolHint
+            )
+        }
+    }
+
+    private var previewMeteredVaultCard: some View {
+        previewCard("按量凭据（独立槽位 · 零回填）") {
+            VaultKeyFieldView(
+                model: vm.activeMeteredVault(),
+                theme: theme,
+                label: "按量 API Key",
+                unsavedPlaceholder: "请输入按量 API Key（如 sk-...）",
+                keyPoolHint: vm.meteredKeyPoolHint
             )
         }
     }
@@ -204,39 +237,89 @@ struct SettingsWindowView: View {
                 .foregroundStyle(theme.tokens.text.color)
             Spacer()
             ForEach(["volcengine", "bailian", "xiaomi_mimo"], id: \.self) { value in
-                Button(providerTitle(value)) {
-                    provider = value
-                    planVault.switchContext(to: "provider:\(value)")
-                    inferenceVault.switchContext(to: "provider:\(value)")
+                Button(ProviderDisplay.localizedName(value)) {
+                    vm.planProvider = value
+                    vm.planScope = SettingsLiveViewModel.defaultPlanScope(for: value)
+                    vm.refreshPlanContext(runtime: runtime)
                 }
-                .font(.system(size: 11, weight: provider == value ? .semibold : .regular))
+                .font(.system(size: 11, weight: vm.planProvider == value ? .semibold : .regular))
                 .buttonStyle(.plain)
-                .foregroundStyle(
-                    provider == value ? theme.tokens.buttonText.color : theme.tokens.text.color
-                )
+                .foregroundStyle(vm.planProvider == value ? theme.tokens.buttonText.color : theme.tokens.text.color)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            provider == value ? theme.tokens.buttonFill.color : theme.tokens.well.color
-                        )
+                        .fill(vm.planProvider == value ? theme.tokens.buttonFill.color : theme.tokens.well.color)
                 )
             }
         }
     }
 
-    private func providerTitle(_ value: String) -> String {
-        switch value {
-        case "volcengine": return "火山方舟"
-        case "bailian": return "阿里云百炼"
-        case "xiaomi_mimo": return "小米 MiMo"
-        default: return value
+    private var planAccountSelectorRow: some View {
+        HStack(spacing: 8) {
+            Text("当前账号").font(.system(size: 12)).foregroundStyle(theme.tokens.text.color)
+            Spacer()
+            if planAccounts.isEmpty {
+                Text("暂无套餐账号").font(.system(size: 11)).foregroundStyle(theme.tokens.sub.color)
+            } else {
+                Picker("套餐账号", selection: Binding(
+                    get: { vm.selectedPlanAccountId },
+                    set: { vm.selectPlanAccount($0, snapshot: snapshot, runtime: runtime) }
+                )) {
+                    ForEach(planAccounts, id: \.accountId) { acc in
+                        let title = acc.label.isEmpty ? acc.accountId : "\(acc.label) (\(acc.accountId))"
+                        Text(title).tag(acc.accountId)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 260)
+            }
         }
     }
 
-    private var providerDisplayName: String {
-        providerTitle(provider)
+    private var meteredAccountSelectorRow: some View {
+        HStack(spacing: 8) {
+            Text("按量账号").font(.system(size: 12)).foregroundStyle(theme.tokens.text.color)
+            Spacer()
+            if meteredAccounts.isEmpty {
+                Text("暂无按量账号").font(.system(size: 11)).foregroundStyle(theme.tokens.sub.color)
+            } else {
+                Picker("按量账号", selection: Binding(
+                    get: { vm.selectedMeteredAccountId },
+                    set: { vm.selectMeteredAccount($0, snapshot: snapshot) }
+                )) {
+                    ForEach(meteredAccounts, id: \.accountId) { acc in
+                        let title = acc.label.isEmpty ? acc.accountId : "\(acc.label) (\(acc.accountId))"
+                        Text(title).tag(acc.accountId)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 260)
+            }
+        }
+    }
+
+    private var scopeSelectorRow: some View {
+        HStack(spacing: 6) {
+            Text("套餐范围").font(.system(size: 12)).foregroundStyle(theme.tokens.text.color)
+            Spacer()
+            ForEach(SettingsLiveViewModel.availablePlanScopes(for: vm.planProvider), id: \.slug) { item in
+                let selected = vm.planScope == item.slug
+                Button(item.title) {
+                    vm.planScope = item.slug
+                    vm.refreshPlanContext(runtime: runtime)
+                }
+                .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
+                .buttonStyle(.plain)
+                .foregroundStyle(selected ? theme.tokens.buttonText.color : theme.tokens.text.color)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(selected ? theme.tokens.buttonFill.color : theme.tokens.well.color)
+                )
+            }
+        }
     }
 
     private func previewCard<Content: View>(
@@ -244,39 +327,18 @@ struct SettingsWindowView: View {
         @ViewBuilder rows: @escaping () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(theme.tokens.sub.color)
+            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.tokens.sub.color)
             CardContainer(theme: theme, padding: 12) {
-                VStack(alignment: .leading, spacing: 9) {
-                    rows()
-                }
+                VStack(alignment: .leading, spacing: 9) { rows() }
             }
         }
     }
 
     private func previewRow(_ label: String, _ value: String) -> some View {
         HStack {
-            Text(label)
-                .font(.system(size: 12, weight: .regular))
-                .foregroundStyle(theme.tokens.text.color)
+            Text(label).font(.system(size: 12)).foregroundStyle(theme.tokens.text.color)
             Spacer()
-            Text(value)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(theme.tokens.sub.color)
-        }
-    }
-
-    private func previewAgentRow(_ id: String, _ name: String) -> some View {
-        HStack(spacing: 8) {
-            BrandIconView(id: id, size: 16, theme: theme)
-            Text(name)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(theme.tokens.text.color)
-            Spacer()
-            Text("已启用")
-                .font(.system(size: 11))
-                .foregroundStyle(theme.tokens.sub.color)
+            Text(value).font(.system(size: 12, weight: .medium)).foregroundStyle(theme.tokens.sub.color)
         }
     }
 
@@ -286,67 +348,107 @@ struct SettingsWindowView: View {
         case .plan:
             SettingsForm {
                 Section("套餐") {
+                    planAccountSelectorRow
                     providerSelector
-                    LabeledContent("套餐名称", value: snapshot?.planName ?? "Agent Plan")
-                    LabeledContent("套餐额度", value: "3.42 / 5.00")
-                    LabeledContent("上次更新", value: snapshot?.updatedAt ?? "2026-12-30 09:30")
-                    planTierOverrideRow
+                    scopeSelectorRow
+                    LabeledContent("套餐名称", value: activePlanName)
+                    LabeledContent("套餐额度", value: vm.planQuotaText(snapshot: snapshot))
+                    LabeledContent("上次更新", value: vm.planUpdatedText(snapshot: snapshot))
+                    if snapshot?.accounts.isEmpty ?? true {
+                        Text("尚未获取套餐实时数据，请在下方填写账号与凭据并刷新。")
+                            .font(.system(size: 11)).foregroundStyle(theme.tokens.sub.color)
+                    }
+                    SettingsTierOverrideRow(vm: vm, runtime: runtime, snapshot: snapshot, theme: theme)
+                    SettingsPlanCrudView(vm: vm, runtime: runtime, snapshot: snapshot, theme: theme)
                 }
                 Section("凭据（零回填）") {
+                    TextField("Access Key ID（可选）", text: $vm.planAkDraft).textFieldStyle(.roundedBorder)
                     VaultKeyFieldView(
-                        model: planVault,
-                        theme: theme,
-                        label: "套餐控制面凭据"
+                        model: vm.activePlanControlVault(), theme: theme,
+                        label: "套餐控制面凭据", unsavedPlaceholder: "请输入 SK / 控制面密钥",
+                        onConfirmClear: { _ = vm.deletePlanControlCredentials(runtime: runtime) }
                     )
+                    Button("保存套餐控制面凭据") { _ = vm.savePlanControlCredentials(runtime: runtime) }
+                        .buttonStyle(SecondaryButtonStyle(theme: theme))
                     VaultKeyFieldView(
-                        model: inferenceVault,
-                        theme: theme,
-                        label: "推理 API Key"
+                        model: vm.activePlanInferenceVault(), theme: theme,
+                        label: "推理 API Key", unsavedPlaceholder: vm.planKeyPlaceholder,
+                        keyPoolHint: vm.planKeyPoolHint,
+                        onConfirmClear: {
+                            _ = vm.clearSavedInferenceKey(
+                                accountId: vm.selectedPlanAccountId, scopeSlug: vm.planScope,
+                                snapshot: snapshot, runtime: runtime
+                            )
+                        }
                     )
+                    Button("保存推理 API Key") { _ = vm.savePlanInferenceKey(runtime: runtime) }
+                        .buttonStyle(SecondaryButtonStyle(theme: theme))
                     Text("凭据仅保存在本机钥匙串（首次解锁后仅本机可用），界面不回填已保存明文。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(theme.tokens.sub.color)
+                        .font(.system(size: 11)).foregroundStyle(theme.tokens.sub.color)
                 }
             }
         case .metered:
             SettingsForm {
                 Section("按量") {
-                    LabeledContent("余额", value: "¥ 48.60")
-                    LabeledContent("今日花费", value: "¥ 1.28")
-                    Toggle("随应用启动本地代理", isOn: $proxyAutoStart)
+                    meteredAccountSelectorRow
+                    LabeledContent("余额", value: vm.meteredBalanceText(snapshot: snapshot))
+                    LabeledContent("今日花费", value: vm.meteredTodayCostText(snapshot: snapshot))
+                    if snapshot?.metered?.accountDetails.isEmpty ?? true {
+                        Text("暂无按量余额与账单数据，请先配置按量账号与官方端点。")
+                            .font(.system(size: 11)).foregroundStyle(theme.tokens.sub.color)
+                    }
+                    SettingsMeteredCrudView(vm: vm, runtime: runtime, theme: theme)
+                    Toggle("随应用启动本地代理", isOn: Binding(
+                        get: { vm.proxyAutoStart },
+                        set: { vm.updateProxyAutoStart($0, runtime: runtime, snapshot: snapshot) }
+                    ))
                     VaultKeyFieldView(
-                        model: inferenceVault,
-                        theme: theme,
-                        label: "按量凭据"
+                        model: vm.activeMeteredVault(), theme: theme,
+                        label: "按量 API Key", unsavedPlaceholder: "请输入按量 API Key（如 sk-...）",
+                        keyPoolHint: vm.meteredKeyPoolHint,
+                        onConfirmClear: { _ = vm.clearMeteredKey(runtime: runtime) }
                     )
+                    Button("保存按量 API Key") { _ = vm.saveMeteredKey(runtime: runtime) }
+                        .buttonStyle(SecondaryButtonStyle(theme: theme))
                 }
                 Section("缓存") {
-                    Toggle("显示离线徽章", isOn: $showOfflineBadge)
+                    Toggle("显示离线徽章", isOn: Binding(
+                        get: { vm.showOfflineBadge },
+                        set: { vm.updateShowOfflineBadge($0, runtime: runtime) }
+                    ))
                 }
             }
         case .preferences:
             SettingsForm {
                 Section("偏好") {
                     LabeledContent("外观", value: "跟随系统")
-                    paletteSelectorRow
-                    densitySelectorRow
-                    Toggle("减弱界面动效", isOn: $reduceMotionInApp)
-                    Toggle("降低透明度时使用实色表面", isOn: .constant(true))
-                        .disabled(true)
+                    SettingsAppearanceSelectors(
+                        selectedPalette: $selectedPalette, selectedDensity: $selectedDensity,
+                        runtime: runtime, onPaletteChange: onPaletteChange,
+                        onDensityChange: onDensityChange, theme: theme
+                    )
+                    Toggle("显示离线徽章", isOn: Binding(
+                        get: { vm.showOfflineBadge },
+                        set: { vm.updateShowOfflineBadge($0, runtime: runtime) }
+                    ))
+                    Toggle("减弱界面动效", isOn: Binding(
+                        get: { vm.reduceMotionInApp },
+                        set: { vm.updateReduceMotionInApp($0, runtime: runtime) }
+                    ))
+                    LabeledContent("降低透明度时使用实色表面", value: "已启用（系统策略）")
+                    if let feedback = vm.prefsFeedback {
+                        Text(feedback).font(.system(size: 10.5)).foregroundStyle(theme.tokens.sub.color)
+                    }
                 }
                 Section("说明") {
                     Text("外观默认跟随系统，不在主窗口提供主题切换按钮。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(theme.tokens.sub.color)
+                        .font(.system(size: 11)).foregroundStyle(theme.tokens.sub.color)
                 }
             }
         case .agentMonitor:
             ScrollView {
                 SettingsAgentsInstalledView(
-                    store: agentsStore,
-                    theme: theme,
-                    palette: activePalette,
-                    onBringToHookup: onBringToHookup
+                    store: agentsStore, theme: theme, palette: activePalette, onBringToHookup: onBringToHookup
                 )
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
@@ -354,102 +456,6 @@ struct SettingsWindowView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             }
             .background(theme.tokens.page.color)
-        }
-    }
-
-    private var planTierOverrideRow: some View {
-        HStack(spacing: 8) {
-            Text("手动档位覆写（可选）")
-                .font(.system(size: 12))
-                .foregroundStyle(theme.tokens.text.color)
-            Spacer(minLength: 4)
-            TextField("例如 Pro / Max", text: $planTierOverrideInput)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 140)
-            Button("保存档位") {
-                let accountId = snapshot?.primaryAccount?.id ?? "default_\(provider)"
-                if let runtime {
-                    let resp = runtime.savePlanTierOverride(
-                        accountId: accountId,
-                        rawOverride: planTierOverrideInput,
-                        currentConfig: snapshot?.configSettings,
-                        fallbackProvider: provider
-                    )
-                    tierFeedback = (resp["ok"] as? Bool) == true ? "已保存档位覆写。" : "保存档位覆写失败。"
-                } else {
-                    tierFeedback = "隔离模式，未写入配置。"
-                }
-            }
-            .buttonStyle(SecondaryButtonStyle(theme: theme))
-            if let tierFeedback {
-                Text(tierFeedback)
-                    .font(.system(size: 10))
-                    .foregroundStyle(theme.tokens.sub.color)
-            }
-        }
-    }
-
-    private var paletteSelectorRow: some View {
-        HStack(spacing: 6) {
-            Text("配色预设")
-                .font(.system(size: 12))
-                .foregroundStyle(theme.tokens.text.color)
-            Spacer(minLength: 4)
-            ForEach(DashboardPaletteKind.allCases, id: \.self) { kind in
-                Button(kind.displayName) {
-                    selectedPalette = kind
-                    onPaletteChange(kind)
-                    runtime?.saveAppearancePrefs(palette: kind)
-                }
-                .font(.system(size: 10, weight: selectedPalette == kind ? .semibold : .regular))
-                .buttonStyle(.plain)
-                .foregroundStyle(selectedPalette == kind ? theme.tokens.buttonText.color : theme.tokens.text.color)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(selectedPalette == kind ? theme.tokens.buttonFill.color : theme.tokens.well.color)
-                )
-            }
-        }
-    }
-
-    private var densitySelectorRow: some View {
-        HStack(spacing: 8) {
-            Text("仪表盘密度")
-                .font(.system(size: 12))
-                .foregroundStyle(theme.tokens.text.color)
-            Spacer(minLength: 4)
-            ForEach([DashboardDensityKind.bento, .classic], id: \.self) { kind in
-                let label = kind == .bento ? "Bento" : "经典"
-                Button(label) {
-                    selectedDensity = kind
-                    onDensityChange(kind)
-                    runtime?.saveAppearancePrefs(density: kind)
-                }
-                .font(.system(size: 11, weight: selectedDensity == kind ? .semibold : .regular))
-                .buttonStyle(.plain)
-                .foregroundStyle(selectedDensity == kind ? theme.tokens.buttonText.color : theme.tokens.text.color)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(selectedDensity == kind ? theme.tokens.buttonFill.color : theme.tokens.well.color)
-                )
-            }
-        }
-    }
-
-    private func agentRow(_ id: String, _ name: String) -> some View {
-        HStack(spacing: 8) {
-            BrandIconView(id: id, size: 18, theme: theme)
-            Text(name)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(theme.tokens.text.color)
-            Spacer()
-            Text("已启用")
-                .font(.system(size: 11))
-                .foregroundStyle(theme.tokens.sub.color)
         }
     }
 }
@@ -474,40 +480,5 @@ struct SettingsForm<Content: View>: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.tokens.page.color)
-    }
-}
-
-struct SettingsSummaryPage: View {
-    let abiVersion: UInt32
-    let onOpenSettings: () -> Void
-    @TPMTheme private var theme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            CardContainer(theme: theme) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("设置")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(theme.tokens.text.color)
-                    Text("套餐、按量、偏好与 Agent 监控在独立设置窗口（760×560pt）中配置，快捷键 ⌘,")
-                        .font(.system(size: 12, weight: .regular))
-                        .foregroundStyle(theme.tokens.sub.color)
-                    Button("打开设置窗口", action: onOpenSettings)
-                        .buttonStyle(PrimaryButtonStyle(theme: theme))
-                }
-            }
-            CardContainer(theme: theme) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("共享核心")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(theme.tokens.text.color)
-                    WellContainer(theme: theme) {
-                        Text("本地核心组件版本 v0.4.0")
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
-                            .foregroundStyle(theme.tokens.text.color)
-                    }
-                }
-            }
-        }
     }
 }

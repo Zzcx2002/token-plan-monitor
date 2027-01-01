@@ -386,6 +386,24 @@ impl MainWindowSurface {
             self.win.is_maximized(),
         );
         let focus_slot = (self.focus_zone == FocusZone::Sidebar).then_some(self.sidebar.focus_slot);
+        if let Some(hit_i) = crate::main_window::input::active_content_focus_hit_idx(
+            self.focus_zone,
+            self.edit_host.focused_field_id(),
+            &self.hits,
+        ) {
+            let hr = &self.hits[hit_i];
+            let is_hc = crate::render::palette_presets::active_frame_palette()
+                == crate::state_dashboard::PaletteId::Hc;
+            self::helpers::draw_content_focus_ring(
+                &mut pmut,
+                [hr.x, hr.y, hr.w, hr.h],
+                body_y,
+                vp_bot,
+                scale,
+                is_dark,
+                is_hc,
+            );
+        }
         sidebar::draw_sidebar(
             &mut pmut,
             &mut self.texts,
@@ -537,6 +555,8 @@ impl MainWindowSurface {
 
 #[path = "render_sync_helpers.rs"]
 mod helpers;
+#[cfg(any(test, feature = "ui-snapshot"))]
+pub(crate) use self::helpers::draw_content_focus_ring;
 pub(in crate::main_window) use self::helpers::{
     draw_seg_thumb, is_titlebar_dblclk_zone, is_titlebar_drag_zone,
 };

@@ -8,6 +8,17 @@ struct HookupPage: View {
     var previewForceZCodeRunning: Bool = true
     var preselectedTargetIds: [String]? = nil
     var preselectionRevision: Int = 0
+    var previewDiffLines: [HookupDiffLineModel]? = nil
+    var previewConfirmDisclosure: (title: String, message: String)? = nil
+    var previewProbeBlockMessage: String? = nil
+    var previewProvider: String? = nil
+    var previewPlanScope: String? = nil
+    var previewModel: String? = nil
+    var previewBaseUrl: String? = nil
+    var previewKeyPoolHint: String? = nil
+    var previewKeyPlaceholder: String? = nil
+    var previewVaultSaved: Bool? = nil
+    var previewVaultSuffix: String? = nil
     @TPMTheme private var theme
     @StateObject private var store: HookupStore
     @State private var closedIDEsExpanded: Bool = false
@@ -19,7 +30,18 @@ struct HookupPage: View {
         previewMode: Bool = false,
         previewForceZCodeRunning: Bool = true,
         preselectedTargetIds: [String]? = nil,
-        preselectionRevision: Int = 0
+        preselectionRevision: Int = 0,
+        previewDiffLines: [HookupDiffLineModel]? = nil,
+        previewConfirmDisclosure: (title: String, message: String)? = nil,
+        previewProbeBlockMessage: String? = nil,
+        previewProvider: String? = nil,
+        previewPlanScope: String? = nil,
+        previewModel: String? = nil,
+        previewBaseUrl: String? = nil,
+        previewKeyPoolHint: String? = nil,
+        previewKeyPlaceholder: String? = nil,
+        previewVaultSaved: Bool? = nil,
+        previewVaultSuffix: String? = nil
     ) {
         self.snapshot = snapshot
         self.runtime = runtime
@@ -27,23 +49,102 @@ struct HookupPage: View {
         self.previewForceZCodeRunning = previewForceZCodeRunning
         self.preselectedTargetIds = preselectedTargetIds
         self.preselectionRevision = preselectionRevision
+        self.previewDiffLines = previewDiffLines
+        self.previewConfirmDisclosure = previewConfirmDisclosure
+        self.previewProbeBlockMessage = previewProbeBlockMessage
+        self.previewProvider = previewProvider
+        self.previewPlanScope = previewPlanScope
+        self.previewModel = previewModel
+        self.previewBaseUrl = previewBaseUrl
+        self.previewKeyPoolHint = previewKeyPoolHint
+        self.previewKeyPlaceholder = previewKeyPlaceholder
+        self.previewVaultSaved = previewVaultSaved
+        self.previewVaultSuffix = previewVaultSuffix
         let initialStore = HookupStore(
             runtime: runtime,
             previewMode: previewMode,
             forceZCodeRunning: previewMode && previewForceZCodeRunning
         )
+        initialStore.hydrateFromSnapshot(snapshot)
+        if let previewProvider {
+            let defaults = HookupTargets.defaultContext(for: previewProvider, scope: previewPlanScope)
+            initialStore.provider = previewProvider
+            initialStore.planScope = previewPlanScope ?? defaults.scope
+            initialStore.accountPlanScope = initialStore.planScope
+            initialStore.canonicalScopeSlug = initialStore.planScope
+            initialStore.accountId = defaults.accountId
+            initialStore.region = defaults.region
+            initialStore.model = previewModel ?? defaults.model
+            initialStore.baseUrl = previewBaseUrl ?? defaults.baseUrl
+            initialStore.keyPoolHint = previewKeyPoolHint ?? defaults.keyPoolHint
+            initialStore.keyPlaceholder = previewKeyPlaceholder ?? defaults.keyPlaceholder
+        } else {
+            if let previewPlanScope {
+                initialStore.planScope = previewPlanScope
+                initialStore.accountPlanScope = previewPlanScope
+                initialStore.canonicalScopeSlug = previewPlanScope
+            }
+            if let previewModel { initialStore.model = previewModel }
+            if let previewBaseUrl { initialStore.baseUrl = previewBaseUrl }
+            if let previewKeyPoolHint { initialStore.keyPoolHint = previewKeyPoolHint }
+            if let previewKeyPlaceholder { initialStore.keyPlaceholder = previewKeyPlaceholder }
+        }
+        if let previewVaultSaved {
+            initialStore.vaultSaved = previewVaultSaved
+            initialStore.keyVault.saved = previewVaultSaved
+            initialStore.vaultMaskedSuffix = previewVaultSaved ? previewVaultSuffix : nil
+            initialStore.keyVault.maskedSuffix = previewVaultSaved ? previewVaultSuffix : nil
+        }
+        if let previewDiffLines {
+            initialStore.diffLines = previewDiffLines
+        }
+        if let previewProbeBlockMessage {
+            initialStore.probeAuthResult = HookupProbeAuthResult(
+                status: "auth_failed",
+                httpStatus: 401,
+                endpointProbed: nil,
+                latencyMs: 120,
+                messageZh: previewProbeBlockMessage
+            )
+        }
         initialStore.applyPreselection(preselectedTargetIds)
         _store = StateObject(wrappedValue: initialStore)
+    }
+
+    private var confirmTitle: String {
+        guard let action = store.pendingConfirmAction else { return "" }
+        return store.confirmationSummary(for: action).title
+    }
+
+    private var confirmMessage: String {
+        guard let action = store.pendingConfirmAction else { return "" }
+        return store.confirmationSummary(for: action).message
+    }
+
+    private var confirmButtonLabel: String {
+        guard let action = store.pendingConfirmAction else { return "确认" }
+        return store.confirmationSummary(for: action).confirmLabel
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
             sourceCard
+            if let probe = store.probeAuthResult, probe.isBlockingFailure {
+                HookupProbeBlockBanner(message: probe.messageZh, theme: theme)
+            } else if let readErr = store.vaultReadError, !readErr.isEmpty {
+                HookupProbeBlockBanner(message: "凭据库读取失败：\(readErr)", theme: theme)
+            }
             if store.zcodeRunning {
                 zcodeBlockBar
             }
             d39Notice
+            if !store.diffLines.isEmpty {
+                HookupDiffPreviewPanel(lines: store.diffLines, theme: theme)
+            }
+            if let disc = previewConfirmDisclosure {
+                HookupConfirmDisclosureCard(title: disc.title, message: disc.message, theme: theme)
+            }
             targetGrid
             if let drawerId = store.expandedDrawerId,
                let target = store.targets.first(where: { $0.id == drawerId })
@@ -63,11 +164,39 @@ struct HookupPage: View {
             }
             closedIDESection
         }
+        .confirmationDialog(
+            confirmTitle,
+            isPresented: Binding(
+                get: { store.pendingConfirmAction != nil },
+                set: { if !$0 { store.pendingConfirmAction = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(confirmButtonLabel, role: .destructive) {
+                let action = store.pendingConfirmAction
+                store.pendingConfirmAction = nil
+                switch action {
+                case .apply: _ = store.applyBatch()
+                case .rollback: _ = store.rollbackBatch()
+                case .restoreClaude: _ = store.restoreClaude()
+                case .none: break
+                }
+            }
+            Button("取消", role: .cancel) {
+                store.pendingConfirmAction = nil
+            }
+        } message: {
+            Text(confirmMessage)
+        }
         .onAppear {
+            store.hydrateFromSnapshot(snapshot)
             if !previewMode {
                 store.probeTargets()
             }
             store.applyPreselection(preselectedTargetIds)
+        }
+        .onChange(of: snapshot) { _, next in
+            store.hydrateFromSnapshot(next)
         }
         .onChange(of: preselectedTargetIds) { _, next in
             store.applyPreselection(next)
@@ -77,6 +206,10 @@ struct HookupPage: View {
         }
     }
 
+    private var subtitleColor: Color {
+        theme.mode == .standardDark ? RGBA(hex: "#B8C0CE").color : theme.tokens.sub.color
+    }
+
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("Agent 接入")
@@ -84,30 +217,22 @@ struct HookupPage: View {
                 .foregroundStyle(theme.tokens.text.color)
             Text("一键接入本地命令行工具")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(theme.tokens.sub.color)
+                .foregroundStyle(subtitleColor)
             Spacer(minLength: 4)
             Text("可写入 \(store.writableSelectedCount) / \(store.targets.count)")
                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(theme.tokens.sub.color)
+                .foregroundStyle(subtitleColor)
         }
     }
 
     private var sourceCard: some View {
         CardContainer(theme: theme, padding: 12) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Text("套餐来源")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(theme.tokens.text.color)
-                    Spacer(minLength: 4)
-                    providerButton("volcengine", title: "火山方舟")
-                    providerButton("bailian", title: "阿里云百炼")
-                    providerButton("xiaomi_mimo", title: "小米 MiMo")
-                }
+                HookupSourceSelectorsView(store: store, theme: theme)
                 if store.mimoProviderSelected {
                     Text(HookupNotices.mimoDHM3SingleLine)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(theme.tokens.sub.color)
+                        .foregroundStyle(subtitleColor)
                         .lineLimit(1)
                 }
                 HStack(spacing: 8) {
@@ -123,28 +248,12 @@ struct HookupPage: View {
                     model: store.keyVault,
                     theme: theme,
                     label: "推理 API Key",
+                    unsavedPlaceholder: store.keyPlaceholder,
+                    keyPoolHint: store.keyPoolHint,
                     onConfirmClear: { _ = store.clearSavedInferenceKey() }
                 )
             }
         }
-    }
-
-    private func providerButton(_ value: String, title: String) -> some View {
-        let selected = store.provider == value
-        return Button {
-            store.updateProvider(value)
-        } label: {
-            Text(title)
-                .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? theme.tokens.buttonText.color : theme.tokens.text.color)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(selected ? theme.tokens.buttonFill.color : theme.tokens.well.color)
-                )
-        }
-        .buttonStyle(.plain)
     }
 
     private func labeledField(_ title: String, text: Binding<String>) -> some View {
@@ -258,18 +367,19 @@ struct HookupPage: View {
                 store.previewBatch()
             }
             .buttonStyle(SecondaryButtonStyle(theme: theme))
-            .disabled(store.writableSelectedCount == 0)
+            .disabled(store.writableSelectedCount == 0 || store.isFullBatchBlockedByZCode)
             Button("确认写入") {
-                store.applyBatch()
+                store.pendingConfirmAction = .apply
             }
             .buttonStyle(PrimaryButtonStyle(theme: theme))
-            .disabled(store.writableSelectedCount == 0)
+            .disabled(!store.canWriteBatch)
             Button("回滚上次写入") {
-                store.rollbackBatch()
+                store.pendingConfirmAction = .rollback
             }
             .buttonStyle(SecondaryButtonStyle(theme: theme))
+            .disabled(!store.canRollback)
             Button("恢复 Claude 默认") {
-                store.restoreClaude()
+                store.pendingConfirmAction = .restoreClaude
             }
             .buttonStyle(SecondaryButtonStyle(theme: theme))
             Spacer(minLength: 0)
@@ -384,7 +494,8 @@ struct HookupTargetCard: View {
         let blockedStyle = ZCodeBlockedCardTokens.style(for: theme.mode)
         let visualSelected = zcodeRunning ? false : selected
         let primaryText = zcodeRunning ? blockedStyle.text.color : theme.tokens.text.color
-        let secondaryText = zcodeRunning ? blockedStyle.text.color : theme.tokens.sub.color
+        let secondaryBase = theme.mode == .standardDark ? RGBA(hex: "#B8C0CE").color : theme.tokens.sub.color
+        let secondaryText = zcodeRunning ? blockedStyle.text.color : secondaryBase
         let fillColor = zcodeRunning ? blockedStyle.background.color : theme.tokens.card.color
         let borderColor: Color = zcodeRunning
             ? blockedStyle.border.color
@@ -449,51 +560,12 @@ struct HookupTargetCard: View {
         .frame(height: HookupGridMetrics.cardHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: HookupGridMetrics.cardCornerRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(fillColor)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: HookupGridMetrics.cardCornerRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(borderColor, lineWidth: 1)
         )
     }
-}
-
-struct HookupDrawerPanel: View {
-    @ObservedObject var store: HookupStore
-    let target: HookupTargetModel
-    let theme: ResolvedTheme
-
-    var body: some View {
-        WellContainer(theme: theme, cornerRadius: 10, padding: 10) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Text("\(target.displayName) 高级选项")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(theme.tokens.text.color)
-                    Spacer()
-                    Text("路径覆写 \(target.envOverrideHint)")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(theme.tokens.sub.color)
-                }
-                HStack(spacing: 8) {
-                    TPMPreviewTextField(title: "模型", text: $store.model, theme: theme)
-                    TPMPreviewTextField(title: "Base URL", text: $store.baseUrl, theme: theme)
-                    if target.showsEnvKeyField {
-                        TPMPreviewTextField(title: "环境变量名", text: $store.envKey, theme: theme)
-                    }
-                }
-                if store.mimoProviderSelected {
-                    Text(HookupNotices.mimoDHM3SingleLine)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(theme.tokens.sub.color)
-                        .lineLimit(1)
-                }
-                Text("协议模式与鉴权方式按目标 CLI 自动匹配；推理 Key 仅经只写凭据入口保存。")
-                    .font(.system(size: 10))
-                    .foregroundStyle(theme.tokens.sub.color)
-            }
-        }
-    }
-
 }

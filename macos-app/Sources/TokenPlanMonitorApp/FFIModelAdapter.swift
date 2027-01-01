@@ -155,6 +155,8 @@ enum FFIModelAdapter {
             }
             return parsedDashboard?.uiPrefs.density ?? .bento
         }()
+        let appearanceShowOfflineBadge = (appearance["show_offline_badge"] as? Bool) ?? true
+        let appearanceReduceMotionInApp = (appearance["reduce_motion_in_app"] as? Bool) ?? false
         let tokenStatsDict = m3["token_stats"] as? [String: Any]
         let tokenModelRows = FFIDashboardAdapter.parseTokenModelRows(tokenStatsDict?["models"])
         let tokenModelsByRange = (tokenStatsDict?["models_by_range"] as? [Any] ?? [])
@@ -194,6 +196,8 @@ enum FFIModelAdapter {
             agentsConfig: FFIAgentOps.parseAgentsConfig(obj["agents_config"] as? [String: Any]),
             appearancePalette: appearancePalette,
             appearanceDensity: appearanceDensity,
+            appearanceShowOfflineBadge: appearanceShowOfflineBadge,
+            appearanceReduceMotionInApp: appearanceReduceMotionInApp,
             tokenModelRows: tokenModelRows,
             tokenModelsByRange: tokenModelsByRange,
             widgetVisible: widgetVisible,

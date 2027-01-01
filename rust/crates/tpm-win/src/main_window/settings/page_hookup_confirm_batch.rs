@@ -16,8 +16,11 @@ use crate::main_window::controls::{
 use crate::main_window::settings::components::{
     badge_pill_width, draw_badge_pill, draw_checkbox, BadgeTone,
 };
+use crate::main_window::settings::page_hookup_banners::{
+    draw_probe_auth_block_banner, inline_banner_height, is_current_palette_hc,
+};
 use crate::main_window::settings::page_hookup_confirm_draw::{
-    alert_strip_height, draw_alert_strip, draw_cancel_default_focused, draw_disabled_confirm_btn,
+    alert_strip_height, draw_alert_strip, draw_cancel_button, draw_disabled_confirm_btn,
     wrap_zh_lines, wrap_zh_lines_dp,
 };
 use crate::main_window::settings::page_hookup_confirm_state::{
@@ -43,6 +46,7 @@ pub(super) fn render_batch_confirm_card(
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
     b: &HookupBatchConfirmState,
+    probe_block_msg: Option<&str>,
     icons: Option<&BrandIconPool>,
     is_dark: bool,
     x: f32,
@@ -89,6 +93,9 @@ pub(super) fn render_batch_confirm_card(
     if let Some(ref reason) = b.hard_blocked_reason {
         est_h += alert_strip_height(iw, reason) + 8.0;
     }
+    if let Some(msg) = probe_block_msg {
+        est_h += inline_banner_height(iw, msg) + 8.0;
+    }
     if b.any_out_of_allowlist {
         est_h += alert_strip_height(iw, OUT_OF_ALLOWLIST_BATCH_WARN) + 4.0 + 24.0 + 4.0;
     }
@@ -128,6 +135,19 @@ pub(super) fn render_batch_confirm_card(
 
     if let Some(ref reason) = b.hard_blocked_reason {
         cy += draw_alert_strip(pm, texts, ix, cy, iw, reason, true, scale, palette) + 8.0;
+    }
+    if let Some(msg) = probe_block_msg {
+        cy += draw_probe_auth_block_banner(
+            pm,
+            texts,
+            ix,
+            cy,
+            iw,
+            msg,
+            is_dark,
+            is_current_palette_hc(),
+            scale,
+        ) + 8.0;
     }
 
     // Shared redacted summary strip.
@@ -450,7 +470,7 @@ pub(super) fn render_batch_confirm_card(
         palette,
     ) + 6.0;
 
-    draw_cancel_default_focused(pm, texts, hits, ix, cy, 96.0, 30.0, scale, palette);
+    draw_cancel_button(pm, texts, hits, ix, cy, 96.0, 30.0, scale, palette);
     let btn_lbl = if b.in_progress {
         "写入中…".to_string()
     } else {

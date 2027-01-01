@@ -66,9 +66,9 @@ if [ "$MODE" != "fast" ] && [ "$MODE" != "full" ]; then
   exit 1
 fi
 case "$WAVE_SCOPE" in
-  macos-m2|win|strict) ;;
+  macos-m2|win|strict|dual-h1) ;;
   *)
-    echo "Invalid --wave-scope '$WAVE_SCOPE' (expected 'macos-m2', 'win', or 'strict')" >&2
+    echo "Invalid --wave-scope '$WAVE_SCOPE' (expected 'macos-m2', 'win', 'strict', or 'dual-h1')" >&2
     exit 1
     ;;
 esac
@@ -97,9 +97,7 @@ BLACKLIST_RULES=(
   "rust/crates/tpm-core/Cargo.toml"
   "rust/crates/tpm-win/Cargo.toml"
   "rust/crates/tpm-ffi/Cargo.toml"
-  "rust/crates/tpm-core/src/schema/config.rs"
   "rust/crates/tpm-core/src/vault/slots.rs"
-  "rust/crates/tpm-core/src/vault/slots_hookup.rs"
   "rust/crates/tpm-core/src/ledger/ddl.rs"
   "rust/crates/tpm-core/src/agent/grouping_format.rs"
   "rust/crates/tpm-core/src/agent/grouping.rs"
@@ -119,13 +117,16 @@ BLACKLIST_RULES=(
 
 case "$WAVE_SCOPE" in
   macos-m2)
-    BLACKLIST_RULES+=("rust/crates/tpm-win/**")
+    BLACKLIST_RULES+=("rust/crates/tpm-core/src/schema/config.rs" "rust/crates/tpm-core/src/vault/slots_hookup.rs" "rust/crates/tpm-win/**")
     ;;
   win)
-    BLACKLIST_RULES+=("macos-app/**")
+    BLACKLIST_RULES+=("rust/crates/tpm-core/src/schema/config.rs" "rust/crates/tpm-core/src/vault/slots_hookup.rs" "macos-app/**")
     ;;
   strict)
-    BLACKLIST_RULES+=("macos-app/**" "rust/crates/tpm-win/**")
+    BLACKLIST_RULES+=("rust/crates/tpm-core/src/schema/config.rs" "rust/crates/tpm-core/src/vault/slots_hookup.rs" "macos-app/**" "rust/crates/tpm-win/**")
+    ;;
+  dual-h1)
+    BLACKLIST_RULES+=("assets/**")
     ;;
 esac
 

@@ -206,28 +206,40 @@ pub(in crate::surfaces) fn draw_island_inline_badges(
     pad_dp: f32,
     s: f32,
 ) -> f32 {
-    use super::super::island_geom::{
-        rgb_color, rgb_tuple, ISLAND_BOT_CYAN_BG, ISLAND_BOT_CYAN_FG, ISLAND_DARK,
-    };
+    use super::super::island_geom::{rgb_color, rgb_tuple, ISLAND_BOT_CYAN_BG, ISLAND_BOT_CYAN_FG};
     use crate::render::icons::draw_bot_glyph;
     use crate::render::layout_kit::{draw_resolved_icon_dp, IconRef};
     if row.is_orca {
-        if rx - 36.0 >= col3_x + 132.0 {
-            rx -= 36.0;
+        if rx - 40.0 >= col3_x + 136.0 {
+            rx -= 40.0;
             frr(
                 view,
                 pad_f + rx * s,
-                pad_f + (r_mid - 8.0) * s,
-                36.0 * s,
-                16.0 * s,
-                8.0 * s,
-                rgb_color(ISLAND_DARK.subagent_tag, 255),
+                pad_f + (r_mid - 7.5) * s,
+                40.0 * s,
+                15.0 * s,
+                7.5 * s,
+                tiny_skia::Color::from_rgba8(0x15, 0x34, 0x38, 255),
             );
+            if crate::render::palette_presets::active_frame_palette()
+                == crate::state_dashboard::PaletteId::Hc
+            {
+                crate::render::canvas::stroke_rounded_rect(
+                    view,
+                    pad_f + rx * s,
+                    pad_f + (r_mid - 7.5) * s,
+                    40.0 * s,
+                    15.0 * s,
+                    7.5 * s,
+                    1.0,
+                    tiny_skia::Color::from_rgba8(0x9A, 0xA0, 0xB0, 255),
+                );
+            }
             draw_resolved_icon_dp(
                 view,
                 icons,
                 IconRef::Brand("orca"),
-                pad_dp + rx + 3.0,
+                pad_dp + rx + 3.5,
                 pad_dp + r_mid - 4.5,
                 9.0,
                 s,
@@ -235,12 +247,12 @@ pub(in crate::surfaces) fn draw_island_inline_badges(
             );
             non_centered.push((
                 "Orca".into(),
-                rx + 13.5,
-                r_mid - 6.0,
-                22.0,
+                rx + 14.0,
+                r_mid - 6.5,
+                25.0,
                 R::BodyBold,
-                9.0,
-                rgb_tuple(ISLAND_DARK.subagent_tag_text),
+                10.0,
+                (0x67, 0xE8, 0xF9),
             ));
         } else {
             rx -= 12.0;
@@ -335,10 +347,17 @@ mod tests {
             12.0,
             1.0,
         );
-        let expected_bot_x = cols.col3_right_x - 36.0 - 4.0 - 34.0;
+        let expected_bot_x = cols.col3_right_x - 40.0 - 4.0 - 34.0;
         assert!((rx_after - (expected_bot_x - 4.0)).abs() < 1e-4);
         assert!(expected_bot_x + 34.0 <= cols.status_x);
-        assert!(rx_after - cols.col3_x >= 86.0);
+        assert!(rx_after - cols.col3_x >= 82.0);
+        let orca_row = texts
+            .iter()
+            .find(|r| r.0 == "Orca")
+            .ok_or("missing Orca text row")?;
+        assert!((orca_row.5 - 10.0).abs() < 1e-4);
+        assert!((orca_row.2 - (20.0 - 6.5)).abs() < 1e-4);
+        assert_eq!(orca_row.6, (0x67, 0xE8, 0xF9));
         let bot_row = texts
             .iter()
             .find(|r| r.0 == "Bot")

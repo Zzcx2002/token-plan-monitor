@@ -273,6 +273,10 @@ pub(crate) fn fill_cached_rrect_exact(
         && r.is_finite()
         && w > 0.0
         && h > 0.0
+        && w <= 128.0
+        && h <= 128.0
+        && px_x.abs() <= 65536.0
+        && px_y.abs() <= 65536.0
         && r > 0.01
         && pm.width() < 8192
         && pm.height() < 8192)

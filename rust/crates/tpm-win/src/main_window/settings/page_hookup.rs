@@ -8,15 +8,15 @@
 //! - Bottom: Collapsed read-only closed-source IDE copy guide (`D-40`).
 
 use tiny_skia::PixmapMut;
-use tpm_core::hookup::matrix::{PLAN_AGREEMENT_REQUIRED_NOTICE, VOLC_AGENT_OVERAGE_NOTICE};
+use tpm_core::hookup::matrix::VOLC_AGENT_OVERAGE_NOTICE;
 use tpm_core::presentation::{mix_rgb, parse_hex_rgb, SemanticPalette};
 
 use crate::main_window::controls::{
     draw_action_button, draw_segmented_bar, fit_dp, push_text, HitAction, HitRegion, TextBufItem,
 };
 use crate::main_window::settings::components::{
-    draw_badge_pill, draw_checkbox, draw_edit_field, draw_feedback_banner, draw_vault_edit_field,
-    vault_edit_extra_h, BadgeTone, VaultEditMeta,
+    draw_badge_pill, draw_checkbox, draw_edit_field, draw_vault_edit_field, vault_edit_extra_h,
+    BadgeTone, VaultEditMeta,
 };
 use crate::main_window::settings::hookup_drafts::resolve_plan_scope_kind;
 #[cfg(test)]
@@ -25,7 +25,10 @@ pub use crate::main_window::settings::hookup_probe::HOOKUP_PROVIDERS;
 use crate::main_window::settings::hookup_probe::{
     hookup_zone1_picker_height, render_hookup_context_pickers_inner,
 };
-use crate::main_window::settings::page_hookup_batch_banner::draw_hookup_batch_banner;
+use crate::main_window::settings::page_hookup_banners::{
+    draw_hookup_top_banners, draw_key_pool_hint_banner, draw_probe_auth_block_banner,
+    hookup_key_placeholder, hookup_key_pool_hint, inline_banner_height, is_current_palette_hc,
+};
 use crate::main_window::settings::page_hookup_confirm::render_hookup_confirm_card_with_vp;
 use crate::main_window::settings::page_hookup_confirm_draw::{
     alert_strip_height, draw_alert_strip,
@@ -76,6 +79,7 @@ pub fn render_hookup_page(
             texts,
             hits,
             confirm,
+            st.probe_auth_blocking_message(),
             icons,
             is_dark,
             origin_x,
@@ -88,33 +92,9 @@ pub fn render_hookup_page(
         return y - start_y + 12.0;
     }
 
-    if st.hookup_batch.banner.is_some() {
-        y += draw_hookup_batch_banner(
-            pm, texts, hits, st, icons, is_dark, origin_x, y, content_w, scale, palette,
-        ) + if st.hookup_feedback.is_some() {
-            8.0
-        } else {
-            10.0
-        };
-    }
-    if let Some((msg, is_err)) = st.hookup_feedback.as_ref() {
-        y += draw_feedback_banner(
-            pm, texts, origin_x, y, content_w, msg, *is_err, scale, palette,
-        ) + 10.0;
-    }
-    if st.hookup_plan_agreement_required {
-        y += draw_alert_strip(
-            pm,
-            texts,
-            origin_x,
-            y,
-            content_w,
-            PLAN_AGREEMENT_REQUIRED_NOTICE,
-            false,
-            scale,
-            palette,
-        ) + 10.0;
-    }
+    y += draw_hookup_top_banners(
+        pm, texts, hits, st, icons, is_dark, origin_x, y, content_w, scale, palette,
+    );
 
     // Zone 1: Single Inset Grouped Source-Plan Card
     let ix = origin_x + 14.0;
@@ -158,6 +138,10 @@ pub fn render_hookup_page(
             ClearSecretTarget::HookupPlanInference { .. } | ClearSecretTarget::HookupManual { .. }
         )
     );
+    let key_hint = hookup_key_pool_hint(st);
+    let key_hint_h = inline_banner_height(iw, &key_hint);
+    let probe_err = st.probe_auth_blocking_message();
+    let probe_err_h = probe_err.map_or(0.0, |m| inline_banner_height(iw, m) + 6.0);
     let key_section_h = if st.hookup_key_row_collapsed {
         24.0
     } else {
@@ -168,6 +152,9 @@ pub fn render_hookup_page(
             } else {
                 0.0
             }
+            + key_hint_h
+            + 6.0
+            + probe_err_h
             + if show_save_opt { 24.0 } else { 0.0 }
             + if is_mimo && show_save_opt { 16.0 } else { 0.0 }
     };
@@ -516,11 +503,7 @@ pub fn render_hookup_page(
             EDIT_HOOK_KEY,
             "推理 API Key（仅存 Windows 凭据库，零明文落盘）",
             &st.hookup_api_key,
-            if is_mimo {
-                "手动填写写入 CLI 的 tp-... 密钥"
-            } else {
-                "sk-..."
-            },
+            hookup_key_placeholder(st),
             key_meta,
             ix,
             fy,
@@ -533,6 +516,13 @@ pub fn render_hookup_page(
             scale,
             palette,
         );
+        let is_hc = is_current_palette_hc();
+        fy += draw_key_pool_hint_banner(pm, texts, ix, fy, iw, &key_hint, is_dark, is_hc, scale)
+            + 6.0;
+        if let Some(msg) = probe_err {
+            fy += draw_probe_auth_block_banner(pm, texts, ix, fy, iw, msg, is_dark, is_hc, scale)
+                + 6.0;
+        }
         if show_save_opt {
             fy += draw_checkbox(
                 pm,

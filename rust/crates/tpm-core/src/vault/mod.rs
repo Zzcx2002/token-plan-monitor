@@ -295,7 +295,7 @@ pub fn run_self_check_probe() -> CoreResult<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
@@ -365,5 +365,133 @@ mod tests {
         assert!(ring.delete_password("slot_b")?);
         assert_eq!(ring.get_password("slot_b")?, None);
         Ok(())
+    }
+
+    #[test]
+    fn legacy_fallback_allowed_strict_scope_matrix() {
+        use crate::vault::slots::hookup::legacy_fallback_allowed;
+
+        let scopes = [
+            "coding_plan",
+            "coding_plan_team",
+            "agent_plan",
+            "agent_plan_team",
+            "token_plan",
+            "metered",
+            "all",
+            "",
+        ];
+        for slug in scopes {
+            for acct in scopes {
+                let want = slug == "coding_plan" && acct == "coding_plan";
+                assert_eq!(
+                    legacy_fallback_allowed("volcengine", slug, acct),
+                    want,
+                    "volcengine slug={slug} acct={acct}"
+                );
+            }
+        }
+        for slug in scopes {
+            for acct in scopes {
+                let want = (slug == "coding_plan" && acct == "coding_plan")
+                    || (slug == "token_plan" && acct == "token_plan");
+                assert_eq!(
+                    legacy_fallback_allowed("bailian", slug, acct),
+                    want,
+                    "bailian slug={slug} acct={acct}"
+                );
+            }
+        }
+        for slug in scopes {
+            for acct in scopes {
+                let want = slug == "token_plan" && acct == "token_plan";
+                assert_eq!(
+                    legacy_fallback_allowed("xiaomi_mimo", slug, acct),
+                    want,
+                    "xiaomi_mimo slug={slug} acct={acct}"
+                );
+            }
+        }
+        assert!(!legacy_fallback_allowed(
+            "unknown",
+            "coding_plan",
+            "coding_plan"
+        ));
+    }
+
+    #[test]
+    fn fallback_cross_scope_isolation_and_mimo_d_hm_3() -> CoreResult<()> {
+        let v = CredentialVault::new(WinVaultKeyring::with_service(
+            "TestSvc",
+            MockRawStore::default(),
+        ));
+        let b = v.backend();
+        let chk = |p, a, s, ps, want: Option<&str>| -> CoreResult<()> {
+            assert_eq!(
+                v.load_inference_key_scoped(p, a, s, ps)?.as_deref(),
+                want,
+                "{p}/{a:?}/{s}/{ps}"
+            );
+            Ok(())
+        };
+        b.set_password("bailian_inference_api_key", "sk-sp-leg")?;
+        chk("bailian", None, "coding_plan", "all", None)?;
+        chk(
+            "bailian",
+            None,
+            "coding_plan",
+            "coding_plan",
+            Some("sk-sp-leg"),
+        )?;
+        chk("bailian", None, "token_plan", "token_plan", None)?;
+        chk("bailian", None, "token_plan", "all", None)?;
+        b.set_password("plan_inference:b2", "sk-leg-tok")?;
+        chk("bailian", Some("b2"), "coding_plan", "coding_plan", None)?;
+        chk("bailian", Some("b2"), "token_plan", "all", None)?;
+        chk(
+            "bailian",
+            Some("b2"),
+            "token_plan",
+            "token_plan",
+            Some("sk-leg-tok"),
+        )?;
+        let d_mimo = Some("default_xiaomi_mimo");
+        let mon = Credentials::new("token_plan", "tp-mon")?;
+        v.save_plan_credentials("xiaomi_mimo", &mon, d_mimo)?;
+        chk("xiaomi_mimo", d_mimo, "token_plan", "token_plan", None)?;
+        b.set_password("xiaomi_mimo_inference_api_key", "sk-bad")?;
+        chk("xiaomi_mimo", d_mimo, "token_plan", "token_plan", None)?;
+        b.set_password("plan_inference:v1", "vk-leg")?;
+        for (s, ps) in [
+            ("coding_plan", ""),
+            ("coding_plan", "all"),
+            ("coding_plan", "ALL"),
+            ("coding_plan", "unknown"),
+            ("agent_plan", "coding_plan"),
+            ("agent_plan", "agent_plan"),
+            ("coding_plan", "agent_plan"),
+            ("coding_plan_team", "coding_plan"),
+            ("coding_plan_team", "coding_plan_team"),
+            ("agent_plan_team", "agent_plan"),
+            ("agent_plan_team", "agent_plan_team"),
+        ] {
+            chk("volcengine", Some("v1"), s, ps, None)?;
+        }
+        chk(
+            "volcengine",
+            Some("v1"),
+            "coding_plan",
+            "coding_plan",
+            Some("vk-leg"),
+        )?;
+        v.save_inference_key_scoped("volcengine", "vk-sc", Some("v1"), "coding_plan")?;
+        chk(
+            "volcengine",
+            Some("v1"),
+            "coding_plan",
+            "all",
+            Some("vk-sc"),
+        )?;
+        chk("volcengine", Some("v1"), "agent_plan", "all", None)
     }
 }

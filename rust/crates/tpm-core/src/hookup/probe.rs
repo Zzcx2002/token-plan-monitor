@@ -205,7 +205,7 @@ impl HookupEnv {
             "codex" => self.codex_config_path(home),
             "hermes" => self.hermes_config_path(home),
             "openclaw" => self
-                .openclaw_paths(home, "default")
+                .openclaw_paths(home, crate::hookup::openclaw_cli::DEFAULT_OPENCLAW_AGENT_ID)
                 .map(|p| p.config_path)
                 .unwrap_or_else(|_| home.join(".openclaw").join("openclaw.json")),
             "opencode" => self.opencode_config_path(home),

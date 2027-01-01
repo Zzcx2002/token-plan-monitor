@@ -54,6 +54,7 @@ import Testing
         let stale = PreviewScenario.snapshot(variant: .compactStale)
         #expect(stale.isStale)
         #expect(stale.quotaWindows().count == 3)
+        #expect(DashboardSnapshot.empty.quotaWindows().isEmpty)
     }
 
     @Test func m21RemovesInline28ptConnectAgentRowFromCompactDetails() throws {

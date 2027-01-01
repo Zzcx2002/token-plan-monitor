@@ -16,6 +16,7 @@ pub use crate::hookup::openclaw_io::{apply_openclaw_config, restore_openclaw_def
 use crate::hookup::url_util::{expand_tilde, is_valid_env_key, parse_validated_base_url};
 use crate::providers::{PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO};
 
+pub const DEFAULT_OPENCLAW_AGENT_ID: &str = "main";
 pub const OPENCLAW_CUSTOM_PROVIDER_ID: &str = "tpm-custom";
 pub const OPENCLAW_MANAGED_PREFIX: &str = "tpm-";
 pub const VALID_OPENCLAW_APIS: &[&str] = &[
@@ -116,7 +117,7 @@ pub fn resolve_openclaw_paths(
     agent_id: &str,
 ) -> CoreResult<OpenClawPaths> {
     let clean_agent = if agent_id.trim().is_empty() {
-        "main"
+        DEFAULT_OPENCLAW_AGENT_ID
     } else {
         agent_id.trim()
     };

@@ -9,9 +9,8 @@ use tpm_core::vault::slots::guard_mimo_plan_key;
 use crate::main_window::controls::HitAction;
 use crate::main_window::settings::apply::confirm_fetch_models_action;
 use crate::main_window::settings::apply_hookup::{
-    execute_hookup_batch_undo_action, execute_hookup_confirm_action,
-    prepare_hookup_apply_confirm_with, prepare_hookup_batch_confirm_with,
-    prepare_hookup_restore_confirm,
+    execute_hookup_batch_undo_action, prepare_hookup_apply_confirm_with,
+    prepare_hookup_batch_confirm_with, prepare_hookup_restore_confirm,
 };
 use crate::main_window::settings::connectivity::{
     spawn_connectivity_test_async, ConnectivityProbeRequest,
@@ -144,6 +143,7 @@ pub(super) fn dispatch_hookup_hit(
             st.hookup_status_badge =
                 crate::main_window::settings::hookup_probe::probe_cli_hookup_badge(cli);
             st.hookup_feedback = None;
+            crate::main_window::settings::hookup_prefs_io::apply_cli_or_mode_reset(st, cli, None);
             seed_hookup_fields_for_context(st, None, data_dir);
             st.invalidate_hookup_models_fetch(data_dir);
             st.reset_hookup_dd_scroll();
@@ -157,8 +157,7 @@ pub(super) fn dispatch_hookup_hit(
             st.hookup_batch.account_dropdown_open = false;
             st.hookup_provider = p.clone();
             st.hookup_reuse_mimo_key = false;
-            st.hookup_region_override.clear();
-            st.hookup_plan_scope_override.clear();
+            crate::main_window::settings::hookup_prefs_io::apply_provider_switch_reset(st, p);
             if p == "custom" && st.hookup_source_kind == "plan" {
                 st.hookup_source_kind = "manual".to_string();
                 st.hookup_plan_account_id = None;
@@ -250,7 +249,8 @@ pub(super) fn dispatch_hookup_hit(
             st.revealed_fields.clear();
             st.vault_status.cancel_clear();
             st.hookup_plan_scope_override = sc.clone();
-            st.hookup_base_url = derive_hookup_url_from_matrix(st);
+            let cli = st.hookup_cli.clone();
+            crate::main_window::settings::hookup_prefs_io::apply_cli_or_mode_reset(st, &cli, None);
             st.invalidate_hookup_models_fetch(data_dir);
             st.reset_hookup_dd_scroll();
             st.hookup_batch.clear_journal_and_banner();
@@ -261,6 +261,8 @@ pub(super) fn dispatch_hookup_hit(
             st.revealed_fields.clear();
             st.vault_status.cancel_clear();
             st.hookup_plan_is_team = !st.hookup_plan_is_team;
+            let cli = st.hookup_cli.clone();
+            crate::main_window::settings::hookup_prefs_io::apply_cli_or_mode_reset(st, &cli, None);
             st.invalidate_hookup_models_fetch(data_dir);
             st.reset_hookup_dd_scroll();
             st.hookup_batch.clear_journal_and_banner();
@@ -402,6 +404,9 @@ pub(super) fn dispatch_hookup_hit(
             st.hookup_batch.toggle_drawer(cli_id);
             if st.hookup_batch.expanded_drawer_cli.as_deref() == Some(cli_id.as_str()) {
                 st.hookup_cli = cli_id.clone();
+                crate::main_window::settings::hookup_prefs_io::apply_cli_or_mode_reset(
+                    st, cli_id, None,
+                );
             }
             SettingsEffect::None
         }
@@ -479,10 +484,9 @@ pub(super) fn dispatch_hookup_hit(
             SettingsEffect::None
         }
         HitAction::SettingsConfirmHookup => {
-            if let Some(dir) = data_dir {
-                let _ = execute_hookup_confirm_action(st, dir);
-            }
-            SettingsEffect::None
+            crate::main_window::settings::apply_hookup_probe_gate::dispatch_confirm_hookup(
+                st, data_dir,
+            )
         }
         HitAction::SettingsCancelHookupConfirm => {
             st.hookup_confirm = None;
@@ -520,10 +524,12 @@ pub(super) fn dispatch_hookup_hit(
                     .api_mode = Some(m.clone());
             }
             if st.hookup_source_kind == "plan" || st.hookup_source_kind == "proxy" {
-                let derived = derive_hookup_url_from_matrix(st);
-                if !derived.is_empty() {
-                    st.hookup_base_url = derived;
-                }
+                let cli = st.hookup_cli.clone();
+                crate::main_window::settings::hookup_prefs_io::apply_cli_or_mode_reset(
+                    st,
+                    &cli,
+                    Some(m),
+                );
             }
             st.invalidate_hookup_models_fetch(data_dir);
             st.reset_hookup_dd_scroll();

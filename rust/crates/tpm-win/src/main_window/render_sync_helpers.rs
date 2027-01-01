@@ -68,6 +68,87 @@ impl Drop for MainWindowSurface {
     }
 }
 
+/// Exact `§2.1` `2.0dp` concentric focus ring colors (`+2.0dp` outset).
+pub(crate) const fn content_focus_ring_hex(is_dark: bool, is_hc: bool) -> &'static str {
+    match (is_dark, is_hc) {
+        (false, false) => "#0060D1",
+        (true, false) => "#60A5FA",
+        (false, true) => "#083EA0",
+        (true, true) => "#78C8FF",
+    }
+}
+
+/// Draw a real `2.0dp * scale` concentric focus ring with a `2.0dp` outer breathing gap
+/// (`outset = gap + stroke = 4.0dp`, `r_outer = r_base + outset = 12.0dp`), clipped to `[clip_top, clip_bot]`.
+pub(crate) fn draw_content_focus_ring(
+    pm: &mut tiny_skia::PixmapMut<'_>,
+    rect: [f32; 4],
+    clip_top: f32,
+    clip_bot: f32,
+    scale: f32,
+    is_dark: bool,
+    is_hc: bool,
+) {
+    let [x, y, w, h] = rect;
+    if y + h <= clip_top || y >= clip_bot || clip_bot <= clip_top {
+        return;
+    }
+    let gap_dp: f32 = 2.0;
+    let stroke_dp: f32 = 2.0;
+    let outset_dp: f32 = gap_dp + stroke_dp;
+    let r_base_dp: f32 = 8.0;
+    let r_outer_dp: f32 = r_base_dp + outset_dp;
+    let rx = (x - outset_dp) * scale;
+    let ry = (y - outset_dp) * scale;
+    let rw = (w + outset_dp * 2.0) * scale;
+    let rh = (h + outset_dp * 2.0) * scale;
+    let rr = r_outer_dp * scale;
+    let sw = stroke_dp * scale;
+    let color = crate::render::canvas::hex_color(content_focus_ring_hex(is_dark, is_hc), 255);
+    if y - outset_dp >= clip_top && y + h + outset_dp <= clip_bot {
+        crate::render::canvas::stroke_rounded_rect(pm, rx, ry, rw, rh, rr, sw, color);
+        return;
+    }
+    let inset = sw * 0.5;
+    let Some(path) = crate::render::canvas::rounded_rect_path(
+        rx + inset,
+        ry + inset,
+        rw - sw,
+        rh - sw,
+        (rr - inset).max(0.0),
+    ) else {
+        return;
+    };
+    let Some(mut mask) = tiny_skia::Mask::new(pm.width(), pm.height()) else {
+        return;
+    };
+    let top_px = (clip_top * scale).max(0.0);
+    let h_px = ((clip_bot - clip_top) * scale).max(0.0);
+    if let Some(clip_rect) = tiny_skia::Rect::from_xywh(0.0, top_px, pm.width() as f32, h_px) {
+        let clip_path = tiny_skia::PathBuilder::from_rect(clip_rect);
+        mask.fill_path(
+            &clip_path,
+            tiny_skia::FillRule::Winding,
+            false,
+            tiny_skia::Transform::identity(),
+        );
+    }
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color(color);
+    paint.anti_alias = true;
+    let stroke = tiny_skia::Stroke {
+        width: sw,
+        ..tiny_skia::Stroke::default()
+    };
+    pm.stroke_path(
+        &path,
+        &paint,
+        &stroke,
+        tiny_skia::Transform::identity(),
+        Some(&mask),
+    );
+}
+
 pub(crate) fn l0_bottom_color(is_dark: bool) -> tiny_skia::Color {
     rgba_color(resolve_l0_bottom(is_dark, active_frame_palette()))
 }

@@ -225,7 +225,7 @@ pub(super) fn draw_kv_row(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(super) fn draw_cancel_default_focused(
+pub(super) fn draw_cancel_button(
     pm: &mut PixmapMut<'_>,
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
@@ -245,7 +245,6 @@ pub(super) fn draw_cancel_default_focused(
         8.0 * scale,
         hex_color(palette.sec_btn_bg, 255),
     );
-    let soft = crate::render::surface_tokens::SoftMainTokens::resolve(palette.name == "dark");
     stroke_rounded_rect(
         pm,
         x * scale,
@@ -253,8 +252,8 @@ pub(super) fn draw_cancel_default_focused(
         w * scale,
         h * scale,
         8.0 * scale,
-        2.0,
-        crate::render::surface_tokens::rgba_color(soft.focus_ring),
+        1.0,
+        hex_color(palette.sec_btn_border, 255),
     );
     push_text_centered(
         texts,

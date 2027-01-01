@@ -22,8 +22,11 @@ use crate::main_window::controls::{
 use crate::main_window::settings::components::{
     badge_pill_width, draw_badge_pill, draw_checkbox, BadgeTone,
 };
+use crate::main_window::settings::page_hookup_banners::{
+    draw_probe_auth_block_banner, inline_banner_height, is_current_palette_hc,
+};
 use crate::main_window::settings::page_hookup_confirm_draw::{
-    alert_strip_height, draw_alert_strip, draw_cancel_default_focused, draw_disabled_confirm_btn,
+    alert_strip_height, draw_alert_strip, draw_cancel_button, draw_disabled_confirm_btn,
     draw_kv_row, wrap_zh_lines,
 };
 use crate::main_window::settings::surface_chrome::{draw_inset_hairline, draw_settings_group_card};
@@ -51,7 +54,7 @@ pub fn render_hookup_confirm_card(
     palette: &SemanticPalette,
 ) -> f32 {
     render_hookup_confirm_card_with_vp(
-        pm, texts, hits, confirm, icons, is_dark, x, y, w, None, scale, palette,
+        pm, texts, hits, confirm, None, icons, is_dark, x, y, w, None, scale, palette,
     )
 }
 
@@ -62,6 +65,7 @@ pub(super) fn render_hookup_confirm_card_with_vp(
     texts: &mut Vec<TextBufItem>,
     hits: &mut Vec<HitRegion>,
     confirm: &HookupConfirmState,
+    probe_block_msg: Option<&str>,
     icons: Option<&BrandIconPool>,
     is_dark: bool,
     x: f32,
@@ -73,7 +77,19 @@ pub(super) fn render_hookup_confirm_card_with_vp(
 ) -> f32 {
     if let HookupConfirmState::Batch(b) = confirm {
         return crate::main_window::settings::page_hookup_confirm_batch::render_batch_confirm_card(
-            pm, texts, hits, b, icons, is_dark, x, y, w, viewport_h, scale, palette,
+            pm,
+            texts,
+            hits,
+            b,
+            probe_block_msg,
+            icons,
+            is_dark,
+            x,
+            y,
+            w,
+            viewport_h,
+            scale,
+            palette,
         );
     }
     let ix = x + 16.0;
@@ -94,6 +110,9 @@ pub(super) fn render_hookup_confirm_card_with_vp(
             let mut h = 52.0; // header + hairline
             if let Some(ref reason) = c.hard_blocked_reason {
                 h += alert_strip_height(iw, reason) + 10.0;
+            }
+            if let Some(msg) = probe_block_msg {
+                h += inline_banner_height(iw, msg) + 10.0;
             }
             h += 6.0 * 22.0 + 6.0; // 6 kv rows + gap
             if c.out_of_allowlist {
@@ -193,6 +212,19 @@ pub(super) fn render_hookup_confirm_card_with_vp(
         HookupConfirmState::Apply(c) => {
             if let Some(ref reason) = c.hard_blocked_reason {
                 cy += draw_alert_strip(pm, texts, ix, cy, iw, reason, true, scale, palette) + 10.0;
+            }
+            if let Some(msg) = probe_block_msg {
+                cy += draw_probe_auth_block_banner(
+                    pm,
+                    texts,
+                    ix,
+                    cy,
+                    iw,
+                    msg,
+                    is_dark,
+                    is_current_palette_hc(),
+                    scale,
+                ) + 10.0;
             }
             let path_s = c.resolved_path.display().to_string();
             let path_val = if c.will_create {
@@ -341,7 +373,7 @@ pub(super) fn render_hookup_confirm_card_with_vp(
                 palette,
             ) + 8.0;
 
-            draw_cancel_default_focused(pm, texts, hits, ix, cy, 96.0, 30.0, scale, palette);
+            draw_cancel_button(pm, texts, hits, ix, cy, 96.0, 30.0, scale, palette);
             let btn_lbl = if c.in_progress {
                 "写入中…"
             } else {
@@ -434,7 +466,7 @@ pub(super) fn render_hookup_confirm_card_with_vp(
                 palette,
             );
             cy += 14.0;
-            draw_cancel_default_focused(pm, texts, hits, ix, cy, 96.0, 30.0, scale, palette);
+            draw_cancel_button(pm, texts, hits, ix, cy, 96.0, 30.0, scale, palette);
             let lbl = if r.in_progress {
                 "还原中…"
             } else {

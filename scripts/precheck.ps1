@@ -1,7 +1,7 @@
 # Unified deterministic precheck gate for TokenPlanMonitor (Windows PowerShell 5.1 compatible).
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/precheck.ps1 `
-#     [-WaveScope <macos-m2|win|strict>] [--base <ref>] [--mode <fast|full>] [--blacklist <file|csv>] [--receipt <path>]
+#     [-WaveScope <macos-m2|win|strict|dual-h1>] [--base <ref>] [--mode <fast|full>] [--blacklist <file|csv>] [--receipt <path>]
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
@@ -23,18 +23,18 @@ while ($i -lt $args.Count) {
         $val = $Matches[2]
     }
     switch ($key) {
-        '--base' {
+        { $_ -eq '-Base' -or $_ -eq '--base' } {
             if ($null -eq $val) {
                 $i++
-                if ($i -ge $args.Count) { [Console]::Error.WriteLine('Missing value for --base'); exit 1 }
+                if ($i -ge $args.Count) { [Console]::Error.WriteLine("Missing value for $key"); exit 1 }
                 $val = [string]$args[$i]
             }
             $BaseRef = $val
         }
-        '--mode' {
+        { $_ -eq '-Mode' -or $_ -eq '--mode' } {
             if ($null -eq $val) {
                 $i++
-                if ($i -ge $args.Count) { [Console]::Error.WriteLine('Missing value for --mode'); exit 1 }
+                if ($i -ge $args.Count) { [Console]::Error.WriteLine("Missing value for $key"); exit 1 }
                 $val = [string]$args[$i]
             }
             $Mode = $val.ToLowerInvariant()
@@ -47,18 +47,18 @@ while ($i -lt $args.Count) {
             }
             $WaveScope = $val.ToLowerInvariant()
         }
-        '--blacklist' {
+        { $_ -eq '-Blacklist' -or $_ -eq '--blacklist' } {
             if ($null -eq $val) {
                 $i++
-                if ($i -ge $args.Count) { [Console]::Error.WriteLine('Missing value for --blacklist'); exit 1 }
+                if ($i -ge $args.Count) { [Console]::Error.WriteLine("Missing value for $key"); exit 1 }
                 $val = [string]$args[$i]
             }
             $ExtraBlacklistArg = $val
         }
-        '--receipt' {
+        { $_ -eq '-Receipt' -or $_ -eq '--receipt' } {
             if ($null -eq $val) {
                 $i++
-                if ($i -ge $args.Count) { [Console]::Error.WriteLine('Missing value for --receipt'); exit 1 }
+                if ($i -ge $args.Count) { [Console]::Error.WriteLine("Missing value for $key"); exit 1 }
                 $val = [string]$args[$i]
             }
             $ReceiptPath = $val
@@ -75,8 +75,8 @@ if ($Mode -ne 'fast' -and $Mode -ne 'full') {
     [Console]::Error.WriteLine("Invalid --mode '$Mode' (expected 'fast' or 'full')")
     exit 1
 }
-if ($WaveScope -ne 'macos-m2' -and $WaveScope -ne 'win' -and $WaveScope -ne 'strict') {
-    [Console]::Error.WriteLine("Invalid -WaveScope '$WaveScope' (expected 'macos-m2', 'win', or 'strict')")
+if ($WaveScope -ne 'macos-m2' -and $WaveScope -ne 'win' -and $WaveScope -ne 'strict' -and $WaveScope -ne 'dual-h1') {
+    [Console]::Error.WriteLine("Invalid -WaveScope '$WaveScope' (expected 'macos-m2', 'win', 'strict', or 'dual-h1')")
     exit 1
 }
 
@@ -234,9 +234,7 @@ $BlacklistRules = @(
     'rust/crates/tpm-core/Cargo.toml',
     'rust/crates/tpm-win/Cargo.toml',
     'rust/crates/tpm-ffi/Cargo.toml',
-    'rust/crates/tpm-core/src/schema/config.rs',
     'rust/crates/tpm-core/src/vault/slots.rs',
-    'rust/crates/tpm-core/src/vault/slots_hookup.rs',
     'rust/crates/tpm-core/src/ledger/ddl.rs',
     'rust/crates/tpm-core/src/agent/grouping_format.rs',
     'rust/crates/tpm-core/src/agent/grouping.rs',
@@ -256,14 +254,23 @@ $BlacklistRules = @(
 
 switch ($WaveScope) {
     'macos-m2' {
+        $BlacklistRules += 'rust/crates/tpm-core/src/schema/config.rs'
+        $BlacklistRules += 'rust/crates/tpm-core/src/vault/slots_hookup.rs'
         $BlacklistRules += 'rust/crates/tpm-win/**'
     }
     'win' {
+        $BlacklistRules += 'rust/crates/tpm-core/src/schema/config.rs'
+        $BlacklistRules += 'rust/crates/tpm-core/src/vault/slots_hookup.rs'
         $BlacklistRules += 'macos-app/**'
     }
     'strict' {
+        $BlacklistRules += 'rust/crates/tpm-core/src/schema/config.rs'
+        $BlacklistRules += 'rust/crates/tpm-core/src/vault/slots_hookup.rs'
         $BlacklistRules += 'macos-app/**'
         $BlacklistRules += 'rust/crates/tpm-win/**'
+    }
+    'dual-h1' {
+        $BlacklistRules += 'assets/**'
     }
 }
 

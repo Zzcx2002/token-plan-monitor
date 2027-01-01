@@ -9,6 +9,7 @@
 
 pub mod agent;
 pub mod atomic_io;
+pub(crate) mod atomic_io_unix;
 pub mod decimal;
 pub mod error;
 pub mod hook;

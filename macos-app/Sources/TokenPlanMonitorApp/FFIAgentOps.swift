@@ -44,7 +44,8 @@ enum FFIAgentOps {
                   let label = item["label"] as? String,
                   let pattern = item["pattern"] as? String
             else { return nil }
-            return CustomAgentConfigModel(agentId: id, label: label, pattern: pattern)
+            let rawData = try? JSONSerialization.data(withJSONObject: item, options: [.sortedKeys])
+            return CustomAgentConfigModel(agentId: id, label: label, pattern: pattern, rawDictionaryData: rawData)
         }
         return AgentsConfigModel(
             enabled: (inner["enabled"] as? Bool) ?? true,
@@ -159,20 +160,197 @@ extension FFIBridge.Runtime {
         return FFIAgentOps.parseOnboardResult(resp)
     }
 
+    static func makeCustomSlug(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        var out = ""
+        var prevDash = false
+        for scalar in lower.unicodeScalars {
+            if scalar.isASCII && CharacterSet.alphanumerics.contains(scalar) {
+                out.unicodeScalars.append(scalar)
+                prevDash = false
+            } else if !prevDash && !out.isEmpty {
+                out.append("-")
+                prevDash = true
+            }
+        }
+        let trimmed = out.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return trimmed.isEmpty ? "agent" : String(trimmed.prefix(32))
+    }
+
+    static func reconcileCustomSpecs(
+        keywords: String,
+        existing: [CustomAgentConfigModel]
+    ) -> [[String: Any]] {
+        let separators = CharacterSet(charactersIn: ",，;\n")
+        var usedIds = Set<String>()
+        var specs: [[String: Any]] = []
+        let tokens = keywords
+            .components(separatedBy: separators)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        for token in tokens {
+            let lower = token.lowercased()
+            let matched = existing.first {
+                $0.pattern.lowercased() == lower || $0.label.lowercased() == lower
+            }
+            if let prev = matched {
+                var dict: [String: Any] = [:]
+                if let rawData = prev.rawDictionaryData,
+                   let parsed = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any]
+                {
+                    dict = parsed
+                }
+                let isPositional = prev.agentId.hasPrefix("custom_")
+                    && prev.agentId.dropFirst(7).allSatisfy(\.isNumber)
+                    && prev.agentId.count > 7
+                var keptId = isPositional ? "custom:\(makeCustomSlug(prev.pattern))" : prev.agentId
+                if usedIds.contains(keptId) {
+                    var n = 2
+                    while usedIds.contains("\(keptId)-\(n)") { n += 1 }
+                    keptId = "\(keptId)-\(n)"
+                }
+                usedIds.insert(keptId)
+                dict["agent_id"] = keptId
+                dict["label"] = prev.label
+                dict["pattern"] = prev.pattern
+                specs.append(dict)
+            } else {
+                var cand = "custom:\(makeCustomSlug(token))"
+                if usedIds.contains(cand) {
+                    var n = 2
+                    while usedIds.contains("\(cand)-\(n)") { n += 1 }
+                    cand = "\(cand)-\(n)"
+                }
+                usedIds.insert(cand)
+                specs.append([
+                    "agent_id": cand,
+                    "label": token,
+                    "pattern": lower
+                ])
+            }
+        }
+        return specs
+    }
+
     @discardableResult
     func saveAppearancePrefs(
         palette: DashboardPaletteKind? = nil,
-        density: DashboardDensityKind? = nil
+        density: DashboardDensityKind? = nil,
+        showOfflineBadge: Bool? = nil,
+        reduceMotionInApp: Bool? = nil
     ) -> Bool {
         var appearance: [String: Any] = [:]
         if let palette { appearance["color_palette"] = palette.rawValue }
         if let density { appearance["dashboard_density"] = density.rawValue }
+        if let showOfflineBadge { appearance["show_offline_badge"] = showOfflineBadge }
+        if let reduceMotionInApp { appearance["reduce_motion_in_app"] = reduceMotionInApp }
         guard !appearance.isEmpty else { return true }
         let resp = dispatchJSON([
             "cmd": "save_config",
             "payload": ["appearance": appearance]
         ])
         return (resp["ok"] as? Bool) == true
+    }
+
+    func saveProxyAutoStart(
+        _ enabled: Bool,
+        currentMetered: MeteredPrefsModel?
+    ) -> [String: Any] {
+        var root: [String: Any] = ["schema_version": 1]
+        if let data = currentMetered?.rawDictionaryData,
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        {
+            root = parsed
+            if root["schema_version"] == nil { root["schema_version"] = 1 }
+        }
+        var proxy = (root["proxy"] as? [String: Any]) ?? ["port": 18765, "inject_stream_usage": true]
+        proxy["enabled"] = enabled
+        root["proxy"] = proxy
+        return dispatchJSON([
+            "cmd": "save_config",
+            "payload": ["metered": root]
+        ])
+    }
+
+    func upsertPlanAccount(
+        _ account: PlanAccountConfigModel,
+        currentConfig: ConfigSettingsModel?
+    ) -> [String: Any] {
+        var settingsDict: [String: Any] = [:]
+        if let data = currentConfig?.rawDictionaryData,
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        {
+            settingsDict = parsed
+        }
+        var accounts = (settingsDict["accounts"] as? [[String: Any]]) ?? []
+        var entry: [String: Any] = [
+            "account_id": account.accountId,
+            "provider": account.provider,
+            "region": account.region,
+            "label": account.label,
+            "enabled": account.enabled,
+            "plan_scope": account.planScope
+        ]
+        if let ov = account.planTierOverride.flatMap(PlanTierClassifier.sanitizeOverride) {
+            entry["plan_tier_override"] = ov
+        }
+        if let idx = accounts.firstIndex(where: { ($0["account_id"] as? String) == account.accountId }) {
+            var merged = accounts[idx]
+            for (k, v) in entry { merged[k] = v }
+            if account.planTierOverride == nil || PlanTierClassifier.sanitizeOverride(account.planTierOverride ?? "") == nil {
+                merged.removeValue(forKey: "plan_tier_override")
+            }
+            accounts[idx] = merged
+        } else {
+            accounts.append(entry)
+        }
+        settingsDict["accounts"] = accounts
+        let configFile: [String: Any] = [
+            "schema_version": 1,
+            "settings": settingsDict
+        ]
+        return dispatchJSON([
+            "cmd": "save_config",
+            "payload": ["config": configFile]
+        ])
+    }
+
+    func deletePlanAccount(accountId: String) -> [String: Any] {
+        dispatchJSON([
+            "cmd": "delete_plan_account",
+            "payload": ["account_id": accountId]
+        ])
+    }
+
+    func upsertMeteredAccount(_ account: MeteredAccountConfigModel) -> [String: Any] {
+        var dict: [String: Any] = [
+            "account_id": account.accountId,
+            "provider": account.provider,
+            "label": account.label,
+            "enabled": account.enabled,
+            "region": account.region,
+            "base_url": account.baseUrl,
+            "reuse_plan_credentials": account.reusePlanCredentials,
+            "currency": account.currency,
+            "proxy_inject_key": account.proxyInjectKey,
+            "refresh_minutes": account.refreshMinutes,
+            "allow_unauthenticated_passthrough": account.allowUnauthenticatedPassthrough
+        ]
+        if let d = account.dailyBudget, !d.isEmpty { dict["daily_budget"] = d }
+        if let m = account.monthlyBudget, !m.isEmpty { dict["monthly_budget"] = m }
+        if let b = account.balanceAlertThreshold, !b.isEmpty { dict["balance_alert_threshold"] = b }
+        if let s = account.spike10mThreshold, !s.isEmpty { dict["spike_10m_threshold"] = s }
+        return dispatchJSON([
+            "cmd": "set_metered_account",
+            "payload": ["account": dict]
+        ])
+    }
+
+    func deleteMeteredAccount(accountId: String) -> [String: Any] {
+        dispatchJSON([
+            "cmd": "set_metered_account",
+            "payload": ["account_id": accountId, "delete": true]
+        ])
     }
 
     @discardableResult
@@ -251,21 +429,13 @@ extension FFIBridge.Runtime {
         showOnCard: Bool,
         islandShowIdle: Bool,
         monitorOrca: Bool = true,
-        customKeywords: String = ""
+        customKeywords: String = "",
+        existingCustomAgents: [CustomAgentConfigModel] = []
     ) -> [String: Any] {
-        let separators = CharacterSet(charactersIn: ",，")
-        let customSpecs: [[String: Any]] = customKeywords
-            .components(separatedBy: separators)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .enumerated()
-            .map { idx, pat in
-                [
-                    "agent_id": "custom_\(idx)",
-                    "label": pat,
-                    "pattern": pat
-                ]
-            }
+        let customSpecs = FFIBridge.Runtime.reconcileCustomSpecs(
+            keywords: customKeywords,
+            existing: existingCustomAgents
+        )
         return dispatchJSON([
             "cmd": "save_config",
             "payload": [

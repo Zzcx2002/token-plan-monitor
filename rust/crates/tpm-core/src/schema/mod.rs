@@ -60,3 +60,55 @@ pub fn read_json_value(path: &Path) -> CoreResult<Option<Value>> {
 pub fn write_schema_json<T: Serialize>(path: &Path, doc: &T, fsync: bool) -> CoreResult<()> {
     atomic_write_json(path, doc, fsync)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn volcengine_team_scopes_round_trip_and_other_providers_reject(
+    ) -> Result<(), serde_json::Error> {
+        for scope in ["coding_plan_team", "agent_plan_team"] {
+            let raw = json!({
+                "schema_version": 1,
+                "settings": {
+                    "accounts": [
+                        {
+                            "account_id": "v_team",
+                            "provider": "volcengine",
+                            "region": "cn-beijing",
+                            "label": "Team",
+                            "enabled": true,
+                            "plan_scope": scope
+                        },
+                        {
+                            "account_id": "b_bad",
+                            "provider": "bailian",
+                            "region": "cn-beijing",
+                            "label": "Bailian",
+                            "enabled": true,
+                            "plan_scope": scope
+                        },
+                        {
+                            "account_id": "m_bad",
+                            "provider": "xiaomi_mimo",
+                            "region": "cn",
+                            "label": "MiMo",
+                            "enabled": true,
+                            "plan_scope": scope
+                        }
+                    ]
+                }
+            });
+            let parsed = ConfigFile::from_json_tolerant(&raw);
+            let encoded = serde_json::to_value(&parsed)?;
+            let reloaded = ConfigFile::from_json_tolerant(&encoded);
+            assert_eq!(reloaded.settings.accounts.len(), 3);
+            assert_eq!(reloaded.settings.accounts[0].plan_scope, scope);
+            assert_eq!(reloaded.settings.accounts[1].plan_scope, "all");
+            assert_eq!(reloaded.settings.accounts[2].plan_scope, "all");
+        }
+        Ok(())
+    }
+}

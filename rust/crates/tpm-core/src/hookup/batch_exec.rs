@@ -403,7 +403,7 @@ where
                     applied_clis,
                     failed_cli: Some(target.cli_target.to_string()),
                     error_message: Some(redact_secret_in_text(&err.to_user_zh(), &secrets)),
-                    rolled_back: !snapshots.is_empty(),
+                    rolled_back: !snapshots.is_empty() && rb_errors.is_empty(),
                     rollback_errors: rb_errors,
                     journal: None,
                 };

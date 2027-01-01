@@ -53,6 +53,70 @@ enum BentoLayoutMetrics {
     }
 }
 
+/// Thread-safe deterministic clock override used exclusively by preview exporters (`D1-P1-07`).
+enum PreviewDeterministicClock {
+    private final class State: @unchecked Sendable {
+        let lock = NSLock()
+        var fixedDate: Date?
+        var fixedTimeZone: TimeZone?
+        var fixedCalendar: Calendar?
+    }
+
+    private static let state = State()
+
+    static let defaultFixedDate = Date(timeIntervalSince1970: 1_798_594_200) // 2026-12-30T09:30:00+08:00
+    static let defaultFixedTimeZone = TimeZone(secondsFromGMT: 8 * 3_600) ?? TimeZone(secondsFromGMT: 0)!
+
+    static func withFixedClock<T>(
+        date: Date = defaultFixedDate,
+        timeZone: TimeZone = defaultFixedTimeZone,
+        _ body: () throws -> T
+    ) rethrows -> T {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        state.lock.lock()
+        let prevDate = state.fixedDate
+        let prevTZ = state.fixedTimeZone
+        let prevCal = state.fixedCalendar
+        state.fixedDate = date
+        state.fixedTimeZone = timeZone
+        state.fixedCalendar = cal
+        state.lock.unlock()
+        defer {
+            state.lock.lock()
+            state.fixedDate = prevDate
+            state.fixedTimeZone = prevTZ
+            state.fixedCalendar = prevCal
+            state.lock.unlock()
+        }
+        return try body()
+    }
+
+    static func currentDate() -> Date {
+        state.lock.lock()
+        defer { state.lock.unlock() }
+        return state.fixedDate ?? Date()
+    }
+
+    static func currentTimeZone() -> TimeZone {
+        state.lock.lock()
+        defer { state.lock.unlock() }
+        return state.fixedTimeZone ?? TimeZone.current
+    }
+
+    static func currentCalendar() -> Calendar {
+        state.lock.lock()
+        defer { state.lock.unlock() }
+        return state.fixedCalendar ?? Calendar.current
+    }
+
+    static func iso8601String() -> String {
+        let fmt = ISO8601DateFormatter()
+        fmt.timeZone = currentTimeZone()
+        return fmt.string(from: currentDate())
+    }
+}
+
 /// Port of `bento_overview_hero_right.rs` & `bento_plan_card.rs` projection formatting.
 enum TinyProjectionFormatter {
     static let fiveHourSecs = 18_000.0
@@ -165,8 +229,10 @@ enum TinyProjectionFormatter {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    static func dayPaceFraction(now: Date = Date(), calendar: Calendar = .current) -> Double {
-        let comps = calendar.dateComponents([.hour, .minute, .second], from: now)
+    static func dayPaceFraction(now: Date? = nil, calendar: Calendar? = nil) -> Double {
+        let resolvedNow = now ?? PreviewDeterministicClock.currentDate()
+        let resolvedCal = calendar ?? PreviewDeterministicClock.currentCalendar()
+        let comps = resolvedCal.dateComponents([.hour, .minute, .second], from: resolvedNow)
         let elapsed = (comps.hour ?? 0) * 3_600 + (comps.minute ?? 0) * 60 + (comps.second ?? 0)
         return min(1.0, max(0.0, Double(elapsed) / 86_400.0))
     }

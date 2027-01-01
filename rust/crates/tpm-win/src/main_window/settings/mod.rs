@@ -10,6 +10,7 @@ mod apply_hookup_batch;
 mod apply_hookup_batch_undo;
 mod apply_hookup_ext;
 mod apply_hookup_preview;
+pub mod apply_hookup_probe_gate;
 #[cfg(all(test, windows))]
 mod apply_tests;
 pub mod async_ops;
@@ -33,6 +34,7 @@ mod page_agents_installed;
 mod page_agents_widgets;
 pub mod page_hookup;
 pub(crate) mod page_hookup_adv;
+pub(crate) mod page_hookup_banners;
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod page_hookup_batch;
 mod page_hookup_batch_banner;
@@ -248,6 +250,10 @@ pub struct SettingsState {
     pub hookup_confirm: Option<page_hookup_confirm::HookupConfirmState>,
     pub hookup_batch: hookup_batch_state::HookupBatchUiState,
     pub hookup_claude_baseline: Option<tpm_core::hookup::claude_restore::ClaudeManagedBaseline>,
+    pub hookup_probe_auth_gen: u64,
+    pub hookup_probe_auth_in_flight: bool,
+    pub hookup_probe_auth_result: Option<tpm_core::hookup::probe_auth::HookupProbeAuthResponse>,
+    pub hookup_skip_probe_auth: bool,
     pub status_feedback: Option<(String, bool)>,
     pub pending_focus_field: Option<u16>,
 }
@@ -334,7 +340,8 @@ impl Default for SettingsState {
             hookup_subagent_model: String::new(),
             hookup_auto_mode_model: String::new(),
             hookup_env_key: String::new(),
-            hookup_openclaw_agent_id: "default".to_string(),
+            hookup_openclaw_agent_id: tpm_core::hookup::openclaw_cli::DEFAULT_OPENCLAW_AGENT_ID
+                .to_string(),
             hookup_plan_account_id: None,
             hookup_plan_scope_override: String::new(),
             hookup_plan_is_team: false,
@@ -368,6 +375,10 @@ impl Default for SettingsState {
             hookup_confirm: None,
             hookup_batch: hookup_batch_state::HookupBatchUiState::default(),
             hookup_claude_baseline: None,
+            hookup_probe_auth_gen: 0,
+            hookup_probe_auth_in_flight: false,
+            hookup_probe_auth_result: None,
+            hookup_skip_probe_auth: false,
             status_feedback: None,
             pending_focus_field: None,
         }
@@ -463,6 +474,14 @@ impl SettingsState {
         }
     }
 
+    /// Returns the redacted `message_zh` when `hookup_probe_auth` blocked writing.
+    pub fn probe_auth_blocking_message(&self) -> Option<&str> {
+        self.hookup_probe_auth_result.as_ref().and_then(|r| {
+            apply_hookup_probe_gate::is_probe_auth_blocking(r.status)
+                .then_some(r.message_zh.as_str())
+        })
+    }
+
     /// Invalidate any in-flight plan connectivity test and optionally clear the feedback banner.
     pub fn invalidate_connectivity_test(&mut self, clear_feedback: bool) {
         self.acc_connectivity_gen = self.acc_connectivity_gen.saturating_add(1);
@@ -512,9 +531,13 @@ impl SettingsState {
             EDIT_AGENT_COOLDOWN => self.agent_cooldown_secs = value,
             EDIT_AGENT_KEYWORDS => self.agent_custom_keywords = value,
             EDIT_HOOK_MODEL => self.hookup_model = value,
-            EDIT_HOOK_KEY => self.hookup_api_key = value,
+            EDIT_HOOK_KEY => {
+                self.hookup_api_key = value;
+                self.hookup_probe_auth_result = None;
+            }
             EDIT_HOOK_BASE_URL => {
                 self.hookup_base_url = value;
+                self.hookup_probe_auth_result = None;
                 if !security::is_official_mimo_https(&self.hookup_base_url) {
                     self.hookup_reuse_mimo_key = false;
                 }

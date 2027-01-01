@@ -83,6 +83,9 @@ struct OverviewPage: View {
         .onChange(of: selectedDensity) { _, next in
             localDensity = next
         }
+        .onChange(of: snapshot) { _, _ in
+            updateClock()
+        }
         .onDisappear {
             clock.stop()
         }

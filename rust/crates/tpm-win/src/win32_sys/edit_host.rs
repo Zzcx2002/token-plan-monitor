@@ -479,6 +479,7 @@ impl EditHost {
     }
 
     /// Cycle keyboard focus forward (`Tab`) or backward (`Shift+Tab`) through visible fields.
+    #[allow(dead_code)]
     pub fn cycle_focus(&self, backwards: bool) -> bool {
         if self.tab_order.is_empty() {
             return false;

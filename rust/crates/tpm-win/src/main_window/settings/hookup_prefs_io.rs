@@ -8,10 +8,17 @@ use std::path::Path;
 use serde_json::{Map, Value};
 use tpm_core::atomic_io::atomic_write_bytes;
 use tpm_core::hookup::batch::BATCH_CLI_ORDER;
+use tpm_core::hookup::prefs::{
+    read_scoped_hookup_pref, reset_for_cli_or_mode_change, reset_for_provider_switch,
+    validate_and_sanitize_pref, write_scoped_hookup_pref,
+};
 use tpm_core::schema::config::SCHEMA_VERSION;
+use tpm_core::schema::hookup::{GenericHookupPrefs, HookupPrefsFile};
 use tpm_core::schema::read_json_value;
 
-use crate::main_window::settings::hookup_drafts::save_current_hookup_draft;
+use crate::main_window::settings::hookup_drafts::{
+    resolve_plan_region, resolve_plan_scope_kind, save_current_hookup_draft,
+};
 use crate::main_window::settings::SettingsState;
 
 #[inline(never)]
@@ -67,6 +74,35 @@ fn set_str(obj: &mut Map<String, Value>, key: &str, val: &str) {
 
 #[inline(never)]
 pub(crate) fn apply_prefs_fallback(st: &mut SettingsState, cli: &str, provider: &str) -> bool {
+    let scope_opt = resolve_plan_scope_kind(st);
+    if cli != "claude" && cli != "codex" {
+        if let Some(scope) = scope_opt {
+            let region = resolve_plan_region(st, scope);
+            let file: HookupPrefsFile =
+                serde_json::from_value(Value::Object(st.hookup_prefs_generic.clone()))
+                    .unwrap_or_default();
+            if let Some(clean) = read_scoped_hookup_pref(&file, cli, provider, scope, &region) {
+                st.hookup_model = if !clean.custom_model.is_empty() {
+                    clean.custom_model
+                } else {
+                    clean.model
+                };
+                if !clean.base_url.is_empty() {
+                    st.hookup_base_url = clean.base_url;
+                }
+                if !clean.api_mode.is_empty() {
+                    st.hookup_api_mode = clean.api_mode;
+                }
+                if !clean.auth_style.is_empty() {
+                    st.hookup_auth_style = clean.auth_style;
+                }
+                st.hookup_env_key = clean.env_key;
+                st.hookup_reasoning_effort = clean.reasoning_effort;
+                return true;
+            }
+            return false;
+        }
+    }
     let p_opt = match cli {
         "claude" => st
             .hookup_prefs_claude
@@ -92,32 +128,120 @@ pub(crate) fn apply_prefs_fallback(st: &mut SettingsState, cli: &str, provider: 
     let Some(p) = p_opt else {
         return false;
     };
-    st.hookup_model = map_nonempty(p, "custom_model", "model");
-    let bu = map_str(p, "base_url");
-    if !bu.is_empty() {
-        st.hookup_base_url = bu.to_string();
+    let mut raw = GenericHookupPrefs {
+        model: map_str(p, "model").to_string(),
+        custom_model: map_str(p, "custom_model").to_string(),
+        base_url: map_str(p, "base_url").to_string(),
+        api_mode: map_str(
+            p,
+            if cli == "codex" {
+                "wire_api"
+            } else {
+                "api_mode"
+            },
+        )
+        .to_string(),
+        auth_style: map_str(p, "auth_style").to_string(),
+        env_key: map_str(p, "env_key").to_string(),
+        reasoning_effort: map_str(p, "reasoning_effort").to_string(),
+        extra: std::collections::BTreeMap::new(),
+    };
+    if let Some(scope) = scope_opt {
+        let region = resolve_plan_region(st, scope);
+        if let Some(sanitized) = validate_and_sanitize_pref(cli, scope, &region, &raw) {
+            raw = sanitized;
+        }
+    }
+    st.hookup_model = if !raw.custom_model.is_empty() {
+        raw.custom_model
+    } else {
+        raw.model
+    };
+    if !raw.base_url.is_empty() {
+        st.hookup_base_url = raw.base_url;
     }
     if cli == "claude" {
         st.hookup_subagent_model = map_nonempty(p, "subagent_custom_model", "subagent_model");
         st.hookup_auto_mode_model = map_nonempty(p, "auto_mode_custom_model", "auto_mode_model");
     } else {
-        let mode_key = if cli == "codex" {
-            "wire_api"
-        } else {
-            "api_mode"
-        };
-        let mode = map_str(p, mode_key);
-        if !mode.is_empty() {
-            st.hookup_api_mode = mode.to_string();
+        if !raw.api_mode.is_empty() {
+            st.hookup_api_mode = raw.api_mode;
         }
-        let auth = map_str(p, "auth_style");
-        if !auth.is_empty() {
-            st.hookup_auth_style = auth.to_string();
+        if !raw.auth_style.is_empty() {
+            st.hookup_auth_style = raw.auth_style;
         }
-        st.hookup_env_key = map_str(p, "env_key").to_string();
-        st.hookup_reasoning_effort = map_str(p, "reasoning_effort").to_string();
+        st.hookup_env_key = raw.env_key;
+        st.hookup_reasoning_effort = raw.reasoning_effort;
     }
     true
+}
+
+/// Atomically reset Hookup fields when switching provider (`is_team = false`, linked mode+URL).
+pub(crate) fn apply_provider_switch_reset(st: &mut SettingsState, new_provider: &str) {
+    st.hookup_plan_is_team = false;
+    st.hookup_plan_scope_override.clear();
+    st.hookup_region_override.clear();
+    st.hookup_probe_auth_result = None;
+    let pref_scope = st
+        .plan_accounts
+        .iter()
+        .find(|a| Some(a.account_id.as_str()) == st.hookup_plan_account_id.as_deref())
+        .map(|a| a.plan_scope.as_str());
+    if let Ok(sw) = reset_for_provider_switch(&st.hookup_cli, new_provider, pref_scope, "") {
+        st.hookup_api_mode = sw.api_mode;
+        st.hookup_auth_style = sw.auth_style;
+        st.hookup_base_url = sw.base_url;
+        st.hookup_model = sw.default_model;
+    }
+}
+
+/// Atomically recompute `api_mode` and `base_url` together when switching CLI/scope/team/mode.
+pub(crate) fn apply_cli_or_mode_reset(
+    st: &mut SettingsState,
+    cli_target: &str,
+    requested_mode: Option<&str>,
+) {
+    st.hookup_probe_auth_result = None;
+    if st.hookup_source_kind == "proxy" {
+        return;
+    }
+    if let Some(scope) = resolve_plan_scope_kind(st) {
+        let region = resolve_plan_region(st, scope);
+        if let Ok(sw) = reset_for_cli_or_mode_change(scope, cli_target, requested_mode, &region) {
+            st.hookup_api_mode = sw.api_mode;
+            st.hookup_auth_style = sw.auth_style;
+            st.hookup_base_url = sw.base_url;
+            if st.hookup_model.trim().is_empty() {
+                st.hookup_model = sw.default_model;
+            }
+        }
+    }
+}
+
+/// Persist one target CLI's non-secret scoped preference without poisoning other CLI slots.
+pub(crate) fn persist_batch_target_pref(
+    st: &mut SettingsState,
+    data_dir: &Path,
+    cli: &str,
+    provider: &str,
+    scope: tpm_core::hookup::matrix::PlanScopeKind,
+    region: &str,
+    pref: &GenericHookupPrefs,
+) -> Result<(), String> {
+    if cli == "claude" || cli == "codex" {
+        return Ok(());
+    }
+    let mut file: HookupPrefsFile =
+        serde_json::from_value(Value::Object(st.hookup_prefs_generic.clone())).unwrap_or_default();
+    let _ = write_scoped_hookup_pref(&mut file, cli, provider, scope, region, pref);
+    if let Ok(Value::Object(map)) = serde_json::to_value(&file) {
+        st.hookup_prefs_generic = map;
+    }
+    write_batch_selection_field(st);
+    save_json_map(
+        &data_dir.join("hookup_prefs.json"),
+        &mut st.hookup_prefs_generic,
+    )
 }
 
 /// Read persisted `batch_selected_clis` (`None` preserves installed-only smart defaults, `D-40`).
@@ -183,7 +307,8 @@ pub fn persist_hookup_prefs(st: &mut SettingsState, data_dir: &Path) -> Result<(
     save_current_hookup_draft(st);
     let prov = st.hookup_provider.clone();
     write_batch_selection_field(st);
-    match st.hookup_cli.as_str() {
+    let active_cli = st.hookup_cli.clone();
+    match active_cli.as_str() {
         "claude" => {
             if let Some(entry) = ensure_sub_obj(&mut st.hookup_prefs_claude, "providers")
                 .and_then(|p| ensure_sub_obj(p, &prov))
@@ -227,17 +352,42 @@ pub fn persist_hookup_prefs(st: &mut SettingsState, data_dir: &Path) -> Result<(
             Ok(())
         }
         cli => {
+            let mut pref = GenericHookupPrefs {
+                model: st.hookup_model.clone(),
+                custom_model: String::new(),
+                base_url: st.hookup_base_url.clone(),
+                api_mode: st.hookup_api_mode.clone(),
+                auth_style: st.hookup_auth_style.clone(),
+                env_key: st.hookup_env_key.clone(),
+                reasoning_effort: st.hookup_reasoning_effort.clone(),
+                extra: std::collections::BTreeMap::new(),
+            };
+            if let Some(scope) = resolve_plan_scope_kind(st) {
+                let region = resolve_plan_region(st, scope);
+                let mut file: HookupPrefsFile =
+                    serde_json::from_value(Value::Object(st.hookup_prefs_generic.clone()))
+                        .unwrap_or_default();
+                if let Ok(clean) =
+                    write_scoped_hookup_pref(&mut file, cli, &prov, scope, &region, &pref)
+                {
+                    pref = clean;
+                }
+                if let Ok(Value::Object(map)) = serde_json::to_value(&file) {
+                    st.hookup_prefs_generic = map;
+                }
+                write_batch_selection_field(st);
+            }
             if let Some(entry) = ensure_sub_obj(&mut st.hookup_prefs_generic, "targets")
                 .and_then(|t| ensure_sub_obj(t, cli))
                 .and_then(|c| ensure_sub_obj(c, &prov))
             {
-                set_str(entry, "model", &st.hookup_model);
+                set_str(entry, "model", &pref.model);
                 set_str(entry, "custom_model", "");
-                set_str(entry, "base_url", &st.hookup_base_url);
-                set_str(entry, "api_mode", &st.hookup_api_mode);
-                set_str(entry, "auth_style", &st.hookup_auth_style);
-                set_str(entry, "env_key", &st.hookup_env_key);
-                set_str(entry, "reasoning_effort", &st.hookup_reasoning_effort);
+                set_str(entry, "base_url", &pref.base_url);
+                set_str(entry, "api_mode", &pref.api_mode);
+                set_str(entry, "auth_style", &pref.auth_style);
+                set_str(entry, "env_key", &pref.env_key);
+                set_str(entry, "reasoning_effort", &pref.reasoning_effort);
             }
             save_json_map(
                 &data_dir.join("hookup_prefs.json"),

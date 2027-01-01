@@ -19,6 +19,8 @@ pub mod signing;
 pub mod volcengine;
 
 #[cfg(test)]
+mod codex_tests;
+#[cfg(test)]
 mod tests;
 
 pub use bailian_client::BailianClient;

@@ -66,6 +66,8 @@ mod gate_r7_island_tests;
 #[cfg(all(test, windows))]
 mod gate_r9_sidebar_tests;
 #[cfg(all(test, windows))]
+mod gate_wave_h1_tests;
+#[cfg(all(test, windows))]
 mod live_hwnd_invariants_tests;
 #[cfg(all(test, windows))]
 mod live_hwnd_tray_tests;
@@ -101,6 +103,8 @@ mod ui_snapshot;
 mod ui_snapshot_scenes;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_extra;
+#[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot_scenes_h1;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r10;
 #[cfg(all(windows, feature = "ui-snapshot"))]

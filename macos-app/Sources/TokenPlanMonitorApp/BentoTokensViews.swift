@@ -25,23 +25,7 @@ struct BentoTokensSection: View {
         {
             return snapshot.tokenModelsByRange[selectedRange]
         }
-        if !snapshot.tokenModelRows.isEmpty { return snapshot.tokenModelRows }
-        return snapshot.models.map { m in
-            TokenModelRowModel(
-                modelKey: m.name,
-                displayName: m.name,
-                brandId: OverviewPage.modelBrandId(in: m.name),
-                sourceId: "local",
-                sourceLabel: "本地",
-                requests: 0,
-                dims: DashboardDimsModel(
-                    input: Int(Double(m.tokens) * 0.16),
-                    output: Int(Double(m.tokens) * 0.06),
-                    cacheRead: Int(Double(m.tokens) * 0.78),
-                    total: m.tokens
-                )
-            )
-        }
+        return snapshot.tokenModelRows
     }
 
     private var costByModel: [String: Double] {
@@ -122,16 +106,38 @@ struct BentoTokensSection: View {
     }
 
     private func kpiGrid(symbol: String, win: WindowKpiSummaryModel?) -> some View {
-        let totalTokens = win?.totalTokens ?? snapshot.tokens.total
-        let cost = win?.cost ?? snapshot.metered?.todayCost ?? "0.00"
-        let hitRate = win?.cacheHitRatePct ?? (snapshot.tokens.total > 0 ? Double(snapshot.tokens.cacheRead) / Double(max(1, snapshot.tokens.input + snapshot.tokens.cacheRead)) * 100 : 0)
-        let activeModels = win?.activeModels ?? activeRows.count
-        let items: [(String, String, Double?, [Double])] = [
-            ("总 Token", TokenFormat.compact(totalTokens), win?.tokensDeltaPct, win?.sparkTokens ?? []),
-            ("估算花费", "\(symbol)\(cost)", win?.costDeltaPct, win?.sparkCost ?? []),
-            ("缓存命中率", String(format: "%.1f%%", hitRate), win?.cacheHitDeltaPct, win?.sparkCacheHit ?? []),
-            ("活跃模型", "\(activeModels)", win?.activeModelsDeltaPct, win?.sparkActivity ?? [])
-        ]
+        let isEmptyHonest = (win == nil && snapshot.tokens.total == 0 && activeRows.isEmpty)
+        let items: [(String, String, Double?, [Double])]
+        if isEmptyHonest {
+            items = [
+                ("总 Token", "—", nil, []),
+                ("估算花费", "—", nil, []),
+                ("缓存命中率", "—", nil, []),
+                ("活跃模型", "—", nil, [])
+            ]
+        } else {
+            let totalTokens = win?.totalTokens ?? snapshot.tokens.total
+            let costStr: String = {
+                if let wCost = win?.cost { return "\(symbol)\(wCost)" }
+                if let mCost = snapshot.metered?.todayCost { return "\(symbol)\(mCost)" }
+                return "—"
+            }()
+            let hitDenom = snapshot.tokens.input + snapshot.tokens.cacheRead
+            let hitStr: String = {
+                if let h = win?.cacheHitRatePct { return String(format: "%.1f%%", h) }
+                if hitDenom > 0 {
+                    return String(format: "%.1f%%", Double(snapshot.tokens.cacheRead) / Double(hitDenom) * 100)
+                }
+                return "—"
+            }()
+            let activeModels = win?.activeModels ?? activeRows.count
+            items = [
+                ("总 Token", TokenFormat.compact(totalTokens), win?.tokensDeltaPct, win?.sparkTokens ?? []),
+                ("估算花费", costStr, win?.costDeltaPct, win?.sparkCost ?? []),
+                ("缓存命中率", hitStr, win?.cacheHitDeltaPct, win?.sparkCacheHit ?? []),
+                ("活跃模型", "\(activeModels)", win?.activeModelsDeltaPct, win?.sparkActivity ?? [])
+            ]
+        }
         let cols = contentWidth >= 700 ? 4 : 2
         return LazyVGrid(
             columns: Array(repeating: GridItem(.flexible(), spacing: BentoLayoutMetrics.gridGap), count: cols),
@@ -200,10 +206,15 @@ struct BentoTokensSection: View {
                 tableHeader(colCount: colCount)
                 Rectangle().fill(palette.seam.color).frame(height: 1)
                 if rows.isEmpty {
-                    Text("当前筛选范围内无 Token 用量记录")
-                        .tpmTextStyle(.t4)
-                        .foregroundStyle(palette.muted.color)
-                        .padding(.vertical, 8)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("暂无真实 Token 分项数据")
+                            .tpmTextStyle(.t4)
+                            .foregroundStyle(palette.textSecondary.color)
+                        Text("完成一次 API 请求或启用本地日志采集后，此处将显示真实的输入、输出与缓存读明细。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.muted.color)
+                    }
+                    .padding(.vertical, 8)
                 } else {
                     ForEach(Array(rows.prefix(12))) { row in
                         let selected = modelFilter == row.modelKey

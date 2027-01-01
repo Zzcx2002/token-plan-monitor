@@ -509,8 +509,9 @@ impl<R: CodexRpcSource> CodexClient<R> {
         }
 
         if !self.session_roots.is_empty() {
-            if let Some((rl, ts)) = read_codex_session_rate_limits_multi(&self.session_roots) {
-                let observed_at = ts.unwrap_or(now);
+            if let Some((rl, Some(observed_at))) =
+                read_codex_session_rate_limits_multi(&self.session_roots)
+            {
                 if let Ok(snap) = parse_codex_rate_limits(&rl, observed_at) {
                     let regressed = self
                         .last_live_queried_at

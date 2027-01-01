@@ -8,8 +8,9 @@
 mod activity_carry;
 pub mod activity_fsm;
 pub mod catalog;
+mod custom_reconcile;
 pub mod detector;
-mod detector_r12b;
+pub(crate) mod detector_r12b;
 mod detector_rules;
 mod detector_tokens;
 pub mod grouping;
@@ -35,6 +36,8 @@ mod install_scan_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_custom_agents;
+#[cfg(test)]
 mod tests_r12b;
 #[cfg(test)]
 mod version_check_tests;
@@ -48,6 +51,7 @@ pub use catalog::{
     catalog_entry_for, format_custom_patterns, parse_custom_patterns, sanitize_detail, sanitize_id,
     AgentCatalogEntry, AGENT_CATALOG, AGENT_CATALOG_V3_EXTRA,
 };
+pub use custom_reconcile::{reconcile_custom_agents_csv, reconcile_incoming_custom_agents};
 pub use detector::{
     candidate_exes_for, candidate_markers_for, match_process, normalize_exe_name,
     split_cmdline_tokens, MatchResult, ProcessActivityTracker, ProcessSample,

@@ -75,6 +75,7 @@ struct CustomAgentConfigModel: Equatable {
     let agentId: String
     let label: String
     let pattern: String
+    var rawDictionaryData: Data? = nil
 }
 
 struct AgentsConfigModel: Equatable {

@@ -215,6 +215,8 @@ pub struct HookupPrefsFile {
     pub schema_version: u32,
     #[serde(default)]
     pub targets: BTreeMap<String, BTreeMap<String, GenericHookupPrefs>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scoped_targets: BTreeMap<String, BTreeMap<String, BTreeMap<String, GenericHookupPrefs>>>,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
 }
@@ -224,6 +226,7 @@ impl Default for HookupPrefsFile {
         Self {
             schema_version: SCHEMA_VERSION,
             targets: BTreeMap::new(),
+            scoped_targets: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
     }

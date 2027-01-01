@@ -142,6 +142,8 @@ pub struct TpmRuntime {
     pub(crate) hookup_state: Mutex<HookupSessionStore>,
     pub(crate) last_agent_scan: Mutex<Option<InstallScanSnapshot>>,
     pub(crate) last_agent_updates: Mutex<Option<AgentUpdateCheckReport>>,
+    #[cfg(target_os = "macos")]
+    pub(crate) instance_lock: Mutex<Option<tpm_core::sys_mac::instance_posix::PosixInstanceLock>>,
 }
 
 impl TpmRuntime {
@@ -166,6 +168,8 @@ impl TpmRuntime {
             hookup_state: Mutex::new(HookupSessionStore::default()),
             last_agent_scan: Mutex::new(None),
             last_agent_updates: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            instance_lock: Mutex::new(None),
         }
     }
 

@@ -2,6 +2,7 @@
 //! `<data_dir>/locks/instance-<scope_hash>.lock`, held until `Drop`.
 
 use std::fs::{self, File, OpenOptions};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
@@ -41,7 +42,9 @@ impl PosixInstanceLock {
             .write(true)
             .create(true)
             .truncate(false)
+            .mode(0o600)
             .open(&path)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
         let fd = file.as_raw_fd();
         // SAFETY: `fd` is a valid open file descriptor owned by `file`; flock does not retain
         // ownership past the call and is released automatically when the descriptor closes.
@@ -97,6 +100,10 @@ mod tests {
         let first = PosixInstanceLock::try_acquire(&dir)?
             .ok_or_else(|| CoreError::Instance("expected first lock acquisition".to_string()))?;
         assert!(first.path().exists());
+        assert_eq!(
+            fs::metadata(first.path())?.permissions().mode() & 0o777,
+            0o600
+        );
         assert!(PosixInstanceLock::try_acquire(&dir)?.is_none());
         drop(first);
         let second = PosixInstanceLock::try_acquire(&dir)?

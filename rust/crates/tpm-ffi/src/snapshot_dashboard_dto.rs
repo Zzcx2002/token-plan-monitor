@@ -80,7 +80,7 @@ struct DashboardTokenDimsDto {
 impl From<TokenDims> for DashboardTokenDimsDto {
     fn from(d: TokenDims) -> Self {
         Self {
-            input: d.input,
+            input: d.input.saturating_add(d.cache_write),
             output: d.total_output(),
             cache_read: d.cache_read,
             total: d.total(),
@@ -445,7 +445,7 @@ fn metered_history_point_json(p: &MeteredHistoryPoint) -> Value {
         "tokens": p.dims.total(),
         "cache_rate_pct": finite_f64(p.cache_rate_pct),
         "dims": {
-            "input": p.dims.input,
+            "input": p.dims.input.saturating_add(p.dims.cache_write),
             "output": p.dims.total_output(),
             "cache_read": p.dims.cache_read,
         },
@@ -515,7 +515,7 @@ pub(crate) fn m3_json(m3: &M3ViewData) -> Value {
             "recent_epoch": m.recent_epoch,
             "active_live": m.active_live,
             "dims": {
-                "input": m.dims.input,
+                "input": m.dims.input.saturating_add(m.dims.cache_write),
                 "output": m.dims.total_output(),
                 "cache_read": m.dims.cache_read,
                 "total": m.dims.total(),
@@ -529,7 +529,7 @@ pub(crate) fn m3_json(m3: &M3ViewData) -> Value {
             let dto = SparklineBucketDto {
                 label: &b.label,
                 dims: json!({
-                    "input": b.dims.input,
+                    "input": b.dims.input.saturating_add(b.dims.cache_write),
                     "output": b.dims.total_output(),
                     "cache_read": b.dims.cache_read,
                 }),
