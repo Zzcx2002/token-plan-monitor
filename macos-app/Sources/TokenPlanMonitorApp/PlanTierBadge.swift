@@ -37,14 +37,14 @@ enum PlanTierClassifier {
             .split(whereSeparator: { $0.isWhitespace })
             .joined(separator: " ")
         let bounded = String(collapsed.prefix(16))
-        if bounded.isEmpty || bounded == "_" || bounded.contains("\u{2192}") {
+        if bounded.isEmpty || bounded.contains("_") || bounded.contains("\u{2192}") {
             return nil
         }
         return canonicalToken(bounded) ?? bounded
     }
 
-    /// Gate 0: hide missing-source `volcengine` Coding Plan and headless `antigravity`
-    /// unless the user explicitly provided `plan_tier_override` (`source == "user"`).
+    /// Gate 0 (`D4-P2-11`): route `volcengine` Coding Plan suppression on `plan_scope` first,
+    /// falling back to plan name only when `plan_scope` is absent.
     static func visibleTier(for account: AccountSnapshot) -> String? {
         let tier = (account.planTier ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !tier.isEmpty else { return nil }
@@ -53,8 +53,14 @@ enum PlanTierClassifier {
             return sanitizeOverride(tier) ?? tier
         }
         let provider = account.provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let nameLower = (account.planName ?? account.name).lowercased()
-        if provider == "volcengine" && nameLower.contains("coding") && source == "parsed" {
+        let scope = (account.planScope ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isVolcCodingScope: Bool = {
+            if !scope.isEmpty {
+                return scope == "coding_plan" || scope == "coding_plan_team"
+            }
+            return (account.planName ?? account.name).lowercased().contains("coding")
+        }()
+        if provider == "volcengine" && isVolcCodingScope && source == "parsed" {
             return nil
         }
         if provider == "antigravity" && source.isEmpty {

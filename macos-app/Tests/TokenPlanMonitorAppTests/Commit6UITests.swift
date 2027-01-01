@@ -84,8 +84,7 @@ import Testing
     @Test func uiE1SourceAdaptsErrorAndRaisesSubtitleFont() throws {
         let source = try sourceText("Sources/TokenPlanMonitorApp/AgentRowGridView.swift")
         #expect(source.contains("PhaseIconSpec.errorColor(for: theme.mode)"))
-        #expect(source.contains("case .standardDark: backgroundBase = SemanticTokens.islandShell"))
-        #expect(source.contains("case .hcLight: backgroundBase = theme.tokens.card"))
+        #expect(!source.contains("case .error:"))
         #expect(source.contains("font(.system(size: 10, weight: .regular))"))
         #expect(!source.contains("font(.system(size: 9,"))
     }

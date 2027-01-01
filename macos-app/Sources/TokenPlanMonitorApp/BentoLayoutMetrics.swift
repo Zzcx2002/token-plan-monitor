@@ -12,7 +12,7 @@ enum BentoLayoutMetrics {
     static let settingsHookupMaxWidth: CGFloat = 880
     static let gridGap: CGFloat = 12
     static let collapsedRailWidth: CGFloat = 56
-    static let heroCardHeight: CGFloat = 176
+    static let heroCardHeight: CGFloat = 206
 
     static func canUseBento(density: DashboardDensityKind, contentWidth: CGFloat) -> Bool {
         density == .bento && contentWidth >= minContentWidth
@@ -260,12 +260,13 @@ struct SchemeACard<Content: View>: View {
     let palette: SchemeAPalette
     var padding: CGFloat = 14
     var cornerRadius: CGFloat = 12
+    var fillHeight: Bool = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         content()
             .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: fillHeight ? .infinity : nil, alignment: fillHeight ? .topLeading : .leading)
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(palette.card.color)

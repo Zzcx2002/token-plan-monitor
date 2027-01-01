@@ -39,7 +39,7 @@ enum CompactDetailsMetrics {
 
 struct CompactDetailsView: View {
     let snapshot: DashboardSnapshot
-    var forceStale: Bool = true
+    var forceStale: Bool = false
     @TPMTheme private var theme
 
     private var windows: [QuotaWindowModel] {

@@ -65,6 +65,7 @@ final class SettingsAgentsStore: ObservableObject {
     @Published var isScanning: Bool = false
     @Published var isCheckingUpdates: Bool = false
     @Published var pendingConfirmSpec: HookInstallConfirmSpec? = nil
+    @Published var pendingUninstallSpec: HookInstallConfirmSpec? = nil
     @Published private(set) var updateCheckCallCount: Int = 0
     @Published private(set) var lastUpdateCheckForceRefresh: Bool? = nil
 
@@ -153,14 +154,22 @@ final class SettingsAgentsStore: ObservableObject {
         guard !targets.isEmpty else { return nil }
         let labels = targets.map { AgentCatalogRegistry.displayLabel(for: $0) }
         return HookInstallConfirmSpec(
-            title: "安装 \(targets.count) 个 L1 Hook？",
+            title: "安装 \(targets.count) 个状态 Hook？",
             body: "将为以下已检测 Agent 原子写入状态 Hook（自动备份 .bak 并支持失败回滚，不修改模型端点）：\n\(labels.joined(separator: "、"))",
             targets: targets
         )
     }
 
+    func makeClaudeUninstallConfirmSpec() -> HookInstallConfirmSpec {
+        HookInstallConfirmSpec(
+            title: "移除 Claude Code 状态 Hook？",
+            body: "将从本地配置中移除由 Token Plan Monitor 写入的状态 Hook（自动备份 .bak，不影响模型端点）。",
+            targets: ["claude_code"]
+        )
+    }
+
     func step2FooterLabel() -> String {
-        "一键带入 9-CLI 接入 (\(detectedHookupClis().count))"
+        "一键带入 CLI 接入 (\(detectedHookupClis().count))"
     }
 
     func installedVersionsMap() -> [String: String] {
@@ -219,7 +228,7 @@ final class SettingsAgentsStore: ObservableObject {
         let targets = pendingHookInstallTargets()
         pendingConfirmSpec = nil
         guard !targets.isEmpty else {
-            statusFeedback = "没有待安装的 L1 Hook。"
+            statusFeedback = "没有待安装的状态 Hook。"
             statusFeedbackIsError = false
             return false
         }
@@ -234,7 +243,7 @@ final class SettingsAgentsStore: ObservableObject {
             confirmedHookInstall: true,
             homeOverride: homeOverride
         ) else {
-            statusFeedback = "安装 L1 Hook 失败，已执行回滚。"
+            statusFeedback = "安装状态 Hook 失败，已执行回滚。"
             statusFeedbackIsError = true
             return false
         }
@@ -243,7 +252,7 @@ final class SettingsAgentsStore: ObservableObject {
                 enabledAgents.insert(id)
             }
             let count = res.hookReport?.installedAgents.count ?? res.enabledAgents.count
-            statusFeedback = "已原子安装 \(count) 个 L1 Hook。"
+            statusFeedback = "已原子安装 \(count) 个状态 Hook。"
             statusFeedbackIsError = false
             return true
         }
@@ -252,7 +261,38 @@ final class SettingsAgentsStore: ObservableObject {
         return false
     }
 
-    func sanitizeErrorZh(_ raw: String?, fallback: String = "安装 L1 Hook 失败，已执行回滚。") -> String {
+    @discardableResult
+    func applyConfirmedUninstallClaudeHook(homeOverride: String? = nil) -> Bool {
+        pendingUninstallSpec = nil
+        guard let runtime else {
+            statusFeedback = "当前为只读模式，未执行移除。"
+            statusFeedbackIsError = true
+            return false
+        }
+        guard let res = runtime.uninstallAgentHooks(
+            agentIds: ["claude_code"],
+            confirmed: true,
+            homeOverride: homeOverride
+        ) else {
+            statusFeedback = "移除 Claude Code 状态 Hook 失败。"
+            statusFeedbackIsError = true
+            return false
+        }
+        if res.ok, res.uninstallHookReport?.succeeded != false {
+            statusFeedback = "已移除 Claude Code 状态 Hook。"
+            statusFeedbackIsError = false
+            scanInstalled(homeOverride: homeOverride)
+            return true
+        }
+        statusFeedback = sanitizeErrorZh(
+            res.uninstallHookReport?.errorZh ?? res.errorZh,
+            fallback: "移除 Claude Code 状态 Hook 失败。"
+        )
+        statusFeedbackIsError = true
+        return false
+    }
+
+    func sanitizeErrorZh(_ raw: String?, fallback: String = "安装状态 Hook 失败，已执行回滚。") -> String {
         guard let raw, !raw.isEmpty else { return fallback }
         let lower = raw.lowercased()
         let rawMarkers = [

@@ -188,7 +188,7 @@ enum IslandCompactMetrics {
 
 /// Dynamic geometry calculator for State 3 (`.expanded`, `368 pt` wide).
 enum IslandExpandedMetrics {
-    static let width: CGFloat = 368.0
+    static let width: CGFloat = IslandGridMetrics.expandedWidth
     static let outerPadH: CGFloat = 10.0
     static let rowPadH: CGFloat = 6.0
     static let headerHeight: CGFloat = 24.0
@@ -198,7 +198,7 @@ enum IslandExpandedMetrics {
     static let childRowHeight: CGFloat = 26.0
     static let rowGap: CGFloat = 4.0
     static let overflowStripHeight: CGFloat = 20.0
-    static let footerHeight: CGFloat = 28.0
+    static let footerHeight: CGFloat = 46.0
     static let bottomPadding: CGFloat = 12.0
     static let notchedBottomRadius: CGFloat = 20.0
     static let nonNotchedCornerRadius: CGFloat = 18.0
@@ -210,9 +210,9 @@ enum IslandExpandedMetrics {
 
     static func maxHeight(hasNotch: Bool, notchHeight: CGFloat) -> CGFloat {
         if hasNotch {
-            return min(256.0, topContentInset(hasNotch: true, notchHeight: notchHeight) + 218.0)
+            return min(274.0, topContentInset(hasNotch: true, notchHeight: notchHeight) + 236.0)
         }
-        return 230.0
+        return 248.0
     }
 
     static func flattenedRows(from snapshot: DashboardSnapshot) -> [IslandExpandedRowItem] {

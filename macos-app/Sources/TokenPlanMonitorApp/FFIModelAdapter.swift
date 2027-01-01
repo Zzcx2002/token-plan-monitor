@@ -9,8 +9,19 @@ enum FFIModelAdapter {
               let obj = root as? [String: Any]
         else { return nil }
 
+        let configuredAccounts = obj["config_accounts"] as? [[String: Any]] ?? []
+        let scopeByAccountId: [String: String] = Dictionary(
+            configuredAccounts.compactMap { entry in
+                guard let id = entry["account_id"] as? String,
+                      let scope = entry["plan_scope"] as? String, !scope.isEmpty
+                else { return nil }
+                return (id, scope)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
         let accountsArray = obj["accounts"] as? [[String: Any]] ?? []
         let accounts: [AccountSnapshot] = accountsArray.enumerated().map { index, item in
+            let accId = (item["id"] as? String) ?? "account-\(index)"
             let windows = (item["windows"] as? [[String: Any]] ?? []).enumerated().map { wIndex, w in
                 let used = (w["used_percent"] as? Double) ?? 0
                 let remaining = max(0, min(100, 100 - used))
@@ -39,7 +50,7 @@ enum FFIModelAdapter {
             let suffix = item["vault_masked_suffix"] as? String
             let akSuffix = item["vault_ak_masked_suffix"] as? String
             return AccountSnapshot(
-                id: (item["id"] as? String) ?? "account-\(index)",
+                id: accId,
                 name: (item["name"] as? String) ?? "套餐",
                 brandId: (item["brand_id"] as? String) ?? "volcengine",
                 provider: (item["brand_id"] as? String) ?? "volcengine",
@@ -54,7 +65,8 @@ enum FFIModelAdapter {
                 vaultErrorZh: item["vault_error_zh"] as? String,
                 planName: item["plan_name"] as? String,
                 planTier: item["plan_tier"] as? String,
-                planTierSource: item["plan_tier_source"] as? String
+                planTierSource: item["plan_tier_source"] as? String,
+                planScope: (item["plan_scope"] as? String) ?? scopeByAccountId[accId]
             )
         }
 
@@ -125,7 +137,13 @@ enum FFIModelAdapter {
             }
         }
 
-        let configuredAccounts = obj["config_accounts"] as? [[String: Any]] ?? []
+        let meteredModelsRaw = m3["metered_models"] as? [[String: Any]] ?? []
+        let meteredModels: [ModelShare] = meteredModelsRaw.compactMap { row in
+            guard let name = row["display_name"] as? String ?? row["model_key"] as? String else { return nil }
+            let total = (row["tokens"] as? Int) ?? 0
+            let pct = FFIDashboardAdapter.finiteDouble(row["share_pct"]) ?? 0
+            return ModelShare(name: name, share: pct / 100.0, tokens: total)
+        }
         let planName = accounts.first?.name
             ?? (configuredAccounts.first?["label"] as? String)
             ?? "Agent Plan"
@@ -159,6 +177,8 @@ enum FFIModelAdapter {
             try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys])
         }
         let parsedDashboard = FFIDashboardAdapter.parseDashboard(m3["dashboard"] as? [String: Any])
+        let todayCacheHitRatePct = parsedDashboard?.windows.first?.cacheHitRatePct
+            ?? (tokens.total > 0 ? tokens.cacheHitRatePct : nil)
         let appearancePalette: DashboardPaletteKind = {
             if let raw = appearance["color_palette"] as? String, !raw.isEmpty {
                 return DashboardPaletteKind(raw: raw)
@@ -196,6 +216,8 @@ enum FFIModelAdapter {
             history: history,
             agents: topAgents,
             models: models,
+            meteredModels: meteredModels,
+            todayCacheHitRatePct: todayCacheHitRatePct,
             accounts: accounts,
             agentGroups: agentGroups,
             staleHint: staleHint,

@@ -31,6 +31,35 @@ struct IslandNotchDormantView: View {
     }
 }
 
+/// Open-top notch border shape (`HIG-30`): strokes strictly left, bottom, and right edges at `y=0`.
+struct OpenTopNotchBorderShape: Shape {
+    let bottomRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let r = max(0, min(bottomRadius, min(rect.width * 0.5, rect.height)))
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - r))
+        p.addArc(
+            center: CGPoint(x: rect.minX + r, y: rect.maxY - r),
+            radius: r,
+            startAngle: .degrees(180),
+            endAngle: .degrees(90),
+            clockwise: true
+        )
+        p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.maxY))
+        p.addArc(
+            center: CGPoint(x: rect.maxX - r, y: rect.maxY - r),
+            radius: r,
+            startAngle: .degrees(90),
+            endAngle: .degrees(0),
+            clockwise: true
+        )
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        return p
+    }
+}
+
 /// State 2 (`.compact`): symmetric left/right wings flanking the hardware notch (`48..68 pt`).
 struct IslandNotchCompactView: View {
     let snapshot: DashboardSnapshot
@@ -88,7 +117,10 @@ struct IslandNotchCompactView: View {
         .background(
             shape
                 .fill(SemanticTokens.islandShell.color)
-                .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
+                .overlay(
+                    OpenTopNotchBorderShape(bottomRadius: IslandCompactMetrics.compactBottomRadius)
+                        .stroke(borderColor, lineWidth: borderWidth)
+                )
         )
         .contentShape(Rectangle())
         .accessibilityAddTraits(.isButton)
@@ -109,10 +141,12 @@ struct IslandNotchCompactView: View {
         height: CGFloat
     ) -> some View {
         let staticPhase = forceStaticPhases || pres.isWaitingOnly || motionReduced
-        return HStack(spacing: 5) {
+        let hasExtra = pres.extraCount > 0 && width >= 62
+        let iconSize: CGFloat = hasExtra ? 14 : 16
+        return HStack(spacing: hasExtra ? 3 : 5) {
             PhaseAnimatedIndicatorView(
                 phase: pres.phase,
-                size: 9.5,
+                size: 9.0,
                 mode: .standardDark,
                 compact: true,
                 reduceMotion: staticPhase,
@@ -122,17 +156,17 @@ struct IslandNotchCompactView: View {
                !IslandTitleFormatter.hasBrandIconPNG(brandId: lead.brandId)
             {
                 Image(systemName: "globe")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: iconSize - 2, weight: .medium))
                     .foregroundStyle(RGBA(hex: "#9AA3B5").color)
             } else {
                 BrandIconView(
                     id: pres.leadAgent?.brandId ?? "orca",
-                    size: 16,
+                    size: iconSize,
                     theme: islandTheme,
                     island: true
                 )
             }
-            if pres.extraCount > 0 && width >= 64 {
+            if hasExtra {
                 Text("+\(pres.extraCount)")
                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
                     .foregroundStyle(RGBA(hex: "#CBD5E1").color)
@@ -140,9 +174,10 @@ struct IslandNotchCompactView: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
         }
-        .padding(.leading, IslandCompactMetrics.padLeading)
-        .padding(.trailing, IslandCompactMetrics.notchGap)
+        .padding(.leading, hasExtra ? 6 : IslandCompactMetrics.padLeading)
+        .padding(.trailing, hasExtra ? 4 : IslandCompactMetrics.notchGap)
         .frame(width: width, height: height, alignment: .leading)
+        .clipped()
     }
 
     private func rightWing(
@@ -152,16 +187,6 @@ struct IslandNotchCompactView: View {
         height: CGFloat
     ) -> some View {
         HStack(spacing: 4) {
-            if pres.isWaitingOnly {
-                PhaseIndicatorView(
-                    kind: .waitingDots,
-                    size: 9.0,
-                    u: 0,
-                    isDark: true,
-                    themeMode: .standardDark,
-                    staticOnly: true
-                )
-            }
             Text(pres.rightLabel)
                 .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                 .foregroundStyle(labelColor)

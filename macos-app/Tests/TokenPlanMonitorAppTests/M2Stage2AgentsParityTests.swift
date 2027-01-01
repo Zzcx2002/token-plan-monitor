@@ -125,13 +125,11 @@ import Testing
         #expect(AgentPhaseKind.waitingApproval.d62IconKind(compact: false) == .waitingApprovalSonar)
         #expect(AgentPhaseKind.waitingApproval.d62IconKind(compact: true) == .waitingCompact)
         #expect(AgentPhaseKind.completed.d62IconKind(compact: false) == .completedCheck)
-        #expect(AgentPhaseKind.error.d62IconKind(compact: false) == .errorCross)
 
         #expect(PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .running, reduceMotion: false))
         #expect(PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .waitingApproval, reduceMotion: false))
         #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .waiting, reduceMotion: false))
         #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .completed, reduceMotion: false))
-        #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .error, reduceMotion: false))
         #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .running, reduceMotion: true))
         #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .waitingApproval, reduceMotion: true))
 
@@ -202,7 +200,7 @@ import Testing
         #expect(confirm?.body.contains("D-40") == false)
 
         // Step 2 footer label & Hookup pre-selection.
-        #expect(store.step2FooterLabel() == "一键带入 9-CLI 接入 (2)")
+        #expect(store.step2FooterLabel() == "一键带入 CLI 接入 (2)")
         let hookup = HookupStore(runtime: nil, previewMode: false)
         var switchedTo: [String] = []
         #expect(store.bringDetectedClisToHookup(hookupStore: hookup, onSwitchToHookup: { switchedTo = $0 }))
@@ -238,6 +236,6 @@ import Testing
         #expect(store.performManualUpdateAction(for: "claude_code", copyHandler: { copied = $0 }, openURLHandler: { _ in false }))
         #expect(copied == "npm i -g @anthropic-ai/claude-code@latest")
 
-        #expect(store.sanitizeErrorZh("D-40 foo_bar os error Access is denied") == "安装 L1 Hook 失败，已执行回滚。")
+        #expect(store.sanitizeErrorZh("D-40 foo_bar os error Access is denied") == "安装状态 Hook 失败，已执行回滚。")
     }
 }

@@ -39,22 +39,7 @@ enum AppActivationPolicy {
             if !window.isVisible {
                 window.orderFront(nil)
             }
-            if let previewH2Index = CommandLine.arguments.firstIndex(of: "--export-previews-h2") {
-            let outputPath = CommandLine.arguments.count > previewH2Index + 1
-                ? CommandLine.arguments[previewH2Index + 1]
-                : "/tmp/tpm_h2_preview"
-            do {
-                try PreviewExporterH2.exportAll(
-                    to: URL(fileURLWithPath: outputPath, isDirectory: true)
-                )
-                print("PREVIEW_H2_EXPORT_OK \(outputPath)")
-                exit(0)
-            } catch {
-                fputs("PREVIEW_H2_EXPORT_FAILED \(error)\n", stderr)
-                exit(1)
-            }
-        }
-        return false
+            return false
         }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -257,6 +242,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 exit(0)
             } catch {
                 fputs("PREVIEW_H2_EXPORT_FAILED \(error)\n", stderr)
+                exit(1)
+            }
+        }
+        if let previewH3Index = CommandLine.arguments.firstIndex(of: "--export-previews-h3") {
+            let outputPath: String = {
+                if let outIdx = CommandLine.arguments.firstIndex(of: "--out"),
+                   CommandLine.arguments.count > outIdx + 1
+                {
+                    return CommandLine.arguments[outIdx + 1]
+                }
+                if CommandLine.arguments.count > previewH3Index + 1,
+                   !CommandLine.arguments[previewH3Index + 1].hasPrefix("--")
+                {
+                    return CommandLine.arguments[previewH3Index + 1]
+                }
+                return "/tmp/tpm_h3_preview"
+            }()
+            do {
+                try PreviewExporterH3.exportAll(
+                    to: URL(fileURLWithPath: outputPath, isDirectory: true)
+                )
+                print("PREVIEW_H3_EXPORT_OK \(outputPath)")
+                exit(0)
+            } catch {
+                fputs("PREVIEW_H3_EXPORT_FAILED \(error)\n", stderr)
                 exit(1)
             }
         }

@@ -65,13 +65,13 @@ struct TokensPage: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(category.title)
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(theme.tokens.sub.color)
+                                .foregroundStyle(palette.muted.color)
                             Text(TokenFormat.compact(category.value(in: snapshot.tokens)))
                                 .font(.system(size: 18, weight: .bold).monospacedDigit())
-                                .foregroundStyle(theme.tokens.text.color)
+                                .foregroundStyle(palette.text.color)
                             Text("占比 \(Int((Double(category.value(in: snapshot.tokens)) / Double(totalTokens) * 100).rounded()))%")
                                 .font(.system(size: 10, weight: .medium).monospacedDigit())
-                                .foregroundStyle(theme.tokens.sub.color)
+                                .foregroundStyle(palette.muted.color)
                         }
                     }
                 }
@@ -80,7 +80,7 @@ struct TokensPage: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("模型用量构成")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(theme.tokens.text.color)
+                        .foregroundStyle(palette.text.color)
                     ForEach(snapshot.models) { model in
                         HStack(spacing: 8) {
                             BrandIconView(
@@ -90,14 +90,14 @@ struct TokensPage: View {
                             )
                             Text(model.name)
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(theme.tokens.text.color)
+                                .foregroundStyle(palette.text.color)
                             Spacer(minLength: 4)
                             Text(TokenFormat.compact(model.tokens))
                                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(theme.tokens.text.color)
+                                .foregroundStyle(palette.text.color)
                             Text("\(Int((model.share * 100).rounded()))%")
                                 .font(.system(size: 11, weight: .medium).monospacedDigit())
-                                .foregroundStyle(theme.tokens.sub.color)
+                                .foregroundStyle(palette.muted.color)
                         }
                     }
                 }
@@ -106,7 +106,7 @@ struct TokensPage: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("三日用量明细")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(theme.tokens.text.color)
+                        .foregroundStyle(palette.text.color)
                     WellContainer(theme: theme, padding: 0) {
                         VStack(spacing: 0) {
                             let recent = Array(snapshot.history.suffix(3))
@@ -114,22 +114,22 @@ struct TokensPage: View {
                                 HStack {
                                     Text(point.label)
                                         .font(.system(size: 11, weight: .medium).monospacedDigit())
-                                        .foregroundStyle(theme.tokens.text.color)
+                                        .foregroundStyle(palette.text.color)
                                     Spacer()
                                     Text("输入 \(TokenFormat.compact(point.input))")
                                         .font(.system(size: 11).monospacedDigit())
-                                        .foregroundStyle(theme.tokens.sub.color)
+                                        .foregroundStyle(palette.muted.color)
                                     Text("输出 \(TokenFormat.compact(point.output))")
                                         .font(.system(size: 11).monospacedDigit())
-                                        .foregroundStyle(theme.tokens.sub.color)
+                                        .foregroundStyle(palette.muted.color)
                                     Text("缓存读 \(TokenFormat.compact(point.cacheRead))")
                                         .font(.system(size: 11).monospacedDigit())
-                                        .foregroundStyle(theme.tokens.sub.color)
+                                        .foregroundStyle(palette.muted.color)
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 9)
                                 if idx < recent.count - 1 {
-                                    Divider().overlay(theme.tokens.wellBorder.color.opacity(0.3))
+                                    Divider().overlay(palette.border.color.opacity(0.45))
                                 }
                             }
                         }
@@ -145,11 +145,11 @@ struct TokensPage: View {
                 HStack {
                     Text("Token 构成")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(theme.tokens.text.color)
+                        .foregroundStyle(palette.text.color)
                     Spacer()
                     Text("仅输入 / 输出 / 缓存读三类")
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(theme.tokens.sub.color)
+                        .foregroundStyle(palette.muted.color)
                 }
                 GeometryReader { geo in
                     let avail = max(0, geo.size.width - 4)
@@ -158,13 +158,13 @@ struct TokensPage: View {
                     let cacheW = max(2, avail - inputW - outputW)
                     HStack(spacing: 2) {
                         RoundedRectangle(cornerRadius: 3)
-                            .fill(theme.tokens.buttonFill.color)
+                            .fill(palette.buttonFill.color)
                             .frame(width: max(2, inputW))
                         RoundedRectangle(cornerRadius: 3)
-                            .fill(theme.tokens.accentNonText.color)
+                            .fill(palette.accent.color)
                             .frame(width: max(2, outputW))
                         RoundedRectangle(cornerRadius: 3)
-                            .fill(theme.tokens.link.color.opacity(0.65))
+                            .fill(palette.accentLink.color.opacity(0.65))
                             .frame(width: cacheW)
                     }
                 }
@@ -173,7 +173,7 @@ struct TokensPage: View {
                     ForEach(TokenCategory.allCases) { category in
                         Text("\(category.title) \(TokenFormat.compact(category.value(in: snapshot.tokens)))")
                             .font(.system(size: 10, weight: .medium).monospacedDigit())
-                            .foregroundStyle(theme.tokens.sub.color)
+                            .foregroundStyle(palette.muted.color)
                         if category != TokenCategory.allCases.last {
                             Spacer(minLength: 0)
                         }

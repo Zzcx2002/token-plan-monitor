@@ -302,7 +302,7 @@ enum VaultUXTokens {
         case .standardLight:
             return RevealToggleTokens(
                 text: RGBA(hex: "#0055C4"),
-                background: RGBA(hex: "#F5F6F9"),
+                background: RGBA(hex: "#EAEEF5"),
                 disabledText: RGBA(hex: "#5A6272")
             )
         case .standardDark:
@@ -314,7 +314,7 @@ enum VaultUXTokens {
         case .hcLight:
             return RevealToggleTokens(
                 text: RGBA(hex: "#083EA0"),
-                background: RGBA(hex: "#F0F1F5"),
+                background: RGBA(hex: "#E2E4EB"),
                 disabledText: RGBA(hex: "#353840")
             )
         case .hcDark:
@@ -353,7 +353,7 @@ enum R10CTokens {
         case .standardLight:
             return StatusPillStyle(
                 foreground: RGBA(hex: "#474D59"),
-                backgroundBase: RGBA(hex: "#F5F6F9"),
+                backgroundBase: RGBA(hex: "#EAEEF5"),
                 backgroundTint: .clear,
                 hasBorder: false
             )
@@ -367,7 +367,7 @@ enum R10CTokens {
         case .hcLight:
             return StatusPillStyle(
                 foreground: RGBA(hex: "#353840"),
-                backgroundBase: RGBA(hex: "#F0F1F5"),
+                backgroundBase: RGBA(hex: "#E2E4EB"),
                 backgroundTint: .clear,
                 hasBorder: true
             )

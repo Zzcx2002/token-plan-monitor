@@ -41,19 +41,21 @@ struct CardContainer<Content: View>: View {
     let theme: ResolvedTheme
     var padding: CGFloat = 14
     @ViewBuilder let content: () -> Content
+    @Environment(\.tpmPaletteId) private var paletteId
 
     var body: some View {
+        let palette = SchemeAPalette.resolve(selected: paletteId, theme: theme)
         content()
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(theme.tokens.card.color)
+                    .fill(palette.card.color)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(
-                        theme.tokens.cardBorder.color,
+                        (palette.hcBorder ?? palette.cardOuterBorder).color,
                         lineWidth: DesignTokens.cardBorderWidth
                     )
             )
@@ -147,12 +149,14 @@ private struct PrimaryButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let theme: ResolvedTheme
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.tpmPaletteId) private var paletteId
 
     var body: some View {
-        let fg = isEnabled ? theme.tokens.buttonText.color : theme.tokens.sub.color
+        let palette = SchemeAPalette.resolve(selected: paletteId, theme: theme)
+        let fg = isEnabled ? palette.buttonText.color : palette.muted.color
         let bg = isEnabled
-            ? theme.tokens.buttonFill.color.opacity(configuration.isPressed ? 0.82 : 1.0)
-            : theme.tokens.well.color
+            ? palette.buttonFill.color.opacity(configuration.isPressed ? 0.82 : 1.0)
+            : palette.wellInset.color
         configuration.label
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(fg)
@@ -563,14 +567,16 @@ private struct SecondaryButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let theme: ResolvedTheme
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.tpmPaletteId) private var paletteId
 
     var body: some View {
-        let fg = isEnabled ? theme.tokens.text.color : theme.tokens.sub.color
+        let palette = SchemeAPalette.resolve(selected: paletteId, theme: theme)
+        let fg = isEnabled ? palette.text.color : palette.muted.color
         let bg = isEnabled
-            ? theme.tokens.card.color.opacity(configuration.isPressed ? 0.75 : 1.0)
-            : theme.tokens.well.color
+            ? palette.card.color.opacity(configuration.isPressed ? 0.75 : 1.0)
+            : palette.wellInset.color
         let border = isEnabled
-            ? theme.tokens.wellBorder.color
+            ? (palette.hcBorder ?? palette.border).color
             : theme.tokens.progressTrack.color
         configuration.label
             .font(.system(size: 12, weight: .semibold))

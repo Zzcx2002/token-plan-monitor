@@ -52,7 +52,7 @@ enum MainWindowMetrics {
     static let minWidth: CGFloat = 640
     static let minHeight: CGFloat = 520
     static let dashboardMaxWidth: CGFloat = 1440
-    static let hookupMaxWidth: CGFloat = 1040
+    static let hookupMaxWidth: CGFloat = 1080
     static let toolbarHeight: CGFloat = 52
 }
 
@@ -490,7 +490,7 @@ struct ToolbarStripView: View {
                 )
                 .help(snapshot.staleDetail)
             }
-            Text("版本 0.4.0")
+            Text(AppVersionInfo.versionLabel)
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
                 .foregroundStyle(theme.tokens.sub.color)
         }
@@ -509,7 +509,7 @@ struct ToolbarStripView: View {
                 .overlay(alignment: .bottom) {
                     Rectangle()
                         .fill((GlassSurfaceHelper.reduceTransparencyBorder(for: theme.mode) ?? theme.tokens.cardBorder).color)
-                        .frame(height: 1)
+                        .frame(height: theme.isHighContrast ? 1 : 0.5)
                 }
         } else if GlassSurfaceHelper.liquidGlassRuntimeAvailable {
             content
@@ -517,13 +517,18 @@ struct ToolbarStripView: View {
                 .overlay(alignment: .bottom) {
                     Rectangle()
                         .fill(theme.tokens.cardBorder.color.opacity(0.6))
-                        .frame(height: 1)
+                        .frame(height: theme.isHighContrast ? 1 : 0.5)
                 }
         } else {
             content
                 .background(
                     GlassSurfaceBackdrop(kind: .toolbar, cornerRadius: 0, theme: theme)
                 )
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(theme.tokens.cardBorder.color.opacity(theme.isHighContrast ? 1.0 : 0.55))
+                        .frame(height: theme.isHighContrast ? 1 : 0.5)
+                }
         }
     }
 }

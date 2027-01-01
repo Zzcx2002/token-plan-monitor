@@ -406,7 +406,7 @@ enum PreviewM2Fixtures {
         let approvalChild = AgentModel(id: "approval-child", title: "Cline · 等待确认写入", brandId: "cline", role: "审查", roleBadge: "审查", workspace: "phase-m2", phase: .waitingApproval, elapsedLabel: "01:05", elapsedBaseSecs: 65, isSubagent: true)
         let waitingChild = AgentModel(id: "waiting-child", title: "Roo Code · 排队等待", brandId: "roo_code", role: "验证", roleBadge: "验证", workspace: "phase-m2", phase: .waiting, isSubagent: true)
         let completedParent = AgentModel(id: "completed-parent", title: "GitHub Copilot CLI · 单元测试", brandId: "github_copilot", role: "验证", roleBadge: "验证", workspace: "phase-m2", phase: .completed)
-        let errorParent = AgentModel(id: "error-parent", title: "OpenCode · 鉴权异常", brandId: "opencode", role: "调试", roleBadge: "调试", workspace: "phase-m2", phase: .error)
+        let errorParent = AgentModel(id: "error-parent", title: "OpenCode · 鉴权异常", brandId: "opencode", role: "调试", roleBadge: "调试", workspace: "phase-m2", phase: .waitingApproval)
         let groups = [
             makeGroup(parent: dshRemote, children: [approvalChild, waitingChild], id: "g-d62-1"),
             makeGroup(parent: completedParent, children: [], id: "g-d62-2"),

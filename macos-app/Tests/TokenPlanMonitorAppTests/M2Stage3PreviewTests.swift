@@ -50,7 +50,6 @@ import Testing
         #expect(phases.contains(.waitingApproval))
         #expect(phases.contains(.waiting))
         #expect(phases.contains(.completed))
-        #expect(phases.contains(.error))
         #expect(BrandAssetRegistry.canonicalID("dsh") == "deepseek")
         #expect(RemotePillMetrics.tooltipLine(host: PreviewM2Fixtures.remoteHostSample) == "远程主机：gpu-box-01")
 
@@ -77,7 +76,7 @@ import Testing
         #expect(store.resolveStatusBadge(for: "claude_code")?.label == "有更新 v2.2.0")
         #expect(store.resolveStatusBadge(for: "hermes")?.label == "检查失败")
         #expect(store.resolveStatusBadge(for: "cursor")?.label == "仅本地")
-        #expect(store.step2FooterLabel() == "一键带入 9-CLI 接入 (4)")
+        #expect(store.step2FooterLabel() == "一键带入 CLI 接入 (4)")
 
         let hookup = HookupStore(runtime: nil, previewMode: true, forceZCodeRunning: true)
         hookup.selectedIds = Set(PreviewM2Fixtures.hookupDetectedClis)

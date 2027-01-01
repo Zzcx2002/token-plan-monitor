@@ -29,7 +29,7 @@ enum PhaseIconPalette {
             return PhaseIconSpec.d62Color(for: .completed, mode: resolvedMode)
         case .errorCross:
             if let errorOverride { return errorOverride }
-            return PhaseIconSpec.d62Color(for: .error, mode: resolvedMode)
+            return PhaseIconSpec.errorColor(for: resolvedMode)
         case .idleStatic:
             return PhaseIconSpec.d62Color(for: .idle, mode: resolvedMode)
         }

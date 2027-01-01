@@ -39,7 +39,9 @@ struct DesktopCardView: View {
     var onOpenSettings: () -> Void = {}
     var onHideCard: () -> Void = {}
     @TPMTheme private var theme
+    @Environment(\.tpmPreviewRendering) private var previewRendering
     @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
+    @StateObject private var elapsedTicker = ActiveElapsedTicker()
 
     private var palette: SchemeAPalette {
         SchemeAPalette.resolve(selected: snapshot.appearancePalette, theme: theme)
@@ -168,6 +170,9 @@ struct DesktopCardView: View {
             Divider()
             Button("隐藏桌面悬浮卡", action: onHideCard)
         }
+        .onAppear { elapsedTicker.sync(snapshot: snapshot, forceStatic: forceStaticPhases) }
+        .onDisappear { elapsedTicker.stop() }
+        .onChange(of: snapshot) { _, next in elapsedTicker.sync(snapshot: next, forceStatic: forceStaticPhases) }
         .onReceive(
             NotificationCenter.default.publisher(
                 for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
@@ -220,31 +225,38 @@ struct DesktopCardView: View {
                     fontSize: 10
                 )
             }
-            Menu {
-                ForEach(DesktopCardLayoutKind.allCases) { kind in
-                    Button {
-                        onSelectLayout(kind)
-                    } label: {
-                        if kind == activeLayout {
-                            Label(kind.label, systemImage: "checkmark")
-                        } else {
-                            Label(kind.label, systemImage: kind.symbolName)
-                        }
-                    }
-                }
-            } label: {
+            if previewRendering {
                 Image(systemName: "square.grid.2x2")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(p.textSecondary.color)
-                    .frame(minWidth: 24, minHeight: 24)
-                    .contentShape(Rectangle())
+                    .frame(width: 24, height: 24)
+            } else {
+                Menu {
+                    ForEach(DesktopCardLayoutKind.allCases) { kind in
+                        Button {
+                            onSelectLayout(kind)
+                        } label: {
+                            if kind == activeLayout {
+                                Label(kind.label, systemImage: "checkmark")
+                            } else {
+                                Label(kind.label, systemImage: kind.symbolName)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(p.textSecondary.color)
+                        .frame(minWidth: 24, minHeight: 24)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 24, height: 24)
+                .help("切换布局（当前：\(activeLayout.label)）")
+                .accessibilityLabel("切换桌面卡布局")
+                .accessibilityValue(activeLayout.label)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .frame(width: 24, height: 24)
-            .help("切换布局（当前：\(activeLayout.label)）")
-            .accessibilityLabel("切换桌面卡布局")
-            .accessibilityValue(activeLayout.label)
 
             Button(action: onRefresh) {
                 Image(systemName: "arrow.clockwise")
@@ -294,7 +306,7 @@ struct DesktopCardView: View {
                         .foregroundStyle(p.text.color)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Text(AgentElapsedFormatter.liveLabel(for: agent, tickDeltaSeconds: 0))
+                    Text(AgentElapsedFormatter.liveLabel(for: agent, tickDeltaSeconds: elapsedTicker.tickDeltaSeconds))
                         .font(.system(size: DesktopCardMetrics.footerFontSize, weight: .medium).monospacedDigit())
                         .foregroundStyle(
                             agent.phase.isTicking ? p.text.color : p.muted.color

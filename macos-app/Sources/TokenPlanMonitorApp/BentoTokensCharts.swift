@@ -209,7 +209,6 @@ struct BentoTokensShareCard: View {
         }
         .buttonStyle(.plain)
         .disabled(slice.modelKey == nil)
-        .tpmLinkPointer()
         .accessibilityLabel(slice.displayName)
         .accessibilityValue(isSelected ? "已筛选" : String(format: "占比 %.1f%%", slice.sharePct))
         .accessibilityAddTraits(isSelected ? .isSelected : [])

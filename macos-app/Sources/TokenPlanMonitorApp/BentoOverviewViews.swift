@@ -39,7 +39,6 @@ struct BentoDensitySwitcher: View {
         .accessibilityLabel("\(label)布局")
         .accessibilityValue(selected ? "已选中" : "未选中")
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .tpmLinkPointer()
     }
 }
 
@@ -59,15 +58,16 @@ struct BentoOverviewSection: View {
             if heroCols == 2 {
                 HStack(alignment: .top, spacing: BentoLayoutMetrics.gridGap) {
                     BentoHeroLeftCard(snapshot: snapshot, palette: palette)
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     BentoHeroRightCard(
                         snapshot: snapshot,
                         palette: palette,
                         onSwitchToTokens: onSwitchToTokens,
                         onOpenAgents: onOpenAgents
                     )
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
+                .fixedSize(horizontal: false, vertical: true)
             } else {
                 BentoHeroLeftCard(snapshot: snapshot, palette: palette)
                 BentoHeroRightCard(
@@ -146,7 +146,7 @@ struct BentoHeroLeftCard: View {
             accounts: snapshot.accounts,
             fallback: snapshot.dashboard?.hero.nearestResetLabel ?? ""
         )
-        return SchemeACard(palette: palette, padding: 14) {
+        return SchemeACard(palette: palette, padding: 14, fillHeight: true) {
             heroContent(info: info, alertColor: alertColor, shortest: shortest)
         }
     }
@@ -172,7 +172,7 @@ struct BentoHeroLeftCard: View {
             Canvas { ctx, size in
                 drawRadialGauge(ctx: &ctx, size: size, rem: info.rem, barColor: info.barColor)
             }
-            .frame(width: 74, height: 74)
+            .frame(width: 78, height: 78)
             VStack(spacing: 1) {
                 Text(info.rem.map { String(format: "%.0f%%", $0) } ?? "—")
                     .tpmTextStyle(.t2)
@@ -188,8 +188,8 @@ struct BentoHeroLeftCard: View {
     }
 
     private func drawRadialGauge(ctx: inout GraphicsContext, size: CGSize, rem: Double?, barColor: RGBA) {
-        let sw: CGFloat = 7
-        let r = max(8, (min(size.width, size.height) - sw) * 0.5)
+        let sw: CGFloat = 6.5
+        let r = max(8, (min(size.width, size.height) - sw) * 0.5 - 1)
         let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
         let track = Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
         ctx.stroke(track, with: .color(palette.wellInset.color), lineWidth: sw)
@@ -322,7 +322,7 @@ struct BentoHeroRightCard: View {
         let totalTok = max(1, snapshot.tokens.total)
         let pace = TinyProjectionFormatter.dayPaceFraction()
         let savedVal = Double(cacheSaved) ?? 0
-        return SchemeACard(palette: palette, padding: 14) {
+        return SchemeACard(palette: palette, padding: 14, fillHeight: true) {
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
                     Text("今日消费与 Agent 态势")
@@ -361,9 +361,11 @@ struct BentoHeroRightCard: View {
                 HStack(spacing: 6) {
                     agentBadge("执行中 \(activeAgents)", isWarning: false)
                     agentBadge("待审批 \(approvalAgents)", isWarning: approvalAgents > 0)
-                    agentBadge("子代理 \(activeSubagents)", isWarning: false)
+                    agentBadge("子代理 \(activeSubagents)", isWarning: false, neutral: true)
                 }
             }
+            .padding(.bottom, 2)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(minHeight: BentoLayoutMetrics.heroCardHeight - 28, alignment: .topLeading)
         }
     }
@@ -424,7 +426,7 @@ struct BentoHeroRightCard: View {
         }
     }
 
-    private func agentBadge(_ label: String, isWarning: Bool) -> some View {
+    private func agentBadge(_ label: String, isWarning: Bool, neutral: Bool = false) -> some View {
         Button(action: onOpenAgents) {
             HStack(spacing: 4) {
                 Text(label)
@@ -435,10 +437,10 @@ struct BentoHeroRightCard: View {
             }
             .foregroundStyle(isWarning ? palette.statusWarningText.color : palette.text.color)
             .frame(maxWidth: .infinity)
-            .frame(height: 30)
+            .frame(height: 28)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isWarning ? palette.statusWarningTint.color : palette.softTint.color)
+                    .fill(isWarning ? palette.statusWarningTint.color : (neutral ? palette.wellInset.color : palette.softTint.color))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -492,108 +494,6 @@ struct BentoPlanCardsGrid: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .center)
-        }
-    }
-}
-
-struct BentoPlanCardView: View {
-    let account: AccountSnapshot
-    let snapshot: DashboardSnapshot
-    let theme: ResolvedTheme
-    let palette: SchemeAPalette
-
-    var body: some View {
-        SchemeACard(palette: palette, padding: 12) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    BrandIconView(id: account.brandId, size: 16, theme: theme)
-                    Text(account.name)
-                        .tpmTextStyle(.t3)
-                        .foregroundStyle(palette.text.color)
-                        .lineLimit(1)
-                    if let tier = PlanTierClassifier.visibleTier(for: account) {
-                        PlanTierBadgeView(tier: tier, palette: palette, height: 18, fontSize: 11)
-                    }
-                    Spacer(minLength: 4)
-                    if account.isStale {
-                        CacheStatusPill(text: snapshot.cachePillLabel, theme: theme, height: 20, fontSize: 10)
-                            .help(account.staleHint ?? snapshot.staleDetail)
-                    }
-                }
-                Rectangle().fill(palette.seam.color).frame(height: 1)
-                ForEach(Array(account.windows.enumerated()), id: \.element.id) { idx, win in
-                    windowRow(win, index: idx)
-                }
-                if account.windows.count == 1, let only = account.windows.first {
-                    let resetNote = only.resetLabel.contains("重置") ? only.resetLabel : "周期重置 \(only.resetLabel)"
-                    let note = TinyProjectionFormatter.projectionNote(for: only) ?? resetNote
-                    Text("单窗口摘要 · \(note)")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(palette.muted.color)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(palette.wellInset.color))
-                }
-                Spacer(minLength: 0)
-                Rectangle().fill(palette.seam.color).frame(height: 1)
-                Text(account.updatedHint ?? snapshot.updatedLineLabel)
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(palette.muted.color)
-                    .lineLimit(1)
-            }
-            .frame(maxHeight: .infinity, alignment: .topLeading)
-        }
-        .bentoCardInteraction(hoverFill: palette.hover.color)
-    }
-
-    private func windowRow(_ win: QuotaWindowModel, index: Int) -> some View {
-        let barColor = palette.quotaBarColor(
-            windowLabel: win.label, windowIndex: index,
-            remainingPercent: win.remainingPercent, tone: win.tone, risk: win.risk
-        )
-        let timeProg = TinyProjectionFormatter.fallbackTimeProgress(for: win)
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(win.label)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.textSecondary.color)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text(String(format: "剩余 %.0f%%", max(0, win.remainingPercent)))
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(palette.textSecondary.color)
-                if win.resetPending {
-                    ResetPendingPill(theme: theme, height: 18, fontSize: 10)
-                } else if !win.resetLabel.isEmpty && win.resetLabel != "—" {
-                    Text(win.resetLabel)
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(palette.muted.color)
-                        .lineLimit(1)
-                }
-            }
-            GeometryReader { geo in
-                let fraction = max(0, min(1, win.remainingPercent / 100.0))
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 3).fill(palette.wellInset.color)
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(barColor.color)
-                        .frame(width: max(2, geo.size.width * CGFloat(fraction)))
-                    if let tp = timeProg {
-                        Rectangle()
-                            .fill(palette.text.color.opacity(0.75))
-                            .frame(width: 1.5, height: 8)
-                            .offset(x: geo.size.width * CGFloat(tp))
-                    }
-                }
-            }
-            .frame(height: 6)
-            if let note = TinyProjectionFormatter.projectionNote(for: win) {
-                Text(note)
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(palette.muted.color)
-                    .lineLimit(1)
-            }
         }
     }
 }

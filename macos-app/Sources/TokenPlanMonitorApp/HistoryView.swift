@@ -5,6 +5,7 @@ struct HistoryPage: View {
     var runtime: FFIBridge.Runtime? = nil
     @TPMTheme private var theme
     @Environment(\.tpmPaletteId) private var paletteId
+    @Environment(\.tpmPreviewRendering) private var previewRendering
 
     @State private var selectedTab: HistoryTabKind = .plan
     @State private var selectedRange: HistoryRangeKind = .d7
@@ -34,8 +35,7 @@ struct HistoryPage: View {
             return pts
         }
         return snapshot.history.map { point in
-            let denom = point.input + point.cacheRead
-            let hit = denom > 0 ? Double(point.cacheRead) / Double(denom) * 100.0 : 0.0
+            let hit = TokenTotals.cacheHitRatePct(input: point.input, cacheRead: point.cacheRead)
             return MeteredHistoryPointModel(
                 bucket: point.label,
                 isOfficial: false,
@@ -125,7 +125,6 @@ struct HistoryPage: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .tpmLinkPointer()
                     .accessibilityLabel("历史视图 \(tab.rawValue)")
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
@@ -150,13 +149,12 @@ struct HistoryPage: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .tpmLinkPointer()
                     .accessibilityLabel("时间范围 \(range.rawValue)")
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
 
-            if accountOptions.count > 2 {
+            if accountOptions.count > 2 && !previewRendering {
                 Picker("账号", selection: $selectedAccountId) {
                     ForEach(accountOptions, id: \.id) { opt in
                         Text(opt.label).tag(opt.id)
@@ -190,7 +188,6 @@ struct HistoryPage: View {
             }
             .buttonStyle(.plain)
             .disabled(isRefreshingOffline || runtime == nil)
-            .tpmLinkPointer()
             .accessibilityLabel("刷新本地来源")
         }
     }

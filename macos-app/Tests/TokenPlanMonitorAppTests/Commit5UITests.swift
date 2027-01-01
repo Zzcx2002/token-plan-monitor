@@ -203,8 +203,6 @@ import Testing
         #expect(kinds.contains(.runningArc))
         #expect(kinds.contains(.waitingApprovalSonar))
         #expect(kinds.contains(.waitingCompact))
-        #expect(kinds.contains(.errorCross))
-        #expect(islandRows.contains(where: { $0.phase == .error }))
         #expect(islandRows.contains(where: { $0.phase == .waitingApproval }))
         #expect(islandRows.contains(where: { $0.phase == .running }))
         let source = try? sourceText("Sources/TokenPlanMonitorApp/PhaseIndicatorViews.swift")

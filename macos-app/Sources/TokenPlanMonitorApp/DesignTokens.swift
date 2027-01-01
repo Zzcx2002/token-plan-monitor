@@ -119,7 +119,7 @@ struct DesignTokens: Equatable {
                 page: RGBA(hex: "#F2F2F5"),
                 card: RGBA(hex: "#FFFFFF"),
                 cardBorder: RGBA(r255: 15, g255: 23, b255: 42, alpha: 0.08),
-                well: RGBA(hex: "#F5F6F9"),
+                well: RGBA(hex: "#EAEEF5"),
                 wellBorder: RGBA(hex: "#757D8F"),
                 hudSlot: RGBA(r255: 255, g255: 255, b255: 255, alpha: 0.75)
                     .composited(over: RGBA(hex: "#ECEEF2")),
@@ -154,7 +154,7 @@ struct DesignTokens: Equatable {
                 page: RGBA(hex: "#EBEBF0"),
                 card: RGBA(hex: "#FFFFFF"),
                 cardBorder: RGBA(hex: "#5E626E"),
-                well: RGBA(hex: "#F0F1F5"),
+                well: RGBA(hex: "#E2E4EB"),
                 wellBorder: RGBA(hex: "#353840"),
                 hudSlot: RGBA(hex: "#FFFFFF"),
                 rtFill: RGBA(hex: "#E0E0E6"),

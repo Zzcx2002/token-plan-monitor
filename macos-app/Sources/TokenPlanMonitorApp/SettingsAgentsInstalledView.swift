@@ -44,6 +44,23 @@ struct SettingsAgentsInstalledView: View {
         } message: { spec in
             Text(spec.body)
         }
+        .alert(
+            store.pendingUninstallSpec?.title ?? "",
+            isPresented: Binding(
+                get: { store.pendingUninstallSpec != nil },
+                set: { if !$0 { store.pendingUninstallSpec = nil } }
+            ),
+            presenting: store.pendingUninstallSpec
+        ) { _ in
+            Button("取消", role: .cancel) {
+                store.pendingUninstallSpec = nil
+            }
+            Button("确认移除", role: .destructive) {
+                store.applyConfirmedUninstallClaudeHook()
+            }
+        } message: { spec in
+            Text(spec.body)
+        }
     }
 
     private var masterTogglesCard: some View {
@@ -138,7 +155,6 @@ struct SettingsAgentsInstalledView: View {
             .accessibilityLabel("启用监控 \(entry.label)")
             .accessibilityValue(isEnabled ? "已启用" : "未启用")
             .accessibilityAddTraits(isEnabled ? .isSelected : [])
-            .tpmLinkPointer()
             Spacer(minLength: 4)
             slotPill(channel, colors: neutral, width: 56, mono: false)
             slotPill(versionLabel, colors: neutral, width: 68, mono: true)
@@ -216,7 +232,7 @@ struct SettingsAgentsInstalledView: View {
         let cliCount = store.detectedHookupClis().count
         return HStack(spacing: 8) {
             if pendingCount > 0 {
-                Button("安装 L1 Hook (\(pendingCount))") {
+                Button("安装状态 Hook (\(pendingCount))") {
                     store.pendingConfirmSpec = store.makeHookConfirmSpec()
                 }
                 .buttonStyle(SecondaryButtonStyle(theme: theme))
@@ -232,40 +248,52 @@ struct SettingsAgentsInstalledView: View {
         .frame(height: 40)
     }
 
-    static let claudeHookSecondaryLabel = "重新检测"
+    static let claudeHookSecondaryLabel = "移除 Hook"
     static let antigravityHookSecondaryLabel = "重新检测"
 
+    static func antigravityHookCommand(executablePath: String? = Bundle.main.executablePath) -> String {
+        let trimmed = executablePath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let exe = trimmed.isEmpty ? "TokenPlanMonitor" : trimmed
+        let escaped = exe
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return "\"\(escaped)\" agent-hook --agent antigravity"
+    }
+
     private var hookBlocksSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let agCmd = Self.antigravityHookCommand()
+        return VStack(alignment: .leading, spacing: 8) {
             Text("Hook 精确状态接入")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(palette.text.color)
             hookWell(
                 "claude_code",
                 "Claude Code",
-                "~/.claude/settings.json",
+                "本地状态 Hook 配置",
                 "安装 Hook",
                 Self.claudeHookSecondaryLabel,
                 primaryAction: {
                     if let spec = store.makeHookConfirmSpec() {
                         store.pendingConfirmSpec = spec
                     } else {
-                        store.statusFeedback = "已安装或暂无待安装的 L1 Hook，请先扫描。"
+                        store.statusFeedback = "已安装或暂无待安装的状态 Hook，请先扫描。"
                         store.statusFeedbackIsError = false
                     }
                 },
-                secondaryAction: { store.scanInstalled() }
+                secondaryAction: {
+                    store.pendingUninstallSpec = store.makeClaudeUninstallConfirmSpec()
+                }
             )
             hookWell(
                 "antigravity",
                 "Antigravity",
-                "agent-hook --agent antigravity",
+                agCmd,
                 "复制 Hook 命令",
                 Self.antigravityHookSecondaryLabel,
                 primaryAction: {
                     let pb = NSPasteboard.general
                     pb.clearContents()
-                    pb.setString("agent-hook --agent antigravity", forType: .string)
+                    pb.setString(agCmd, forType: .string)
                     store.statusFeedback = "已复制 Antigravity Hook 命令。"
                 },
                 secondaryAction: { store.scanInstalled() }
@@ -322,7 +350,6 @@ struct SettingsAgentsInstalledView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("扩展 Agent、自定义进程与通用 Hook")
             .accessibilityValue(extendedExpanded ? "已展开" : "已折叠")
-            .tpmLinkPointer()
 
             if extendedExpanded {
                 SchemeACard(palette: palette, padding: 12) {
@@ -352,10 +379,9 @@ struct SettingsAgentsInstalledView: View {
                                 .accessibilityLabel("启用监控 \(entry.label)")
                                 .accessibilityValue(enabled ? "已启用" : "未启用")
                                 .accessibilityAddTraits(enabled ? .isSelected : [])
-                                .tpmLinkPointer()
                             }
                         }
-                        TPMPreviewSafeToggle(title: "监控 Orca 托管会话（只读 SQLite）", isOn: $store.monitorOrca, theme: theme)
+                        TPMPreviewSafeToggle(title: "监控 Orca 托管会话（只读本地数据库）", isOn: $store.monitorOrca, theme: theme)
                         TPMPreviewTextField(title: "自定义进程关键字（逗号分隔）", text: $store.customKeywords, theme: theme)
                     }
                 }

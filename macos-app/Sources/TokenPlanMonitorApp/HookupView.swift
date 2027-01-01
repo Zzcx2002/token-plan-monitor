@@ -206,7 +206,7 @@ struct HookupPage: View {
             if let error = store.lastError, !error.isEmpty {
                 Text(error)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(theme.tokens.link.color)
+                    .foregroundStyle(SchemeAPalette.resolve(selected: .blue, theme: theme).error.color)
                     .lineLimit(2)
                     .textSelection(.enabled)
             }
@@ -283,10 +283,18 @@ struct HookupPage: View {
                         .foregroundStyle(subtitleColor)
                         .lineLimit(1)
                 }
-                HStack(spacing: 8) {
-                    labeledField("模型", text: $store.model)
-                    labeledField("Base URL", text: $store.baseUrl)
+                if (contentWidth ?? 800) < 760 {
+                    VStack(spacing: 8) {
+                        labeledField("模型", text: $store.model)
+                        labeledField("Base URL", text: $store.baseUrl)
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        labeledField("模型", text: $store.model)
+                        labeledField("Base URL", text: $store.baseUrl)
+                    }
                 }
+                HookupCatalogControlBar(store: store, theme: theme)
                 TPMPreviewSafeToggle(
                     title: "保存推理 Key 到本机凭据库（默认开启）",
                     isOn: $store.saveInferenceKey,
@@ -314,7 +322,7 @@ struct HookupPage: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(amber.foreground.color)
-            Text(HookupNotices.zcodeBlockMessage)
+            Text(HookupNotices.displayZCodeBlockMessage)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(amber.foreground.color)
                 .lineLimit(2)
@@ -370,7 +378,7 @@ struct HookupPage: View {
 
     private var targetGridColumns: [GridItem] {
         if let contentWidth {
-            let count = HookupGridMetrics.columnCount(forWidth: max(240, contentWidth - 24))
+            let count = HookupGridMetrics.columnCount(forWidth: max(240, contentWidth))
             return Array(repeating: GridItem(.flexible(), spacing: HookupGridMetrics.gridSpacing), count: count)
         }
         return [GridItem(.adaptive(minimum: 220), spacing: HookupGridMetrics.gridSpacing)]
@@ -418,7 +426,7 @@ struct HookupPage: View {
             }
             .buttonStyle(PrimaryButtonStyle(theme: theme))
             .disabled(!store.canWriteBatch)
-            .help(store.canWriteBatch ? "按固定锁序写入所选配置" : "请先点击“预览配置变更”核对差异")
+            .help(store.canWriteBatch ? "按安全顺序写入所选配置" : "请先点击“预览配置变更”核对差异")
             Button("回滚上次写入") {
                 store.pendingConfirmAction = .rollback
             }
@@ -448,9 +456,19 @@ struct HookupPage: View {
             case .hcDark: return RGBA(hex: "#86EFAC")
             }
         case "rolled_back", "blocked":
-            return ResolvedTheme.fixed(mode).waitingApprovalPill.foreground
+            switch mode {
+            case .standardLight: return RGBA(hex: "#7C2D12")
+            case .hcLight: return RGBA(hex: "#783500")
+            case .standardDark: return RGBA(hex: "#FCD34D")
+            case .hcDark: return RGBA(hex: "#FDE68A")
+            }
         default:
-            return VaultUXTokens.clearConfirm(for: mode).text
+            switch mode {
+            case .standardLight: return RGBA(hex: "#991B1B")
+            case .hcLight: return RGBA(hex: "#8C101E")
+            case .standardDark: return RGBA(hex: "#FCA5A5")
+            case .hcDark: return RGBA(hex: "#FF9B95")
+            }
         }
     }
 

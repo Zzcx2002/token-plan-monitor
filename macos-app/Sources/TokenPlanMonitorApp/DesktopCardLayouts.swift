@@ -400,8 +400,9 @@ struct DesktopCardStackedMeteredBody: View {
     var body: some View {
         let sym = snapshot.metered?.currencySymbol ?? "¥"
         let details = snapshot.metered?.accountDetails ?? []
-        let todayStr = uncached ? "—" : "\(sym)\(snapshot.metered?.todayCost ?? "0")"
-        let monthStr = uncached ? "—" : "\(sym)\(snapshot.metered?.monthCost ?? "0")"
+        let meteredMissing = uncached || snapshot.metered == nil
+        let todayStr = meteredMissing ? "—" : "\(sym)\(snapshot.metered?.todayCost ?? "0")"
+        let monthStr = meteredMissing ? "—" : "\(sym)\(snapshot.metered?.monthCost ?? "0")"
         let tokS = snapshot.metered?.liveTokS ?? 0
 
         return VStack(alignment: .leading, spacing: 6) {

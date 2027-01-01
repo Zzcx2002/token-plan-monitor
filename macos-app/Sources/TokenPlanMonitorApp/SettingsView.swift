@@ -7,6 +7,7 @@ struct SettingsWindowView: View {
     var runtime: FFIBridge.Runtime? = nil
     var snapshot: DashboardSnapshot? = nil
     var tabCoordinator: SettingsTabCoordinator? = nil
+    var showInlineTabBar: Bool = true
     var onPaletteChange: (DashboardPaletteKind) -> Void = { _ in }
     var onDensityChange: (DashboardDensityKind) -> Void = { _ in }
     var onBringToHookup: ([String]) -> Void = { _ in }
@@ -23,6 +24,7 @@ struct SettingsWindowView: View {
         runtime: FFIBridge.Runtime? = nil,
         snapshot: DashboardSnapshot? = nil,
         tabCoordinator: SettingsTabCoordinator? = nil,
+        showInlineTabBar: Bool = true,
         onPaletteChange: @escaping (DashboardPaletteKind) -> Void = { _ in },
         onDensityChange: @escaping (DashboardDensityKind) -> Void = { _ in },
         onBringToHookup: @escaping ([String]) -> Void = { _ in },
@@ -34,6 +36,7 @@ struct SettingsWindowView: View {
         self.runtime = runtime
         self.snapshot = snapshot
         self.tabCoordinator = tabCoordinator
+        self.showInlineTabBar = showInlineTabBar
         self.onPaletteChange = onPaletteChange
         self.onDensityChange = onDensityChange
         self.onBringToHookup = onBringToHookup
@@ -97,7 +100,11 @@ struct SettingsWindowView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            tabBar
+            if showInlineTabBar {
+                tabBar
+            } else {
+                Spacer().frame(height: 12)
+            }
             if let prefsWarn = snapshot?.prefsWarningZh, !prefsWarn.isEmpty {
                 HonestWarningBannerView(title: "配置读取提示", message: prefsWarn, theme: theme)
                     .padding(.horizontal, 20)

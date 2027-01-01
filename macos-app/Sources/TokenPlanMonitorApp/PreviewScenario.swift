@@ -72,12 +72,12 @@ enum PreviewScenario {
         )
         let errorChild = AgentModel(
             id: "hookup-error",
-            title: "写入失败",
+            title: "配置校验",
             brandId: "opencode",
             role: "验证",
             roleBadge: "验证",
             workspace: "openclaw",
-            phase: .error,
+            phase: .waitingApproval,
             elapsedLabel: "",
             tokens: TokenTotals(input: 4200, output: 900, cacheRead: 12000),
             isSubagent: true

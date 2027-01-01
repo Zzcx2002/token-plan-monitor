@@ -17,6 +17,7 @@ struct BentoTokensSection: View {
     @State private var modelFilter: String? = nil
     @State private var exportStatusText: String? = nil
     @State private var exportStatusIsError: Bool = false
+    @Environment(\.tpmPreviewRendering) private var previewRendering
 
     private var activeWindow: WindowKpiSummaryModel? {
         guard let wins = snapshot.dashboard?.windows, !wins.isEmpty else { return nil }
@@ -143,44 +144,34 @@ struct BentoTokensSection: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .tpmLinkPointer()
                 .accessibilityLabel("统计区间 \(label)")
                 .accessibilityValue(selected ? "已选中" : "未选中")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
 
-            Menu {
-                ForEach(sourceOptions) { opt in
-                    Button {
-                        sourceFilter = opt.id
-                    } label: {
-                        if opt.id == sourceFilter {
-                            Label(opt.label, systemImage: "checkmark")
-                        } else {
-                            Text(opt.label)
+            if previewRendering {
+                sourceFilterChip
+            } else {
+                Menu {
+                    ForEach(sourceOptions) { opt in
+                        Button {
+                            sourceFilter = opt.id
+                        } label: {
+                            if opt.id == sourceFilter {
+                                Label(opt.label, systemImage: "checkmark")
+                            } else {
+                                Text(opt.label)
+                            }
                         }
                     }
+                } label: {
+                    sourceFilterChip
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "line.3.horizontal.decrease.circle")
-                        .font(.system(size: 11))
-                    Text(activeSourceLabel)
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(palette.textSecondary.color)
-                .padding(.horizontal, 8)
-                .frame(height: 24)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(palette.wellInset.color)
-                )
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .accessibilityLabel("来源筛选")
+                .accessibilityValue(activeSourceLabel)
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .accessibilityLabel("来源筛选")
-            .accessibilityValue(activeSourceLabel)
 
             Spacer(minLength: 6)
 
@@ -220,6 +211,20 @@ struct BentoTokensSection: View {
         }
     }
 
+    private var sourceFilterChip: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 11))
+            Text(activeSourceLabel)
+                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(palette.textSecondary.color)
+        .padding(.horizontal, 8)
+        .frame(height: 24)
+        .background(Capsule(style: .continuous).fill(palette.wellInset.color))
+    }
+
     private func exportButton(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
@@ -241,7 +246,6 @@ struct BentoTokensSection: View {
             )
         }
         .buttonStyle(.plain)
-        .tpmLinkPointer()
         .accessibilityLabel(title)
     }
 
@@ -265,7 +269,6 @@ struct BentoTokensSection: View {
                     .frame(minHeight: 20)
                 }
                 .buttonStyle(.plain)
-                .tpmLinkPointer()
                 .accessibilityLabel("清除模型筛选")
             }
             .padding(.horizontal, 10)
@@ -371,11 +374,10 @@ struct BentoTokensSection: View {
                 if selectedRange == 0, let mCost = snapshot.metered?.todayCost { return "\(symbol)\(mCost)" }
                 return "—"
             }()
-            let hitDenom = snapshot.tokens.input + snapshot.tokens.cacheRead
             let hitStr: String = {
                 if let h = win?.cacheHitRatePct { return String(format: "%.1f%%", h) }
-                if hitDenom > 0 {
-                    return String(format: "%.1f%%", Double(snapshot.tokens.cacheRead) / Double(hitDenom) * 100)
+                if snapshot.tokens.total > 0 {
+                    return String(format: "%.1f%%", snapshot.tokens.cacheHitRatePct)
                 }
                 return "—"
             }()
@@ -485,7 +487,6 @@ struct BentoTokensSection: View {
                                 .opacity(dimmed ? 0.72 : 1.0)
                         }
                         .buttonStyle(.plain)
-                        .tpmLinkPointer()
                         .accessibilityLabel(row.displayName)
                         .accessibilityValue(selected ? "已筛选" : "\(row.sourceLabel)，合计 \(TokenFormat.compact(row.dims.total)) Token")
                         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -542,7 +543,6 @@ struct BentoTokensSection: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .tpmLinkPointer()
                 .accessibilityLabel("按\(title)排序")
                 .accessibilityValue(sortColumn == cid ? (sortAscending ? "升序" : "降序") : "未排序")
                 .accessibilityAddTraits(sortColumn == cid ? .isSelected : [])

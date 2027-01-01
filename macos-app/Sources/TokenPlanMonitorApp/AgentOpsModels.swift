@@ -64,11 +64,34 @@ struct AgentOnboardResultModel: Equatable {
     let ok: Bool
     let enabledAgents: [String]
     let hookReport: HookInstallReportModel?
+    let uninstallHookReport: HookInstallReportModel?
     let detectedHookupClis: [String]
     let zcodeRunning: Bool
     let zcodeBlockMessage: String?
     let revision: UInt64?
     let errorZh: String?
+
+    init(
+        ok: Bool,
+        enabledAgents: [String],
+        hookReport: HookInstallReportModel?,
+        uninstallHookReport: HookInstallReportModel? = nil,
+        detectedHookupClis: [String],
+        zcodeRunning: Bool,
+        zcodeBlockMessage: String?,
+        revision: UInt64?,
+        errorZh: String?
+    ) {
+        self.ok = ok
+        self.enabledAgents = enabledAgents
+        self.hookReport = hookReport
+        self.uninstallHookReport = uninstallHookReport
+        self.detectedHookupClis = detectedHookupClis
+        self.zcodeRunning = zcodeRunning
+        self.zcodeBlockMessage = zcodeBlockMessage
+        self.revision = revision
+        self.errorZh = errorZh
+    }
 }
 
 struct CustomAgentConfigModel: Equatable {

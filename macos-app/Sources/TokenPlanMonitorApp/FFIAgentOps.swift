@@ -102,11 +102,22 @@ enum FFIAgentOps {
                 rollbackErrors: (hr["rollback_errors"] as? [String]) ?? []
             )
         }
+        let uninstallReport = (dict["uninstall_hook_report"] as? [String: Any]).map { hr in
+            HookInstallReportModel(
+                succeeded: (hr["succeeded"] as? Bool) ?? false,
+                installedAgents: (hr["installed_agents"] as? [String]) ?? [],
+                failedAgent: hr["failed_agent"] as? String,
+                errorZh: hr["error_zh"] as? String,
+                rolledBack: (hr["rolled_back"] as? Bool) ?? false,
+                rollbackErrors: (hr["rollback_errors"] as? [String]) ?? []
+            )
+        }
         let rev = (dict["revision"] as? NSNumber)?.uint64Value
         return AgentOnboardResultModel(
             ok: (dict["ok"] as? Bool) ?? false,
             enabledAgents: (dict["enabled_agents"] as? [String]) ?? [],
             hookReport: hookReport,
+            uninstallHookReport: uninstallReport,
             detectedHookupClis: (dict["detected_hookup_clis"] as? [String]) ?? [],
             zcodeRunning: (dict["zcode_running"] as? Bool) ?? false,
             zcodeBlockMessage: dict["zcode_block_message"] as? String,
@@ -156,6 +167,29 @@ extension FFIBridge.Runtime {
             "enable_agent_ids": enableAgentIds,
             "install_hook_agent_ids": installHookAgentIds,
             "confirmed_hook_install": confirmedHookInstall
+        ]
+        if let exePath, !exePath.isEmpty {
+            payload["exe_path"] = exePath
+        }
+        if let homeOverride, !homeOverride.isEmpty {
+            payload["home_override"] = homeOverride
+        }
+        let resp = dispatchJSON(["cmd": "apply_agent_onboard", "payload": payload])
+        return FFIAgentOps.parseOnboardResult(resp)
+    }
+
+    func uninstallAgentHooks(
+        agentIds: [String],
+        confirmed: Bool,
+        exePath: String? = nil,
+        homeOverride: String? = nil
+    ) -> AgentOnboardResultModel? {
+        var payload: [String: Any] = [
+            "enable_agent_ids": [String](),
+            "install_hook_agent_ids": [String](),
+            "confirmed_hook_install": false,
+            "uninstall_hook_agent_ids": agentIds,
+            "confirmed_hook_uninstall": confirmed
         ]
         if let exePath, !exePath.isEmpty {
             payload["exe_path"] = exePath

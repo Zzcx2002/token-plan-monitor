@@ -130,6 +130,16 @@ final class MainWindowController: NSWindowController {
         window.contentView = host
         super.init(window: window)
         resolvedNav.windowWidth = window.frame.width
+        resizeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification,
+            object: window,
+            queue: .main
+        ) { [weak window, weak resolvedNav] _ in
+            guard let width = window?.frame.width else { return }
+            Task { @MainActor in
+                resolvedNav?.windowWidth = width
+            }
+        }
     }
 
     required init?(coder: NSCoder) {

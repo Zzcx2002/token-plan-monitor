@@ -14,6 +14,7 @@ struct IslandView: View {
     var onCollapse: () -> Void = {}
 
     @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
+    @StateObject private var elapsedTicker = ActiveElapsedTicker()
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.tpmOverrides) private var overrides
 
@@ -80,7 +81,10 @@ struct IslandView: View {
             )
             shape
                 .fill(SemanticTokens.islandShell.color)
-                .overlay(shape.strokeBorder(borderStrokeColor, lineWidth: borderLineWidth))
+                .overlay(
+                    OpenTopNotchBorderShape(bottomRadius: IslandExpandedMetrics.notchedBottomRadius)
+                        .stroke(borderStrokeColor, lineWidth: borderLineWidth)
+                )
         } else {
             let shape = RoundedRectangle(
                 cornerRadius: IslandExpandedMetrics.nonNotchedCornerRadius,
@@ -111,6 +115,9 @@ struct IslandView: View {
         .frame(width: IslandExpandedMetrics.width, height: panelHeight, alignment: .top)
         .background(shellBackground)
         .accessibilityLabel("macOS 灵动岛")
+        .onAppear { elapsedTicker.sync(snapshot: snapshot, forceStatic: forceStaticPhases) }
+        .onDisappear { elapsedTicker.stop() }
+        .onChange(of: snapshot) { _, next in elapsedTicker.sync(snapshot: next, forceStatic: forceStaticPhases) }
         .onReceive(
             NotificationCenter.default.publisher(
                 for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
@@ -172,7 +179,6 @@ struct IslandView: View {
             .buttonStyle(.plain)
             .help("收起灵动岛")
             .accessibilityLabel("收起灵动岛")
-            .tpmLinkPointer()
         }
     }
 
@@ -228,7 +234,7 @@ struct IslandView: View {
                         rowWidth: IslandGridMetrics.expandedRowWidth,
                         nested: item.nested,
                         phaseU: nil,
-                        elapsedTickSeconds: 0,
+                        elapsedTickSeconds: elapsedTicker.tickDeltaSeconds,
                         reduceMotion: motionReduced,
                         forceStaticPhases: forceStaticPhases
                     )
@@ -248,22 +254,43 @@ struct IslandView: View {
         }
     }
 
+    private var topThreeModelsSummary: String? {
+        let source = snapshot.meteredModels.isEmpty ? snapshot.models : snapshot.meteredModels
+        let top = Array(source.prefix(3))
+        guard !top.isEmpty else { return nil }
+        return top.map { m in
+            let shortName = m.name.split(separator: "/").last.map(String.init) ?? m.name
+            return "\(shortName) \(Int((m.share * 100).rounded()))%"
+        }.joined(separator: " · ")
+    }
+
     private var footerWell: some View {
         Group {
             if snapshot.tokens.total > 0 {
-                HStack(spacing: 10) {
-                    ForEach(TokenCategory.allCases) { category in
-                        HStack(spacing: 4) {
-                            Text(category.title)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(RGBA(hex: "#9AA3B5").color)
-                            Text(TokenFormat.compact(category.value(in: snapshot.tokens)))
-                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(R10DTokens.islandTokenWellText.color)
+                let hitPct = snapshot.todayCacheHitRatePct ?? snapshot.tokens.cacheHitRatePct
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        ForEach(TokenCategory.allCases) { category in
+                            HStack(spacing: 3) {
+                                Text(category.title)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(RGBA(hex: "#9AA3B5").color)
+                                Text(TokenFormat.compact(category.value(in: snapshot.tokens)))
+                                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(R10DTokens.islandTokenWellText.color)
+                            }
                         }
-                        if category != TokenCategory.allCases.last {
-                            Spacer(minLength: 0)
-                        }
+                        Spacer(minLength: 2)
+                        Text(String(format: "命中 %.0f%%", hitPct))
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(RGBA(hex: "#93C5FD").color)
+                    }
+                    if let summary = topThreeModelsSummary {
+                        Text(summary)
+                            .font(.system(size: 10, weight: .regular).monospacedDigit())
+                            .foregroundStyle(RGBA(hex: "#CBD5E1").color)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                 }
                 .padding(.horizontal, 10)

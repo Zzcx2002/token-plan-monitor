@@ -51,6 +51,10 @@ final class HookupStore: ObservableObject {
     @Published var vaultSaved: Bool = false
     @Published var vaultMaskedSuffix: String? = nil
     @Published var isApplying: Bool = false
+    @Published var catalogResult: HookupCatalogResultModel? = nil
+    @Published var isFetchingCatalog: Bool = false
+    @Published var savedPrefsPresent: Bool = false
+    @Published var savedTargetPrefs: [String: HookupSavedTargetPref] = [:]
 
     let runtime: FFIBridge.Runtime?
     let homeDirectory: URL
@@ -371,6 +375,7 @@ final class HookupStore: ObservableObject {
         if !ctx.defaultModel.isEmpty && model.isEmpty {
             model = ctx.defaultModel
         }
+        applySavedPrefBackfill(from: ctx)
         var map: [String: ResolvedHookupTargetModel] = [:]
         for item in ctx.resolvedTargets {
             map[item.cliTarget] = item

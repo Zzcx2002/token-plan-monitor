@@ -117,7 +117,6 @@ struct BentoHeatmapView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .tpmLinkPointer()
                 .accessibilityLabel("近 12 周活跃热力图")
                 .accessibilityValue(isExpanded ? "已展开" : "已折叠")
             }
