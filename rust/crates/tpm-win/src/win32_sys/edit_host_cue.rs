@@ -298,19 +298,17 @@ pub(crate) fn test_capture_print_window(
     invalidate: bool,
 ) -> Result<(), String> {
     use super::super::dynload::{load_lib, load_sym, Bool};
-    let user32_mod = load_lib("user32.dll").ok_or("user32.dll unavailable")?;
-    let gdi32_mod = load_lib("gdi32.dll").ok_or("gdi32.dll unavailable")?;
-    // SAFETY: Exact Win32 `PrintWindow` signature (`PW_RENDERFULLCONTENT = 2`).
-    let print_window: unsafe extern "system" fn(Hwnd, Hdc, u32) -> Bool =
-        unsafe { load_sym(user32_mod, b"PrintWindow\0").ok_or("PrintWindow unavailable")? };
-    // SAFETY: Exact Win32 `UpdateWindow` signature.
-    let update_window: unsafe extern "system" fn(Hwnd) -> Bool =
-        unsafe { load_sym(user32_mod, b"UpdateWindow\0").ok_or("UpdateWindow unavailable")? };
-    // SAFETY: Exact Win32 `GdiFlush` signature.
-    let gdi_flush: unsafe extern "system" fn() -> Bool =
-        unsafe { load_sym(gdi32_mod, b"GdiFlush\0").ok_or("GdiFlush unavailable")? };
+    const PRF_CLIENT: Lparam = 0x0000_0004;
+    const PRF_ERASEBKGND: Lparam = 0x0000_0008;
+    if hwnd.is_null() || hdc.is_null() {
+        return Err("null hwnd or hdc for WM_PRINTCLIENT".to_string());
+    }
+    let eu = edit_user32().ok_or("edit_user32 unavailable")?;
     if invalidate {
-        let eu = edit_user32().ok_or("edit_user32 unavailable")?;
+        let user32_mod = load_lib("user32.dll").ok_or("user32.dll unavailable")?;
+        // SAFETY: Exact Win32 `UpdateWindow` signature.
+        let update_window: unsafe extern "system" fn(Hwnd) -> Bool =
+            unsafe { load_sym(user32_mod, b"UpdateWindow\0").ok_or("UpdateWindow unavailable")? };
         // SAFETY: Valid owned `hwnd` invalidated before pumping paint messages.
         unsafe {
             let _ = (eu.invalidate_rect)(hwnd, ptr::null(), 1);
@@ -321,15 +319,15 @@ pub(crate) fn test_capture_print_window(
             let _ = update_window(hwnd);
         }
     }
-    // SAFETY: Flushes thread-local GDI batch before `PrintWindow` captures the surface.
+    // SAFETY: Synchronously renders the owned child `EDIT` client area and Dark cue directly into
+    // `hdc` without depending on DWM's async redirected composition surface.
     unsafe {
-        let _ = gdi_flush();
+        let _ = (eu.send_message_w)(
+            hwnd,
+            WM_PRINTCLIENT,
+            hdc as Wparam,
+            PRF_CLIENT | PRF_ERASEBKGND,
+        );
     }
-    // SAFETY: Valid owned `hwnd` and live memory `hdc`.
-    let ok = unsafe { print_window(hwnd, hdc, 2) };
-    if ok == 0 {
-        Err("PrintWindow(PW_RENDERFULLCONTENT=2) failed".to_string())
-    } else {
-        Ok(())
-    }
+    Ok(())
 }
