@@ -4,7 +4,6 @@ from __future__ import annotations
 import ast
 import ctypes
 import importlib.util
-import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -158,32 +157,8 @@ def test_setup_macos_includes_pil_package() -> None:
     assert "PIL" in packages
 
 
-def test_verify_macos_notifications_guards_platform_and_malformed_exit(tmp_path, monkeypatch) -> None:
-    mod = _load_script_module("verify_macos_notifications_w6", "scripts/verify_macos_notifications.py")
-
-    monkeypatch.setattr(mod.sys, "platform", "win32")
-    assert mod.main() == 1
-
-    fake_app = tmp_path / "TokenPlanMonitor.app"
-    fake_app.mkdir()
-    monkeypatch.setattr(mod, "APP", fake_app)
-    monkeypatch.setattr(mod.sys, "platform", "darwin")
-
-    import token_plan_monitor.core.paths as paths_mod
-
-    monkeypatch.setattr(paths_mod, "log_directory", lambda: tmp_path)
-
-    captured_cmds: list[list[str]] = []
-
-    def _fake_run(cmd, check=False):
-        captured_cmds.append(list(cmd))
-        (tmp_path / "notify-probe.txt").write_text("step=1\nexit=not-an-int\n", encoding="utf-8")
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr(subprocess, "run", _fake_run)
-    rc = mod.main()
-    assert rc == 2
-    assert captured_cmds == [["open", "-n", "-W", str(fake_app), "--args", "--notify-probe"]]
+def test_orphan_verify_macos_notifications_removed() -> None:
+    assert not (ROOT / "scripts" / "verify_macos_notifications.py").exists()
 
 
 def test_main_delegates_hook_fast_path_without_is_antigravity_argv(monkeypatch) -> None:

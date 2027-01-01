@@ -139,7 +139,17 @@ def test_poll_theme_logs_and_reschedules_on_exception(caplog):
     assert len(app.root.after_calls) == 1
 
 
-def test_process_events_coalesces_states_keeps_commands_and_recovers(caplog):
+def test_process_events_coalesces_states_keeps_commands_and_recovers(caplog, monkeypatch):
+    import token_plan_monitor.ui_tk.ui_events as ui_events
+
+    clock_ticks = [100.0]
+
+    def _fake_perf_counter() -> float:
+        val = clock_ticks[0]
+        clock_ticks[0] += 0.0005
+        return val
+
+    monkeypatch.setattr(ui_events.time, "perf_counter", _fake_perf_counter)
     app = _new_ui_stub()
     rendered: list[MonitorViewState] = []
     dialog_updates: list[MonitorViewState] = []

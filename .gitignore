@@ -23,3 +23,4 @@ REVIEW-NOTES.md
 # Internal acceptance records live in the private token-plan-monitor-internal repo.
 docs/macos-validation.md
 /rust/target/
+macos-app/.build/
