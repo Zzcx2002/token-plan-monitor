@@ -37,6 +37,19 @@
     ".github/workflows/release.yml"
   ],
   "wave_scopes": {
+    "dual-h4b": [
+      "rust/**",
+      "macos-app/**",
+      "tests/**",
+      "src/**",
+      ".github/workflows/ci.yml",
+      ".github/workflows/release.yml",
+      "assets/app.ico",
+      "assets/app.png",
+      "assets/brand/**",
+      "assets/brand_icons/**",
+      "assets/TokenPlanMonitor.manifest"
+    ],
     "dual-h4a": [
       "assets/**",
       "rust/crates/tpm-oracle/Cargo.toml"
@@ -74,6 +87,13 @@
     "win": "win-only"
   },
   "wave_scope_exemptions": {
+    "dual-h4b": [
+      "site/**",
+      "README*.md",
+      "docs/**",
+      "assets/design-tokens.json",
+      ".github/workflows/pages.yml"
+    ],
     "dual-h4a": [
       "rust/Cargo.toml",
       "rust/Cargo.lock",

@@ -28,6 +28,9 @@ export type BrandIconName =
   | 'kiro'
   | 'orca'
   | 'zcode'
+  | 'github_copilot'
+  | 'cline'
+  | 'roo_code'
 ;
 
 export interface BrandIconEntry {
@@ -65,4 +68,8 @@ export const BRAND_ICONS: Record<BrandIconName, BrandIconEntry> = {
   orca: { viewBox: "0 0 24 24", inner: "<path d=\"M16.2 3.2c-1.5 1.1-3.3 2.5-5 4.3C7.9 10.9 5.5 13.9 3.6 16.5h4.9c1.2-1.8 2.8-3.8 4.4-5.4-.4 1.8-.3 3.6.3 5.4h6.8c-1.5-2.3-2.2-5.1-2-8.2.1-1.9-.1-3.7-1.8-5.1z\"/><rect x=\"3\" y=\"18.2\" width=\"18\" height=\"2.4\" rx=\"1.2\"/>", monochrome: true },
   // Added for P2 Site-R9 ZCode 9-CLI hookup icon (derived from assets/brand_icons/zcode_dark.png silhouette)
   zcode: { viewBox: "0 0 24 24", inner: "<path d=\"M3.5 4.5h9.2l-1.9 3H3.5zM14.3 4.5h6.2l-9.9 15H4.4zM13.2 16.5h7.3v3h-9.2z\"/>", monochrome: true },
+  // Added for Wave H4-B 21-agent wall (monochrome silhouettes matching assets/brand_icons/)
+  github_copilot: { viewBox: "0 0 24 24", inner: "<path fill-rule=\"evenodd\" d=\"M12 4.5c-3.2 0-5.8 1.2-7.1 3.3-.6.9-.9 2-1 3.1-.8.4-1.4 1.2-1.4 2.2v1.8c0 1 .6 1.8 1.5 2.2.7 1.5 2.3 2.4 4.3 2.4h7.4c2 0 3.6-.9 4.3-2.4.9-.4 1.5-1.2 1.5-2.2v-1.8c0-1-.6-1.8-1.4-2.2-.1-1.1-.4-2.2-1-3.1C17.8 5.7 15.2 4.5 12 4.5zM7 11.2h2.5c.8 0 1.5.7 1.5 1.5v2c0 .8-.7 1.5-1.5 1.5H7c-.8 0-1.5-.7-1.5-1.5v-2c0-.8.7-1.5 1.5-1.5zm7.5 0H17c.8 0 1.5.7 1.5 1.5v2c0 .8-.7 1.5-1.5 1.5h-2.5c-.8 0-1.5-.7-1.5-1.5v-2c0-.8.7-1.5 1.5-1.5zM8.2 12.6a.8.8 0 01.8.8v.6a.8.8 0 01-1.6 0v-.6a.8.8 0 01.8-.8zm7.6 0a.8.8 0 01.8.8v.6a.8.8 0 01-1.6 0v-.6a.8.8 0 01.8-.8z\"/>", monochrome: true },
+  cline: { viewBox: "0 0 24 24", inner: "<circle cx=\"12\" cy=\"4.5\" r=\"1.8\"/><rect x=\"11.2\" y=\"6\" width=\"1.6\" height=\"2.4\"/><path fill-rule=\"evenodd\" d=\"M6.8 8h10.4c1.6 0 2.8 1.2 2.8 2.8v1.2h.8c.7 0 1.2.5 1.2 1.2v2.6c0 .7-.5 1.2-1.2 1.2H20v.5c0 1.6-1.2 2.8-2.8 2.8H15l-1 1.2h-4l-1-1.2H6.8C5.2 20.3 4 19.1 4 17.5V17h-.8c-.7 0-1.2-.5-1.2-1.2v-2.6c0-.7.5-1.2 1.2-1.2H4v-1.2C4 9.2 5.2 8 6.8 8zm.4 2.3c-.6 0-1.1.5-1.1 1.1v5.2c0 .6.5 1.1 1.1 1.1h9.6c.6 0 1.1-.5 1.1-1.1v-5.2c0-.6-.5-1.1-1.1-1.1H7.2z\"/><rect x=\"8.4\" y=\"12\" width=\"1.8\" height=\"4\" rx=\"0.9\"/><rect x=\"13.8\" y=\"12\" width=\"1.8\" height=\"4\" rx=\"0.9\"/>", monochrome: true },
+  roo_code: { viewBox: "0 0 24 24", inner: "<path fill-rule=\"evenodd\" d=\"M9.6 2.2c.6-.1 1.3.4 1.5 1.3l.8 4.4c1.3.3 2.5.8 3.6 1.5l3.9 2.4c.9.5 1.2 1.6.7 2.4-.4.7-1.1 1.1-1.9 1.2l-3.6.4c-.7.1-1.4.4-1.9 1l-1.5 1.9c-.8 1-1.9 1.7-3.1 2l-2.6.6c-.9.2-1.6-.6-1.4-1.5l1-4.3c.3-1.4.2-2.9-.2-4.3L3.7 5.5c-.3-.9.3-1.8 1.2-1.8.6 0 1.2.4 1.5 1l1.8 3.1.2-4.2c0-.8.5-1.3 1.2-1.4zm3.9 8.2a1.1 1.1 0 100 2.2 1.1 1.1 0 000-2.2z\"/>", monochrome: true },
 };

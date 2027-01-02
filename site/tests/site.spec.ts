@@ -597,7 +597,7 @@ for (const item of pages) {
     }
   });
 
-  test(`${item.name}: download cards equal height, 0px CTA top offset, and unconditional v0.4.0 diff banner`, async ({ page }) => {
+  test(`${item.name}: download cards equal height, 0px CTA top offset, and unconditional v0.5.0 parity banner`, async ({ page }) => {
     trackExternalRequests(page);
     const downloadViewports = [
       { width: 768, height: 1024 },
@@ -656,7 +656,7 @@ for (const item of pages) {
         }
         expect(metrics.bannerShadow).toBe('none');
         expect(metrics.bannerBorder).toBe('0px');
-        expect(metrics.bannerText).toContain('v0.4.0');
+        expect(metrics.bannerText).toContain('v0.5.0');
         expect(metrics.bannerText).not.toMatch(BANNED_DOM_RE);
         expect(metrics.bannerRect.left).toBeLessThanOrEqual(metrics.cardRects[0].left + 1);
         expect(metrics.bannerRect.right).toBeGreaterThanOrEqual(metrics.cardRects[1].right - 1);
