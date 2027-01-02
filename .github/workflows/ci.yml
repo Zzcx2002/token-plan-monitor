@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  TZ: UTC
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -35,8 +38,11 @@ jobs:
               - 'tests/**'
               - 'scripts/**'
               - 'pyproject.toml'
+              - 'docs/workflow-contract.md'
+              - 'docs/carryover-ledger.json'
               - '.github/workflows/ci.yml'
               - '.github/workflows/release.yml'
+              - '.github/workflows/pages.yml'
             rust:
               - 'rust/**'
               - 'macos-app/**'
@@ -53,6 +59,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.lint == 'true' || needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      TZ: UTC
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -75,6 +83,7 @@ jobs:
     strategy:
       fail-fast: false
     env:
+      TZ: UTC
       TPM_TEST_NO_ACTIVATE: "1"
       TPM_NO_TRAY: "1"
     steps:
@@ -152,6 +161,7 @@ jobs:
     strategy:
       fail-fast: false
     env:
+      TZ: UTC
       TPM_TEST_NO_ACTIVATE: "1"
       TPM_NO_TRAY: "1"
       MACOSX_DEPLOYMENT_TARGET: "14.0"
@@ -206,6 +216,7 @@ jobs:
     strategy:
       fail-fast: false
     env:
+      TZ: UTC
       ASTRO_TELEMETRY_DISABLED: 1
     steps:
       - uses: actions/checkout@v4

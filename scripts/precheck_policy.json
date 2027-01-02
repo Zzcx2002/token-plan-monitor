@@ -1,6 +1,6 @@
 {
-  "schema_version": 1,
-  "default_wave_scope": "dual-h2",
+  "schema_version": 2,
+  "default_wave_scope": "strict",
   "max_release_win_bytes": 6134169,
   "loc": {
     "soft_limit": 600,
@@ -12,13 +12,11 @@
       { "dir": "macos-app/Tests", "glob": "*.swift", "label": "swift" }
     ]
   },
-  "permanent_blacklist": [
-    "rust/Cargo.toml",
-    "rust/Cargo.lock",
-    "rust/.cargo/config.toml",
+  "core_behavior_blacklist": [
     "rust/crates/tpm-core/Cargo.toml",
     "rust/crates/tpm-win/Cargo.toml",
     "rust/crates/tpm-ffi/Cargo.toml",
+    "rust/.cargo/config.toml",
     "rust/crates/tpm-core/src/schema/config.rs",
     "rust/crates/tpm-core/src/vault/slots.rs",
     "rust/crates/tpm-core/src/ledger/ddl.rs",
@@ -26,17 +24,29 @@
     "rust/crates/tpm-core/src/agent/grouping.rs",
     "rust/crates/tpm-core/src/presentation/agent_labels.rs",
     "rust/crates/tpm-oracle/**",
+    "rust/crates/tpm-ffi/include/tpm_ffi.h",
+    "src/**",
+    "assets/brand_icons/**"
+  ],
+  "version_and_release_linked_blacklist": [
+    "rust/Cargo.toml",
+    "rust/Cargo.lock",
+    "assets/TokenPlanMonitor.manifest",
+    "assets/design-tokens.json",
     "rust/scripts/verify_release_gates.ps1",
+    ".github/workflows/pages.yml",
+    ".github/workflows/release.yml",
     "site/**",
     "README*.md",
-    "docs/**",
-    "src/**",
-    "assets/brand_icons/**",
-    "assets/design-tokens.json",
-    ".github/workflows/pages.yml",
-    ".github/workflows/release.yml"
+    "docs/**"
   ],
   "wave_scopes": {
+    "dual-w4-tooling": [
+      "assets/app.ico",
+      "assets/app.png",
+      "assets/brand/**",
+      "docs/images/**"
+    ],
     "dual-h4b": [
       "rust/**",
       "macos-app/**",
@@ -87,6 +97,9 @@
     "win": "win-only"
   },
   "wave_scope_exemptions": {
+    "dual-w4-tooling": [
+      ".github/workflows/release.yml"
+    ],
     "dual-h4b": [
       "site/**",
       "README*.md",
@@ -105,6 +118,13 @@
     ],
     "dual-h3": [
       "rust/crates/tpm-core/src/vault/slots.rs"
+    ]
+  },
+  "wave_scope_allowed_paths": {
+    "dual-w4-tooling": [
+      "docs/workflow-contract.md",
+      "docs/carryover-ledger.json",
+      "docs/development.md"
     ]
   },
   "authorized_ignores": [

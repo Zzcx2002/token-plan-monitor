@@ -10,17 +10,22 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from workflow_guards import (  # noqa: E402
+    evaluate_blacklist,
+    evaluate_carryover_ledger,
+    evaluate_workflow_contracts,
+    strip_dot_slash,
+)
+
 SKIPPED_STATUSES = frozenset({"skipped", "skipped_non_win_host"})
-
-
-def strip_dot_slash(raw: str) -> str:
-    norm = raw.strip().strip('"').replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
-    return norm
 
 
 def run_git(repo_root: Path, args: list[str]) -> str:
@@ -56,31 +61,6 @@ def load_extra_rules(extra_arg: str) -> list[str]:
             if ln.strip() and not ln.strip().startswith("#")
         ]
     return [part.strip() for part in extra_arg.split(",") if part.strip()]
-
-
-def matches_rule_list(rel_path: str, rules: list[str]) -> bool:
-    norm = strip_dot_slash(rel_path)
-    norm_l = norm.lower()
-    for raw_rule in rules:
-        rule = strip_dot_slash(raw_rule)
-        if not rule or rule.startswith("#"):
-            continue
-        rule_l = rule.lower()
-        if rule.endswith("/**"):
-            if norm_l.startswith(rule_l[:-2]):
-                return True
-        elif rule.endswith("/"):
-            if norm_l.startswith(rule_l):
-                return True
-        elif "*" in rule or "?" in rule:
-            if "/" not in rule:
-                if "/" not in norm and fnmatch.fnmatch(norm_l, rule_l):
-                    return True
-            elif fnmatch.fnmatch(norm_l, rule_l):
-                return True
-        elif norm_l == rule_l:
-            return True
-    return False
 
 
 def collect_changed_files(repo_root: Path, base_sha: str) -> tuple[list[str], list[str]]:
@@ -359,38 +339,12 @@ def main() -> int:
     policy = load_policy(Path(args.policy))
     wave_scope = normalize_wave_scope(args.wave_scope, policy)
     extra_rules = load_extra_rules(args.extra_blacklist)
-    exemptions = {
-        strip_dot_slash(r).lower()
-        for r in policy.get("wave_scope_exemptions", {}).get(wave_scope, [])
-    }
-    rules = (
-        [
-            r
-            for r in policy["permanent_blacklist"]
-            if strip_dot_slash(r).lower() not in exemptions
-        ]
-        + list(policy["wave_scopes"][wave_scope])
-        + extra_rules
-    )
-
     gates_in: dict[str, Any] = json.loads(Path(args.gates_in).read_text(encoding="utf-8-sig"))
     changed, untracked = collect_changed_files(repo_root, args.base_sha)
     loc_gate, loc_summary = evaluate_loc(repo_root, policy)
-
-    blacklist_hits = [cf for cf in changed if matches_rule_list(cf, rules)]
-    bl_passed = len(blacklist_hits) == 0
-    bl_gate = {
-        "passed": bl_passed,
-        "wave_scope": wave_scope,
-        "changed_count": len(changed),
-        "hits": blacklist_hits,
-        "exempted_brand_icons": [],
-        "detail": (
-            f"0 blacklist hits (wave_scope={wave_scope})"
-            if bl_passed
-            else f"Blacklist touched: {', '.join(blacklist_hits)}"
-        ),
-    }
+    bl_gate = evaluate_blacklist(changed, policy, wave_scope, extra_rules)
+    ledger_gate = evaluate_carryover_ledger(repo_root)
+    wf_gate = evaluate_workflow_contracts(repo_root)
 
     banned_gate = evaluate_banned_terms(repo_root, args.base_sha, untracked)
     hygiene_gate = evaluate_hygiene(repo_root, args.base_sha, changed, policy)
@@ -418,6 +372,8 @@ def main() -> int:
         "blacklist": bl_gate,
         "banned_terms": banned_gate,
         "hygiene": hygiene_gate,
+        "carryover_ledger": ledger_gate,
+        "workflow_contracts": wf_gate,
         "oracle": gates_in["oracle"],
         "release_win": rel_gate,
     }
