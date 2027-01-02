@@ -1,0 +1,707 @@
+{
+  "case_count": 30,
+  "cases": [
+    {
+      "expected": {
+        "parsed": {
+          "account_id": "acct_demo",
+          "query": "api-version=2026&foo=bar",
+          "rest_path": "v1/chat/completions"
+        }
+      },
+      "id": "01_route_valid_with_query",
+      "input": {
+        "raw_path": "/p/acct_demo/v1/chat/completions?api-version=2026&foo=bar"
+      },
+      "op": "parse_route"
+    },
+    {
+      "expected": {
+        "parsed": null
+      },
+      "id": "02_route_missing_prefix",
+      "input": {
+        "raw_path": "/v1/chat/completions"
+      },
+      "op": "parse_route"
+    },
+    {
+      "expected": {
+        "parsed": null
+      },
+      "id": "03_route_reject_dotdot",
+      "input": {
+        "raw_path": "/p/acct1/v1/../admin/secret"
+      },
+      "op": "parse_route"
+    },
+    {
+      "expected": {
+        "parsed": null
+      },
+      "id": "04_route_reject_backslash",
+      "input": {
+        "raw_path": "/p/acct1/v1\\chat"
+      },
+      "op": "parse_route"
+    },
+    {
+      "expected": {
+        "parsed": null
+      },
+      "id": "05_route_reject_nul_byte",
+      "input": {
+        "raw_path": "/p/acct1/v1/chat%00.json"
+      },
+      "op": "parse_route"
+    },
+    {
+      "expected": {
+        "parsed": null
+      },
+      "id": "06_route_reject_percent_encoded_dotdot",
+      "input": {
+        "raw_path": "/p/acct1/v1/%2e%2e/secret"
+      },
+      "op": "parse_route"
+    },
+    {
+      "expected": {
+        "parsed": null
+      },
+      "id": "07_route_reject_double_encoded_dotdot",
+      "input": {
+        "raw_path": "/p/acct1/v1/%252e%252e/secret"
+      },
+      "op": "parse_route"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "url": "https://ark.cn-beijing.volces.com/api/v3/chat/completions?stream=true"
+      },
+      "id": "08_resolve_volcengine_v3_dedup",
+      "input": {
+        "account": {
+          "account_id": "volc",
+          "allow_unauthenticated_passthrough": true,
+          "balance_alert_threshold": null,
+          "base_url": "",
+          "currency": "USD",
+          "daily_budget": null,
+          "enabled": true,
+          "label": "Fixture",
+          "monthly_budget": null,
+          "provider": "volcengine_metered",
+          "proxy_inject_key": false,
+          "refresh_minutes": 15,
+          "region": "cn-beijing",
+          "reuse_plan_credentials": false,
+          "spike_10m_threshold": null
+        },
+        "headers": [],
+        "query": "stream=true",
+        "rest_path": "v3/chat/completions"
+      },
+      "op": "resolve_target_url"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "url": "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+      },
+      "id": "09_resolve_volcengine_v1_dedup",
+      "input": {
+        "account": {
+          "account_id": "volc",
+          "allow_unauthenticated_passthrough": true,
+          "balance_alert_threshold": null,
+          "base_url": "",
+          "currency": "USD",
+          "daily_budget": null,
+          "enabled": true,
+          "label": "Fixture",
+          "monthly_budget": null,
+          "provider": "volcengine_metered",
+          "proxy_inject_key": false,
+          "refresh_minutes": 15,
+          "region": "cn-beijing",
+          "reuse_plan_credentials": false,
+          "spike_10m_threshold": null
+        },
+        "headers": [],
+        "query": "",
+        "rest_path": "v1/chat/completions"
+      },
+      "op": "resolve_target_url"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "url": "https://dashscope.aliyuncs.com/apps/anthropic/v1/messages?beta=true"
+      },
+      "id": "10_resolve_bailian_anthropic_remap",
+      "input": {
+        "account": {
+          "account_id": "bl",
+          "allow_unauthenticated_passthrough": true,
+          "balance_alert_threshold": null,
+          "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+          "currency": "USD",
+          "daily_budget": null,
+          "enabled": true,
+          "label": "Fixture",
+          "monthly_budget": null,
+          "provider": "bailian_metered",
+          "proxy_inject_key": false,
+          "refresh_minutes": 15,
+          "region": "cn-beijing",
+          "reuse_plan_credentials": false,
+          "spike_10m_threshold": null
+        },
+        "headers": [
+          [
+            "anthropic-version",
+            "2023-06-01"
+          ]
+        ],
+        "query": "beta=true",
+        "rest_path": "v1/messages"
+      },
+      "op": "resolve_target_url"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "url": "https://api.deepseek.com/anthropic/v1/messages"
+      },
+      "id": "11_resolve_deepseek_anthropic_prefix",
+      "input": {
+        "account": {
+          "account_id": "ds",
+          "allow_unauthenticated_passthrough": true,
+          "balance_alert_threshold": null,
+          "base_url": "",
+          "currency": "USD",
+          "daily_budget": null,
+          "enabled": true,
+          "label": "Fixture",
+          "monthly_budget": null,
+          "provider": "deepseek",
+          "proxy_inject_key": false,
+          "refresh_minutes": 15,
+          "region": "cn-beijing",
+          "reuse_plan_credentials": false,
+          "spike_10m_threshold": null
+        },
+        "headers": [],
+        "query": "",
+        "rest_path": "anthropic/v1/messages"
+      },
+      "op": "resolve_target_url"
+    },
+    {
+      "expected": {
+        "category": "configuration",
+        "ok": false
+      },
+      "id": "12_resolve_ssrf_loopback_base_rejected",
+      "input": {
+        "account": {
+          "account_id": "bad",
+          "allow_unauthenticated_passthrough": true,
+          "balance_alert_threshold": null,
+          "base_url": "https://127.0.0.1:8443/v1",
+          "currency": "USD",
+          "daily_budget": null,
+          "enabled": true,
+          "label": "Fixture",
+          "monthly_budget": null,
+          "provider": "openai_compatible",
+          "proxy_inject_key": false,
+          "refresh_minutes": 15,
+          "region": "cn-beijing",
+          "reuse_plan_credentials": false,
+          "spike_10m_threshold": null
+        },
+        "headers": [],
+        "query": "",
+        "rest_path": "chat/completions"
+      },
+      "op": "resolve_target_url"
+    },
+    {
+      "expected": {
+        "allowed": true
+      },
+      "id": "13_host_allow_loopback_and_port",
+      "input": {
+        "host": "127.0.0.1:18765"
+      },
+      "op": "host_check"
+    },
+    {
+      "expected": {
+        "allowed": true
+      },
+      "id": "14_host_allow_ipv6_loopback",
+      "input": {
+        "host": "[::1]:18765"
+      },
+      "op": "host_check"
+    },
+    {
+      "expected": {
+        "allowed": false
+      },
+      "id": "15_host_reject_non_loopback_and_userinfo",
+      "input": {
+        "host": "127.0.0.1@evil.example.com"
+      },
+      "op": "host_check"
+    },
+    {
+      "expected": {
+        "status": 403
+      },
+      "id": "16_auth_reject_origin_403",
+      "input": {
+        "account": {
+          "account_id": "a",
+          "allow_unauthenticated_passthrough": false,
+          "balance_alert_threshold": null,
+          "base_url": "https://api.example.com/v1",
+          "currency": "USD",
+          "daily_budget": null,
+          "enabled": true,
+          "label": "Fixture",
+          "monthly_budget": null,
+          "provider": "openai_compatible",
+          "proxy_inject_key": true,
+          "refresh_minutes": 15,
+          "region": "cn-beijing",
+          "reuse_plan_credentials": false,
+          "spike_10m_threshold": null
+        },
+        "api_key": "sk-up",
+        "headers": [
+          [
+            "Host",
+            "127.0.0.1:18765"
+          ],
+          [
+            "Origin",
+            "https://evil.example.com"
+          ],
+          [
+            "Authorization",
+            "Bearer tok-123"
+          ]
+        ],
+        "proxy_token": "tok-123"
+      },
+      "op": "auth_check"
+    },
+    {
+      "expected": {
+        "status": 200
+      },
+      "id": "17_auth_inject_key_valid_bearer_200",
+      "input": {
+        "account": {
+          "account_id": "a",
+          "allow_unauthenticated_passthrough": false,
+          "balance_alert_threshold": null,
+          "base_url": "https://api.example.com/v1",
+          "currency": "USD",
+          "daily_budget": null,
+          "enabled": true,
+          "label": "Fixture",
+          "monthly_budget": null,
+          "provider": "openai_compatible",
+          "proxy_inject_key": true,
+          "refresh_minutes": 15,
+          "region": "cn-beijing",
+          "reuse_plan_credentials": false,
+          "spike_10m_threshold": null
+        },
+        "api_key": "sk-up",
+        "headers": [
+          [
+            "Host",
+            "127.0.0.1:18765"
+          ],
+          [
+            "Authorization",
+            "Bearer tok-123"
+          ]
+        ],
+        "proxy_token": "tok-123"
+      },
+      "op": "auth_check"
+    },
+    {
+      "expected": {
+        "status": 401
+      },
+      "id": "18_auth_passthrough_reject_bearer_401",
+      "input": {
+        "account": {
+          "account_id": "a",
+          "allow_unauthenticated_passthrough": false,
+          "balance_alert_threshold": null,
+          "base_url": "https://api.example.com/v1",
+          "currency": "USD",
+          "daily_budget": null,
+          "enabled": true,
+          "label": "Fixture",
+          "monthly_budget": null,
+          "provider": "openai_compatible",
+          "proxy_inject_key": false,
+          "refresh_minutes": 15,
+          "region": "cn-beijing",
+          "reuse_plan_credentials": false,
+          "spike_10m_threshold": null
+        },
+        "api_key": null,
+        "headers": [
+          [
+            "Host",
+            "127.0.0.1:18765"
+          ],
+          [
+            "Authorization",
+            "Bearer tok-123"
+          ]
+        ],
+        "proxy_token": "tok-123"
+      },
+      "op": "auth_check"
+    },
+    {
+      "expected": {
+        "forwarded_json": {
+          "messages": [
+            {
+              "content": "hi",
+              "role": "user"
+            }
+          ],
+          "model": "gpt-4o",
+          "stream": true,
+          "stream_options": {
+            "include_usage": true
+          },
+          "temperature": 0.2
+        },
+        "include_usage": true,
+        "is_stream": true,
+        "model": "gpt-4o",
+        "mutated": true,
+        "orig_len": 104,
+        "out_len": 134
+      },
+      "id": "19_inject_stream_options_openai",
+      "input": {
+        "body": "{\"model\": \"gpt-4o\", \"stream\": true, \"temperature\": 0.2, \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}",
+        "rest_path": "v1/chat/completions",
+        "return_json": true
+      },
+      "op": "maybe_inject_stream"
+    },
+    {
+      "expected": {
+        "forwarded_json": {
+          "model": "gpt-4o",
+          "stream": true,
+          "stream_options": {
+            "include_usage": false
+          }
+        },
+        "include_usage": false,
+        "is_stream": true,
+        "model": "gpt-4o",
+        "mutated": false,
+        "orig_len": 79,
+        "out_len": 79
+      },
+      "id": "20_inject_skip_existing_stream_options",
+      "input": {
+        "body": "{\"model\": \"gpt-4o\", \"stream\": true, \"stream_options\": {\"include_usage\": false}}",
+        "rest_path": "v1/chat/completions",
+        "return_json": true
+      },
+      "op": "maybe_inject_stream"
+    },
+    {
+      "expected": {
+        "forwarded_json": null,
+        "include_usage": null,
+        "is_stream": true,
+        "model": "big-gpt",
+        "mutated": false,
+        "orig_len": 2097355,
+        "out_len": 2097355
+      },
+      "id": "21_inject_fast_scan_over_2mib",
+      "input": {
+        "filler_bytes": 2097280,
+        "prefix": "{\"model\":\"big-gpt\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"",
+        "rest_path": "v1/chat/completions",
+        "return_json": false,
+        "suffix": "\"}]}"
+      },
+      "op": "maybe_inject_stream"
+    },
+    {
+      "expected": {
+        "model": "gpt-4o",
+        "usage": {
+          "cache_read_tokens": 400,
+          "cache_write_tokens": 0,
+          "input_tokens": 800,
+          "output_tokens": 300,
+          "reasoning_included_in_output": true,
+          "reasoning_tokens": 120,
+          "requests": 1
+        }
+      },
+      "id": "22_usage_openai_chat_cached_reasoning",
+      "input": {
+        "payload": {
+          "model": "gpt-4o",
+          "usage": {
+            "completion_tokens": 300,
+            "completion_tokens_details": {
+              "reasoning_tokens": 120
+            },
+            "prompt_tokens": 1200,
+            "prompt_tokens_details": {
+              "cached_tokens": 400
+            }
+          }
+        }
+      },
+      "op": "extract_usage"
+    },
+    {
+      "expected": {
+        "model": "deepseek-chat",
+        "usage": {
+          "cache_read_tokens": 700,
+          "cache_write_tokens": 0,
+          "input_tokens": 300,
+          "output_tokens": 200,
+          "reasoning_included_in_output": true,
+          "reasoning_tokens": 0,
+          "requests": 1
+        }
+      },
+      "id": "23_usage_deepseek_cache_hit_miss",
+      "input": {
+        "payload": {
+          "model": "deepseek-chat",
+          "usage": {
+            "completion_tokens": 200,
+            "prompt_cache_hit_tokens": 700,
+            "prompt_cache_miss_tokens": 300,
+            "prompt_tokens": 1000
+          }
+        }
+      },
+      "op": "extract_usage"
+    },
+    {
+      "expected": {
+        "model": "gpt-5",
+        "usage": {
+          "cache_read_tokens": 200,
+          "cache_write_tokens": 0,
+          "input_tokens": 700,
+          "output_tokens": 250,
+          "reasoning_included_in_output": true,
+          "reasoning_tokens": 80,
+          "requests": 1
+        }
+      },
+      "id": "24_usage_openai_responses_api",
+      "input": {
+        "payload": {
+          "response": {
+            "model": "gpt-5",
+            "usage": {
+              "input_tokens": 900,
+              "input_tokens_details": {
+                "cached_tokens": 200
+              },
+              "output_tokens": 250,
+              "output_tokens_details": {
+                "reasoning_tokens": 80
+              }
+            }
+          },
+          "type": "response.completed"
+        }
+      },
+      "op": "extract_usage"
+    },
+    {
+      "expected": {
+        "aborted": false,
+        "has_usage": true,
+        "model": "gpt-4o",
+        "usage": {
+          "cache_read_tokens": 100,
+          "cache_write_tokens": 0,
+          "input_tokens": 400,
+          "output_tokens": 120,
+          "reasoning_included_in_output": true,
+          "reasoning_tokens": 0,
+          "requests": 1
+        }
+      },
+      "id": "25_sse_openai_utf8_and_crlf_split",
+      "input": {
+        "aborted": false,
+        "chunks_hex": [
+          "646174613a207b226d6f64656c223a226770742d346f222c2263686f69636573223a5b7b2264656c7461223a7b22636f6e74656e74223a22e4bda0e5a5bde4b896e7958cf09f",
+          "9a80227d7d5d7d0d",
+          "0a0d0a646174613a207b226d6f64656c223a226770742d346f222c2263686f69636573223a5b5d2c227573616765223a7b2270726f6d70745f746f6b656e73223a3530302c22636f6d706c6574696f6e5f746f6b656e73223a3132302c2270726f6d70745f746f6b656e735f64657461696c73223a7b226361636865645f746f6b656e73223a3130307d7d7d0d0a0d0a646174613a205b444f4e455d0d0a0d0a"
+        ],
+        "fallback_model": "gpt-4o-mini"
+      },
+      "op": "sse_stream"
+    },
+    {
+      "expected": {
+        "aborted": false,
+        "has_usage": true,
+        "model": "claude-3-7-sonnet",
+        "usage": {
+          "cache_read_tokens": 150,
+          "cache_write_tokens": 50,
+          "input_tokens": 400,
+          "output_tokens": 95,
+          "reasoning_included_in_output": false,
+          "reasoning_tokens": 0,
+          "requests": 1
+        }
+      },
+      "id": "26_sse_anthropic_start_and_delta_merge",
+      "input": {
+        "aborted": false,
+        "chunks": [
+          "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-3-7-sonnet\",\"usage\":{\"input_tokens\":400,\"output_tokens\":0,\"cache_read_input_tokens\":150,\"cache_creation_input_tokens\":50}}}\n\n",
+          "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":95}}\n\n"
+        ],
+        "fallback_model": null
+      },
+      "op": "sse_stream"
+    },
+    {
+      "expected": {
+        "aborted": true,
+        "has_usage": true,
+        "model": "claude-3-7-sonnet",
+        "usage": null
+      },
+      "id": "27_sse_anthropic_aborted_suppresses_usage",
+      "input": {
+        "aborted": true,
+        "chunks": [
+          "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-3-7-sonnet\",\"usage\":{\"input_tokens\":400,\"output_tokens\":0}}}\n\n"
+        ],
+        "fallback_model": null
+      },
+      "op": "sse_stream"
+    },
+    {
+      "expected": {
+        "aborted": false,
+        "has_usage": true,
+        "model": "tail-model",
+        "usage": {
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "input_tokens": 2048,
+          "output_tokens": 512,
+          "reasoning_included_in_output": true,
+          "reasoning_tokens": 0,
+          "requests": 1
+        }
+      },
+      "id": "28_sse_oversized_line_64k_tail_buffer",
+      "input": {
+        "aborted": false,
+        "chunks": [
+          "data: {\"id\":\"huge\",\"text\":\"",
+          {
+            "byte": "z",
+            "repeat_byte": 614400
+          },
+          "\",\"model\":\"tail-model\",\"usage\":{\"prompt_tokens\":2048,\"completion_tokens\":512}}\n"
+        ],
+        "fallback_model": null
+      },
+      "op": "sse_stream"
+    },
+    {
+      "expected": {
+        "count": 2,
+        "event_ids": [
+          "px-001",
+          "px-002"
+        ]
+      },
+      "id": "29_spool_replay_dedup_and_malformed",
+      "input": {
+        "lines": [
+          "",
+          "{\"v\": 1, \"id\": \"px-001\", \"t\": \"2026-12-22T12:00:00Z\", \"account_id\": \"a1\", \"provider\": \"deepseek\", \"model\": \"deepseek-chat\", \"usage\": {\"input_tokens\": 10, \"output_tokens\": 5, \"requests\": 1}, \"estimated_cost\": \"0.001\", \"cache_saved_cost\": \"0\", \"currency\": \"CNY\", \"status_code\": 200, \"latency_ms\": 20, \"source\": \"local_proxy\", \"rid\": \"r1\"}",
+          "{corrupt json",
+          "{\"v\": 1, \"id\": \"px-001\", \"t\": \"2026-12-22T12:00:00Z\", \"account_id\": \"a1\", \"provider\": \"deepseek\", \"model\": \"deepseek-chat\", \"usage\": {\"input_tokens\": 10, \"output_tokens\": 5, \"requests\": 1}, \"estimated_cost\": \"0.001\", \"cache_saved_cost\": \"0\", \"currency\": \"CNY\", \"status_code\": 200, \"latency_ms\": 20, \"source\": \"local_proxy\", \"rid\": \"r1\"}",
+          "{\"v\": 1, \"id\": \"px-002\", \"t\": \"2026-12-22T12:01:00Z\", \"account_id\": \"a1\", \"provider\": \"deepseek\", \"model\": \"deepseek-chat\", \"usage\": {\"input_tokens\": 20, \"output_tokens\": 8, \"requests\": 1}, \"estimated_cost\": \"0.002\", \"cache_saved_cost\": \"0\", \"currency\": \"CNY\", \"status_code\": 200, \"latency_ms\": 25, \"source\": \"local_proxy\", \"rid\": \"r2\"}",
+          "{\"v\": 1, \"id\": \"px-002\", \"t\": \"2026-12-22T12:01:00Z\", \"account_id\": \"a1\", \"provider\": \"deepseek\", \"model\": \"deepseek-chat\", \"usage\": {\"input_tokens\": 20, \"output_tokens\": 8, \"requests\": 1}, \"estimated_cost\": \"0.002\", \"cache_saved_cost\": \"0\", \"currency\": \"CNY\", \"status_code\": 200, \"latency_ms\": 25, \"source\": \"local_proxy\", \"rid\": \"r2\"}"
+        ]
+      },
+      "op": "spool_replay_dedup"
+    },
+    {
+      "expected": {
+        "status": 200
+      },
+      "id": "30_auth_passthrough_unauth_allowed_200",
+      "input": {
+        "account": {
+          "account_id": "a",
+          "allow_unauthenticated_passthrough": true,
+          "balance_alert_threshold": null,
+          "base_url": "https://api.example.com/v1",
+          "currency": "USD",
+          "daily_budget": null,
+          "enabled": true,
+          "label": "Fixture",
+          "monthly_budget": null,
+          "provider": "openai_compatible",
+          "proxy_inject_key": false,
+          "refresh_minutes": 15,
+          "region": "cn-beijing",
+          "reuse_plan_credentials": false,
+          "spike_10m_threshold": null
+        },
+        "api_key": null,
+        "headers": [
+          [
+            "Host",
+            "localhost:18765"
+          ]
+        ],
+        "proxy_token": null
+      },
+      "op": "auth_check"
+    }
+  ],
+  "schema_version": 1,
+  "subcommand": "suite6-proxy",
+  "suite": "suite6_proxy"
+}

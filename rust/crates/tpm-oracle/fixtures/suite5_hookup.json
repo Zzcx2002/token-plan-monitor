@@ -1,0 +1,1177 @@
+{
+  "case_count": 28,
+  "cases": [
+    {
+      "expected": {
+        "normalized": "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+        "ok": true,
+        "rewritten_from": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/"
+      },
+      "id": "01_claude_normalize_bailian_compatible_rewrite",
+      "input": {
+        "provider": "bailian",
+        "raw": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/"
+      },
+      "op": "claude_normalize_url"
+    },
+    {
+      "expected": {
+        "normalized": "https://token-plan-cn.xiaomimimo.com/anthropic",
+        "ok": true,
+        "rewritten_from": "https://token-plan-cn.xiaomimimo.com/v1"
+      },
+      "id": "02_claude_normalize_mimo_v1_rewrite",
+      "input": {
+        "provider": "xiaomi_mimo",
+        "raw": "https://token-plan-cn.xiaomimimo.com/v1"
+      },
+      "op": "claude_normalize_url"
+    },
+    {
+      "expected": {
+        "ok": false
+      },
+      "id": "03_claude_normalize_reject_userinfo_smuggling",
+      "input": {
+        "provider": "bailian",
+        "raw": "https://token-plan.cn-beijing@evil.example.invalid/apps/anthropic"
+      },
+      "op": "claude_normalize_url"
+    },
+    {
+      "expected": {
+        "ok": false
+      },
+      "id": "04_claude_normalize_reject_cross_provider",
+      "input": {
+        "provider": "bailian",
+        "raw": "https://ark.cn-beijing.volces.com/api/plan"
+      },
+      "op": "claude_normalize_url"
+    },
+    {
+      "expected": {
+        "added_keys": [
+          "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+          "ANTHROPIC_DEFAULT_OPUS_MODEL",
+          "ANTHROPIC_DEFAULT_SONNET_MODEL"
+        ],
+        "backup_created": false,
+        "claude_json": {
+          "hasCompletedOnboarding": true,
+          "projects": {
+            "C:/demo/proj": {
+              "lastCost": 0.01
+            }
+          }
+        },
+        "created": true,
+        "ok": true,
+        "onboarding_ok": true,
+        "preserved_env_keys": 0,
+        "removed_keys": [],
+        "set_keys": [
+          "ANTHROPIC_AUTH_TOKEN",
+          "ANTHROPIC_BASE_URL",
+          "ANTHROPIC_MODEL",
+          "CLAUDE_CODE_AUTO_MODE_MODEL",
+          "CLAUDE_CODE_SUBAGENT_MODEL"
+        ],
+        "settings_json": {
+          "env": {
+            "ANTHROPIC_AUTH_TOKEN": "sk-sp-demo-synthetic-0001",
+            "ANTHROPIC_BASE_URL": "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "qwen3.8-max",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "qwen3.8-max",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": "qwen3.8-max",
+            "ANTHROPIC_MODEL": "qwen3.8-max",
+            "CLAUDE_CODE_AUTO_MODE_MODEL": "qwen3.8-flash",
+            "CLAUDE_CODE_SUBAGENT_MODEL": "qwen3.6-flash"
+          },
+          "model": "qwen3.8-max"
+        }
+      },
+      "id": "05_claude_apply_fresh_create_and_onboarding",
+      "input": {
+        "initial_claude_json_text": "{\"projects\":{\"C:/demo/proj\":{\"lastCost\":0.01}}}\n",
+        "mark_onboarding": true,
+        "request": {
+          "api_key": "sk-sp-demo-synthetic-0001",
+          "auto_mode_model": "qwen3.8-flash",
+          "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+          "model": "qwen3.8-max",
+          "provider": "bailian",
+          "subagent_model": "qwen3.6-flash"
+        }
+      },
+      "op": "claude_apply"
+    },
+    {
+      "expected": {
+        "added_keys": [
+          "ANTHROPIC_DEFAULT_SONNET_MODEL",
+          "CLAUDE_CODE_SUBAGENT_MODEL"
+        ],
+        "backup_created": true,
+        "created": false,
+        "ok": true,
+        "preserved_env_keys": 2,
+        "removed_keys": [
+          "ANTHROPIC_API_KEY"
+        ],
+        "set_keys": [
+          "ANTHROPIC_AUTH_TOKEN",
+          "ANTHROPIC_BASE_URL",
+          "ANTHROPIC_DEFAULT_OPUS_MODEL",
+          "ANTHROPIC_MODEL"
+        ],
+        "settings_json": {
+          "env": {
+            "ANTHROPIC_AUTH_TOKEN": "ark-demo-synthetic-0002",
+            "ANTHROPIC_BASE_URL": "https://ark.cn-beijing.volces.com/api/plan",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "custom-haiku",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "doubao-seed-2.0-code",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": "doubao-seed-2.0-code",
+            "ANTHROPIC_MODEL": "doubao-seed-2.0-code",
+            "CLAUDE_CODE_SUBAGENT_MODEL": "doubao-seed-2.0-code",
+            "CUSTOM_USER_VAR": "keep-me"
+          },
+          "model": "doubao-seed-2.0-code",
+          "permissions": {
+            "allow": [
+              "Read"
+            ]
+          }
+        }
+      },
+      "id": "06_claude_apply_jsonc_alias_tier_and_shadow_removal",
+      "input": {
+        "initial_settings_text": "{\n  // User hand-tuned Claude settings\n  \"model\": \"opus\",\n  \"permissions\": { \"allow\": [\"Read\"] },\n  \"env\": {\n    \"ANTHROPIC_API_KEY\": \"sk-ant-legacy-shadow\",\n    \"ANTHROPIC_DEFAULT_OPUS_MODEL\": \"old-opus\",\n    \"ANTHROPIC_DEFAULT_HAIKU_MODEL\": \"custom-haiku\",\n    \"CUSTOM_USER_VAR\": \"keep-me\",\n  },\n}\n",
+        "request": {
+          "api_key": "ark-demo-synthetic-0002",
+          "auto_mode_model": "",
+          "base_url": "https://ark.cn-beijing.volces.com/api/plan",
+          "model": "doubao-seed-2.0-code",
+          "provider": "volcengine",
+          "subagent_model": ""
+        }
+      },
+      "op": "claude_apply"
+    },
+    {
+      "expected": {
+        "added_keys": [
+          "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+          "ANTHROPIC_DEFAULT_OPUS_MODEL",
+          "ANTHROPIC_DEFAULT_SONNET_MODEL",
+          "CLAUDE_CODE_SUBAGENT_MODEL"
+        ],
+        "backup_created": false,
+        "claude_json_raw": "{not valid json",
+        "created": true,
+        "ok": true,
+        "onboarding_ok": false,
+        "preserved_env_keys": 0,
+        "removed_keys": [],
+        "set_keys": [
+          "ANTHROPIC_AUTH_TOKEN",
+          "ANTHROPIC_BASE_URL",
+          "ANTHROPIC_MODEL"
+        ],
+        "settings_json": {
+          "env": {
+            "ANTHROPIC_AUTH_TOKEN": "tp-demo-synthetic-0003",
+            "ANTHROPIC_BASE_URL": "https://token-plan-cn.xiaomimimo.com/anthropic",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "mimo-v2.6-pro",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "mimo-v2.6-pro",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": "mimo-v2.6-pro",
+            "ANTHROPIC_MODEL": "mimo-v2.6-pro",
+            "CLAUDE_CODE_SUBAGENT_MODEL": "mimo-v2.6-pro"
+          },
+          "model": "mimo-v2.6-pro"
+        }
+      },
+      "id": "07_claude_onboarding_skips_corrupt_claude_json",
+      "input": {
+        "initial_claude_json_text": "{not valid json",
+        "mark_onboarding": true,
+        "request": {
+          "api_key": "tp-demo-synthetic-0003",
+          "base_url": "https://token-plan-cn.xiaomimimo.com/anthropic",
+          "model": "mimo-v2.6-pro",
+          "provider": "xiaomi_mimo"
+        }
+      },
+      "op": "claude_apply"
+    },
+    {
+      "expected": {
+        "normalized": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        "ok": true,
+        "rewritten_from": "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic/"
+      },
+      "id": "08_codex_normalize_urls_bailian_and_mimo",
+      "input": {
+        "provider": "bailian",
+        "raw": "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic/"
+      },
+      "op": "codex_normalize_url"
+    },
+    {
+      "expected": {
+        "normalized": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "ok": true,
+        "rewritten_from": "https://ark.cn-beijing.volces.com/api/coding/v3/responses"
+      },
+      "id": "09_codex_normalize_strip_responses_suffix",
+      "input": {
+        "provider": "volcengine",
+        "raw": "https://ark.cn-beijing.volces.com/api/coding/v3/responses"
+      },
+      "op": "codex_normalize_url"
+    },
+    {
+      "expected": {
+        "auth_json_unchanged": true,
+        "backup_created": false,
+        "created": true,
+        "ok": true,
+        "toml_text": "model_provider = \"volcengine\"\nmodel = \"doubao-seed-2.0-code\"\nmodel_reasoning_effort = \"high\"\n\n[model_providers.volcengine]\nname = \"火山方舟\"\nbase_url = \"https://ark.cn-beijing.volces.com/api/plan/v3\"\nwire_api = \"responses\"\nrequires_openai_auth = false\nexperimental_bearer_token = \"ark-demo-synthetic-key\"\n"
+      },
+      "id": "10_codex_apply_fresh_bearer_with_auth_sentinel",
+      "input": {
+        "auth_json_sentinel": "{\"tokens\":{\"access_token\":\"synthetic-oauth-untouched\"}}",
+        "request": {
+          "api_key": "ark-demo-synthetic-key",
+          "auth_style": "bearer",
+          "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+          "model": "doubao-seed-2.0-code",
+          "provider": "volcengine",
+          "provider_id": "volcengine",
+          "provider_name": "火山方舟",
+          "reasoning_effort": "high",
+          "wire_api": "responses"
+        }
+      },
+      "op": "codex_apply"
+    },
+    {
+      "expected": {
+        "auth_json_unchanged": true,
+        "backup_created": true,
+        "created": false,
+        "ok": true,
+        "toml_text": "# Top-level user comment\nmodel_provider = \"bailian\"\nmodel = \"qwen3.8-max\"\nnotify = [\n  \"python\",\n  \"-m\",\n  \"hook\"\n]\n\n# Keep MCP server block intact\n\n[mcp_servers.demo]\ncommand = \"node\"\nargs = [\"server.js\"]\n\n[model_providers.bailian]\nname = \"阿里云百炼\"\nbase_url = \"https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\nenv_key = \"DASHSCOPE_API_KEY\"\n# Custom provider comment\ncustom_flag = true\n"
+      },
+      "id": "11_codex_apply_preserve_comments_notify_mcp_servers",
+      "input": {
+        "auth_json_sentinel": "{\"auth_mode\":\"chatgpt\"}",
+        "initial_toml": "# Top-level user comment\nmodel_provider = \"volcengine\"\nmodel = \"old-model\"\nmodel_reasoning_effort = \"low\"\nnotify = [\n  \"python\",\n  \"-m\",\n  \"hook\"\n]\n\n# Keep MCP server block intact\n[mcp_servers.demo]\ncommand = \"node\"\nargs = [\"server.js\"]\n\n[model_providers.bailian]\nname = \"Old Bailian\"\nbase_url = \"https://old.example.invalid\"\nwire_api = \"chat\"\nexperimental_bearer_token = \"old-tok\"\n# Custom provider comment\ncustom_flag = true\n",
+        "request": {
+          "auth_style": "env_key",
+          "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+          "env_key": "DASHSCOPE_API_KEY",
+          "model": "qwen3.8-max",
+          "provider": "bailian",
+          "provider_id": "bailian",
+          "provider_name": "阿里云百炼",
+          "reasoning_effort": "",
+          "wire_api": "responses"
+        }
+      },
+      "op": "codex_apply"
+    },
+    {
+      "expected": {
+        "auth_json_unchanged": true,
+        "model": "",
+        "ok": true,
+        "restored_default": true,
+        "toml_text": "# User header\napproval_policy = \"on-request\"\n\n[mcp_servers.git]\ncommand = \"uvx\"\n\n[model_providers.bailian]\nname = \"阿里云百炼\"\nbase_url = \"https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\nenv_key = \"DASHSCOPE_API_KEY\"\n"
+      },
+      "id": "12_codex_restore_managed_preserves_sections",
+      "input": {
+        "auth_json_sentinel": "{\"auth_mode\":\"chatgpt\",\"untouched\":true}",
+        "initial_toml": "# User header\nmodel_provider = \"bailian\"\nmodel = \"qwen3.8-max\"\napproval_policy = \"on-request\"\n\n[mcp_servers.git]\ncommand = \"uvx\"\n\n[model_providers.bailian]\nname = \"阿里云百炼\"\nbase_url = \"https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\nenv_key = \"DASHSCOPE_API_KEY\"\n"
+      },
+      "op": "codex_restore"
+    },
+    {
+      "expected": {
+        "auth_json_unchanged": true,
+        "model": "o3-custom",
+        "ok": true,
+        "restored_default": true,
+        "toml_text": "model = \"o3-custom\"\n\n[model_providers.custom_corp]\nbase_url = \"https://llm.corp.invalid/v1\"\n"
+      },
+      "id": "13_codex_restore_non_managed_keeps_model",
+      "input": {
+        "auth_json_sentinel": "{\"untouched\":1}",
+        "initial_toml": "model_provider = \"custom_corp\"\nmodel = \"o3-custom\"\n\n[model_providers.custom_corp]\nbase_url = \"https://llm.corp.invalid/v1\"\n"
+      },
+      "op": "codex_restore"
+    },
+    {
+      "expected": {
+        "normalized": "https://ark.cn-beijing.volces.com/api/plan",
+        "ok": true,
+        "rewritten_from": "https://ark.cn-beijing.volces.com/api/plan/v3/v1/messages"
+      },
+      "id": "14_hermes_normalize_anthropic_strips_messages_and_v3",
+      "input": {
+        "api_mode": "anthropic_messages",
+        "provider": "volcengine",
+        "raw": "https://ark.cn-beijing.volces.com/api/plan/v3/v1/messages"
+      },
+      "op": "hermes_normalize_url"
+    },
+    {
+      "expected": {
+        "backup_created": false,
+        "created": true,
+        "env_unchanged": true,
+        "ok": true,
+        "parsed_config": {
+          "agent": {
+            "reasoning_effort": "medium"
+          },
+          "model": {
+            "default": "mimo-v2.6-pro",
+            "provider": "tpm-mimo"
+          },
+          "providers": {
+            "tpm-mimo": {
+              "api_key": "tp-demo-synthetic-hermes",
+              "api_mode": "chat_completions",
+              "base_url": "https://token-plan-cn.xiaomimimo.com/v1",
+              "default_model": "mimo-v2.6-pro",
+              "name": "小米 MiMo"
+            }
+          }
+        },
+        "yaml_text": "providers:\n  tpm-mimo:\n    name: \"小米 MiMo\"\n    base_url: \"https://token-plan-cn.xiaomimimo.com/v1\"\n    api_mode: \"chat_completions\"\n    default_model: \"mimo-v2.6-pro\"\n    api_key: \"tp-demo-synthetic-hermes\"\n\nmodel:\n  provider: \"tpm-mimo\"\n  default: \"mimo-v2.6-pro\"\n\nagent:\n  reasoning_effort: \"medium\"\n"
+      },
+      "id": "15_hermes_apply_fresh_create_with_env_sentinel",
+      "input": {
+        "env_sentinel": "USER_SECRET=never-touch-this\n",
+        "request": {
+          "api_key": "tp-demo-synthetic-hermes",
+          "api_mode": "chat_completions",
+          "auth_style": "api_key",
+          "base_url": "https://token-plan-cn.xiaomimimo.com/v1",
+          "model": "mimo-v2.6-pro",
+          "provider": "xiaomi_mimo",
+          "provider_name": "小米 MiMo",
+          "reasoning_effort": "medium",
+          "slug": "tpm-mimo"
+        }
+      },
+      "op": "hermes_apply"
+    },
+    {
+      "expected": {
+        "backup_created": true,
+        "created": false,
+        "env_unchanged": true,
+        "ok": true,
+        "parsed_config": {
+          "agent": {
+            "max_steps": "20",
+            "reasoning_effort": "high"
+          },
+          "model": {
+            "default": "qwen3.8-max",
+            "provider": "tpm-bailian",
+            "temperature": "0.2"
+          },
+          "providers": {
+            "tpm-bailian": {
+              "api_mode": "codex_responses",
+              "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+              "default_model": "qwen3.8-max",
+              "key_env": "DASHSCOPE_API_KEY",
+              "name": "阿里云百炼"
+            },
+            "user-custom": {
+              "api_mode": "chat_completions",
+              "base_url": "https://custom.example.invalid/v1",
+              "default_model": "my-model",
+              "key_env": "MY_CUSTOM_KEY",
+              "name": "User Custom"
+            }
+          },
+          "telemetry": "false"
+        },
+        "yaml_text": "# Hermes Agent personal config\ntelemetry: false\n\n# Model settings\nmodel:\n    # Legacy base_url should be stripped\n    provider: \"tpm-bailian\"\n    default: \"qwen3.8-max\"\n    temperature: 0.2\n\nproviders:\n    user-custom:\n        name: \"User Custom\"\n        base_url: \"https://custom.example.invalid/v1\"\n        api_mode: \"chat_completions\"\n        default_model: \"my-model\"\n        key_env: \"MY_CUSTOM_KEY\"\n    # Keep comment before managed block\n    tpm-bailian:\n      name: \"阿里云百炼\"\n      base_url: \"https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1\"\n      api_mode: \"codex_responses\"\n      default_model: \"qwen3.8-max\"\n      key_env: \"DASHSCOPE_API_KEY\"\n\nagent:\n    max_steps: 20\n    reasoning_effort: \"high\"\n"
+      },
+      "id": "16_hermes_apply_preserve_comments_indent_strip_legacy_model_keys",
+      "input": {
+        "env_sentinel": "EXISTING_ENV=1\n",
+        "initial_yaml": "# Hermes Agent personal config\ntelemetry: false\n\n# Model settings\nmodel:\n    # Legacy base_url should be stripped\n    base_url: \"https://legacy.invalid/v1\"\n    api_key: \"old-inline-key\"\n    api_mode: \"chat_completions\"\n    provider: \"old-prov\"\n    default: \"old-model\"\n    temperature: 0.2\n\nproviders:\n    user-custom:\n        name: \"User Custom\"\n        base_url: \"https://custom.example.invalid/v1\"\n        api_mode: \"chat_completions\"\n        default_model: \"my-model\"\n        key_env: \"MY_CUSTOM_KEY\"\n    # Keep comment before managed block\n    tpm-bailian:\n        name: \"Old Bailian\"\n        base_url: \"https://old.invalid\"\n        api_mode: \"chat_completions\"\n        default_model: \"old\"\n        api_key: \"old\"\n\nagent:\n    max_steps: 20\n    reasoning_effort: \"low\"\n",
+        "request": {
+          "api_mode": "codex_responses",
+          "auth_style": "env_key",
+          "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+          "env_key": "DASHSCOPE_API_KEY",
+          "model": "qwen3.8-max",
+          "provider": "bailian",
+          "provider_name": "阿里云百炼",
+          "reasoning_effort": "high",
+          "slug": "tpm-bailian"
+        }
+      },
+      "op": "hermes_apply"
+    },
+    {
+      "expected": {
+        "ok": false
+      },
+      "id": "17_hermes_apply_reject_inline_flow_providers",
+      "input": {
+        "initial_yaml": "providers: { inline_one: { base_url: \"https://x.invalid\" } }\n",
+        "request": {
+          "api_key": "sk-sp-demo-0001",
+          "api_mode": "chat_completions",
+          "auth_style": "api_key",
+          "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+          "model": "qwen3.8-max",
+          "provider": "bailian",
+          "provider_name": "阿里云百炼",
+          "slug": "tpm-bailian"
+        }
+      },
+      "op": "hermes_apply"
+    },
+    {
+      "expected": {
+        "env_unchanged": true,
+        "ok": true,
+        "restored_default": true,
+        "yaml_text": "# Top comment\nproviders:\n  user-corp:\n    name: \"Corp\"\n    base_url: \"https://corp.invalid/v1\"\n\nmodel:\n  default: \"qwen3.8-max\"\n"
+      },
+      "id": "18_hermes_restore_keeps_user_provider_and_env",
+      "input": {
+        "env_sentinel": "KEEP_ENV=yes\n",
+        "initial_yaml": "# Top comment\nproviders:\n  user-corp:\n    name: \"Corp\"\n    base_url: \"https://corp.invalid/v1\"\n  tpm-bailian:\n    name: \"阿里云百炼\"\n    base_url: \"https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1\"\n\nmodel:\n  provider: \"tpm-bailian\"\n  default: \"qwen3.8-max\"\n"
+      },
+      "op": "hermes_restore"
+    },
+    {
+      "expected": {
+        "env_unchanged": true,
+        "ok": true,
+        "restored_default": true,
+        "yaml_text": "providers: {}\n\nmodel: {}\n"
+      },
+      "id": "19_hermes_restore_collapses_empty_blocks",
+      "input": {
+        "env_sentinel": "A=1\n",
+        "initial_yaml": "providers:\n  tpm-mimo:\n    name: \"小米 MiMo\"\n    base_url: \"https://token-plan-cn.xiaomimimo.com/v1\"\n\nmodel:\n  provider: \"tpm-mimo\"\n"
+      },
+      "op": "hermes_restore"
+    },
+    {
+      "expected": {
+        "auth_json": {
+          "profiles": {
+            "tpm-bailian:default": {
+              "key": "sk-sp-demo-openclaw-0001",
+              "provider": "tpm-bailian",
+              "type": "api_key"
+            }
+          },
+          "version": 1
+        },
+        "backup_count": 0,
+        "config_json": {
+          "agents": {
+            "defaults": {
+              "model": {
+                "primary": "tpm-bailian/qwen3.8-max"
+              },
+              "models": {
+                "tpm-bailian/qwen3.8-max": {}
+              }
+            }
+          },
+          "auth": {
+            "profiles": {
+              "tpm-bailian:default": {
+                "mode": "api_key",
+                "provider": "tpm-bailian"
+              }
+            }
+          },
+          "models": {
+            "mode": "merge",
+            "providers": {
+              "tpm-bailian": {
+                "api": "openai-completions",
+                "apiKey": "sk-sp-demo-openclaw-0001",
+                "auth": "api-key",
+                "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "models": [
+                  {
+                    "id": "qwen3.8-max",
+                    "name": "qwen3.8-max"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "created": true,
+        "models_json": null,
+        "models_json_synced": false,
+        "ok": true
+      },
+      "id": "20_openclaw_apply_fresh_api_key_creates_auth_profiles",
+      "input": {
+        "request": {
+          "api": "openai-completions",
+          "api_key": "sk-sp-demo-openclaw-0001",
+          "auth_style": "api_key",
+          "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+          "model": "qwen3.8-max",
+          "provider": "bailian",
+          "provider_id": "tpm-bailian",
+          "provider_name": "阿里云百炼"
+        }
+      },
+      "op": "openclaw_apply"
+    },
+    {
+      "expected": {
+        "auth_json": {
+          "profiles": {
+            "openai-codex:default": {
+              "accessToken": "synthetic-oauth-untouched",
+              "provider": "openai-codex",
+              "type": "oauth"
+            },
+            "tpm-mimo:default": {
+              "key": "tp-demo-synthetic-openclaw",
+              "provider": "tpm-mimo",
+              "type": "api_key"
+            }
+          },
+          "version": 1
+        },
+        "backup_count": 3,
+        "config_json": {
+          "agents": {
+            "defaults": {
+              "model": {
+                "fallbacks": [
+                  "openai-codex/gpt-5"
+                ],
+                "primary": "tpm-mimo/mimo-v2.6-pro"
+              },
+              "models": {
+                "tpm-mimo/mimo-v2.6-pro": {}
+              }
+            }
+          },
+          "auth": {
+            "profiles": {
+              "openai-codex:default": {
+                "mode": "oauth",
+                "provider": "openai-codex"
+              },
+              "tpm-mimo:default": {
+                "mode": "api_key",
+                "provider": "tpm-mimo"
+              }
+            }
+          },
+          "models": {
+            "mode": "merge",
+            "providers": {
+              "openai-codex": {
+                "api": "openai-responses",
+                "baseUrl": "https://api.openai.com/v1"
+              },
+              "tpm-mimo": {
+                "api": "anthropic-messages",
+                "apiKey": "tp-demo-synthetic-openclaw",
+                "auth": "api-key",
+                "baseUrl": "https://token-plan-cn.xiaomimimo.com/anthropic",
+                "models": [
+                  {
+                    "id": "mimo-v2-flash",
+                    "name": "MiMo Flash"
+                  },
+                  {
+                    "id": "mimo-v2.6-pro",
+                    "name": "mimo-v2.6-pro"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "created": false,
+        "models_json": {
+          "providers": {
+            "tpm-mimo": {
+              "api": "anthropic-messages",
+              "apiKey": "tp-demo-synthetic-openclaw",
+              "baseUrl": "https://token-plan-cn.xiaomimimo.com/anthropic",
+              "models": [
+                {
+                  "id": "mimo-v2-flash",
+                  "name": "MiMo Flash"
+                },
+                {
+                  "id": "mimo-v2.6-pro",
+                  "name": "mimo-v2.6-pro"
+                }
+              ]
+            }
+          }
+        },
+        "models_json_synced": true,
+        "ok": true
+      },
+      "id": "21_openclaw_apply_preserves_oauth_and_syncs_models_json",
+      "input": {
+        "initial_auth": {
+          "profiles": {
+            "openai-codex:default": {
+              "accessToken": "synthetic-oauth-untouched",
+              "provider": "openai-codex",
+              "type": "oauth"
+            }
+          },
+          "version": 1
+        },
+        "initial_config": {
+          "agents": {
+            "defaults": {
+              "model": {
+                "fallbacks": [
+                  "openai-codex/gpt-5"
+                ],
+                "primary": "openai-codex/gpt-5"
+              }
+            }
+          },
+          "auth": {
+            "profiles": {
+              "openai-codex:default": {
+                "mode": "oauth",
+                "provider": "openai-codex"
+              }
+            }
+          },
+          "models": {
+            "mode": "merge",
+            "providers": {
+              "openai-codex": {
+                "api": "openai-responses",
+                "baseUrl": "https://api.openai.com/v1"
+              },
+              "tpm-mimo": {
+                "api": "openai-completions",
+                "baseUrl": "https://old.invalid/v1",
+                "models": [
+                  {
+                    "id": "mimo-v2-flash",
+                    "name": "MiMo Flash"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "initial_models": {
+          "providers": {
+            "tpm-mimo": {
+              "api": "openai-completions",
+              "apiKey": "old-key",
+              "baseUrl": "https://stale.invalid/v1",
+              "models": [
+                {
+                  "id": "mimo-v2-flash",
+                  "name": "MiMo Flash"
+                }
+              ]
+            }
+          }
+        },
+        "request": {
+          "api": "anthropic-messages",
+          "api_key": "tp-demo-synthetic-openclaw",
+          "auth_style": "api_key",
+          "base_url": "https://token-plan-cn.xiaomimimo.com/anthropic",
+          "model": "mimo-v2.6-pro",
+          "provider": "xiaomi_mimo",
+          "provider_id": "tpm-mimo",
+          "provider_name": "小米 MiMo"
+        }
+      },
+      "op": "openclaw_apply"
+    },
+    {
+      "expected": {
+        "auth_json": {
+          "profiles": {
+            "openai-codex:default": {
+              "accessToken": "keep-oauth",
+              "provider": "openai-codex",
+              "type": "oauth"
+            }
+          },
+          "version": 1
+        },
+        "backup_count": 2,
+        "config_json": {
+          "agents": {
+            "defaults": {
+              "model": {
+                "primary": "tpm-volcengine/doubao-seed-2.0-code"
+              },
+              "models": {
+                "tpm-volcengine/doubao-seed-2.0-code": {}
+              }
+            }
+          },
+          "auth": {
+            "profiles": {
+              "openai-codex:default": {
+                "mode": "oauth",
+                "provider": "openai-codex"
+              }
+            }
+          },
+          "models": {
+            "mode": "merge",
+            "providers": {
+              "tpm-volcengine": {
+                "api": "openai-responses",
+                "apiKey": {
+                  "id": "ARK_API_KEY",
+                  "provider": "default",
+                  "source": "env"
+                },
+                "auth": "api-key",
+                "baseUrl": "https://ark.cn-beijing.volces.com/api/plan/v3",
+                "models": [
+                  {
+                    "id": "doubao-seed-2.0-code",
+                    "name": "doubao-seed-2.0-code"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "created": false,
+        "models_json": {
+          "providers": {
+            "other-vendor": {
+              "baseUrl": "https://other.invalid/v1"
+            }
+          }
+        },
+        "models_json_synced": false,
+        "ok": true
+      },
+      "id": "22_openclaw_apply_env_key_cleans_auth_profile_without_creating_models",
+      "input": {
+        "initial_auth": {
+          "profiles": {
+            "openai-codex:default": {
+              "accessToken": "keep-oauth",
+              "provider": "openai-codex",
+              "type": "oauth"
+            },
+            "tpm-volcengine:default": {
+              "key": "old-key",
+              "provider": "tpm-volcengine",
+              "type": "api_key"
+            }
+          },
+          "version": 1
+        },
+        "initial_config": {
+          "auth": {
+            "profiles": {
+              "openai-codex:default": {
+                "mode": "oauth",
+                "provider": "openai-codex"
+              },
+              "tpm-volcengine:default": {
+                "mode": "api_key",
+                "provider": "tpm-volcengine"
+              }
+            }
+          },
+          "models": {
+            "mode": "merge",
+            "providers": {}
+          }
+        },
+        "initial_models": {
+          "providers": {
+            "other-vendor": {
+              "baseUrl": "https://other.invalid/v1"
+            }
+          }
+        },
+        "request": {
+          "api": "openai-responses",
+          "auth_style": "env_key",
+          "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+          "env_key": "ARK_API_KEY",
+          "model": "doubao-seed-2.0-code",
+          "provider": "volcengine",
+          "provider_id": "tpm-volcengine",
+          "provider_name": "火山方舟"
+        }
+      },
+      "op": "openclaw_apply"
+    },
+    {
+      "expected": {
+        "auth_json": {
+          "profiles": {
+            "openai-codex:default": {
+              "accessToken": "keep-me",
+              "provider": "openai-codex",
+              "type": "oauth"
+            }
+          },
+          "version": 1
+        },
+        "config_json": {
+          "agents": {
+            "defaults": {
+              "model": {
+                "fallbacks": [
+                  "tpm-mimo/mimo-v2.6-pro",
+                  "openai-codex/gpt-5"
+                ],
+                "primary": "openai-codex/gpt-5"
+              },
+              "models": {
+                "openai-codex/gpt-5": {}
+              }
+            }
+          },
+          "auth": {
+            "profiles": {
+              "openai-codex:default": {
+                "mode": "oauth",
+                "provider": "openai-codex"
+              }
+            }
+          },
+          "models": {
+            "mode": "merge",
+            "providers": {
+              "openai-codex": {
+                "baseUrl": "https://api.openai.com/v1"
+              }
+            }
+          }
+        },
+        "models_json": {
+          "providers": {
+            "openai-codex": {
+              "baseUrl": "https://api.openai.com/v1"
+            }
+          }
+        },
+        "models_json_synced": true,
+        "ok": true,
+        "restored_default": true
+      },
+      "id": "23_openclaw_restore_promotes_fallback_and_preserves_oauth",
+      "input": {
+        "initial_auth": {
+          "profiles": {
+            "openai-codex:default": {
+              "accessToken": "keep-me",
+              "provider": "openai-codex",
+              "type": "oauth"
+            },
+            "tpm-bailian:default": {
+              "key": "rm-me",
+              "provider": "tpm-bailian",
+              "type": "api_key"
+            }
+          },
+          "version": 1
+        },
+        "initial_config": {
+          "agents": {
+            "defaults": {
+              "model": {
+                "fallbacks": [
+                  "tpm-mimo/mimo-v2.6-pro",
+                  "openai-codex/gpt-5"
+                ],
+                "primary": "tpm-bailian/qwen3.8-max"
+              },
+              "models": {
+                "openai-codex/gpt-5": {},
+                "tpm-bailian/qwen3.8-max": {}
+              }
+            }
+          },
+          "auth": {
+            "profiles": {
+              "openai-codex:default": {
+                "mode": "oauth",
+                "provider": "openai-codex"
+              },
+              "tpm-bailian:default": {
+                "mode": "api_key",
+                "provider": "tpm-bailian"
+              }
+            }
+          },
+          "models": {
+            "mode": "merge",
+            "providers": {
+              "openai-codex": {
+                "baseUrl": "https://api.openai.com/v1"
+              },
+              "tpm-bailian": {
+                "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+              }
+            }
+          }
+        },
+        "initial_models": {
+          "providers": {
+            "openai-codex": {
+              "baseUrl": "https://api.openai.com/v1"
+            },
+            "tpm-bailian": {
+              "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+            }
+          }
+        }
+      },
+      "op": "openclaw_restore"
+    },
+    {
+      "expected": {
+        "key_results": [
+          true,
+          true,
+          false,
+          false,
+          false,
+          false
+        ],
+        "url_results": [
+          true,
+          true,
+          true,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ]
+      },
+      "id": "24_mimo_official_domain_and_key_guards",
+      "input": {
+        "keys": [
+          "tp-demo-personal-0001",
+          "ttp-demo-team-0002",
+          "sk-payg-key-0003",
+          "SK-UPPER-PAYG-0004",
+          "   ",
+          null
+        ],
+        "urls": [
+          "https://token-plan-cn.xiaomimimo.com/v1",
+          "https://token-plan-sgp.xiaomimimo.com/anthropic",
+          "https://token-plan-ams.xiaomimimo.com/v1",
+          "http://token-plan-cn.xiaomimimo.com/v1",
+          "https://token-plan-cn.xiaomimimo.com:443/v1",
+          "https://token-plan-cn.xiaomimimo.com/v1?x=1",
+          "https://token-plan-cn.xiaomimimo.com/v1#frag",
+          "https://user@token-plan-cn.xiaomimimo.com/v1",
+          "https://token-plan-cn.xiaomimimo.com.evil.invalid/v1",
+          "https://api.xiaomimimo.com/v1",
+          ""
+        ]
+      },
+      "op": "mimo_guards"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "preset": {
+          "account_id": "mimo-1",
+          "account_label": "我的 MiMo",
+          "api_key": "",
+          "api_mode": "",
+          "auth_style": "",
+          "base_url": "https://token-plan-sgp.xiaomimimo.com/anthropic",
+          "feedback_message": "",
+          "feedback_tone": "ok",
+          "is_metered_proxy": false,
+          "key_hint": "",
+          "plan_type": "token_plan",
+          "provider": "xiaomi_mimo",
+          "region": "sgp",
+          "supports_mimo_key_reuse": true,
+          "target_id": "claude",
+          "wire_api": ""
+        }
+      },
+      "id": "25_preset_mimo_direct_claude_allows_key_reuse",
+      "input": {
+        "option": {
+          "account_id": "mimo-1",
+          "account_label": "我的 MiMo",
+          "kind": "plan",
+          "label": "套餐 · MiMo",
+          "plan_type": "token_plan",
+          "provider": "xiaomi_mimo",
+          "region": "sgp",
+          "source_id": "plan:mimo-1:token_plan"
+        },
+        "target_id": "claude"
+      },
+      "op": "derive_preset"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "preset": {
+          "account_id": "b1",
+          "account_label": "百炼账号",
+          "api_key": "",
+          "api_mode": "",
+          "auth_style": "",
+          "base_url": "https://coding.dashscope.aliyuncs.com/v1",
+          "feedback_message": "",
+          "feedback_tone": "ok",
+          "is_metered_proxy": false,
+          "key_hint": "监控 AK/SK 与推理 Key 独立，请确认下方 API Key",
+          "plan_type": "coding_plan",
+          "provider": "bailian",
+          "region": "cn-beijing",
+          "supports_mimo_key_reuse": false,
+          "target_id": "codex",
+          "wire_api": "chat"
+        }
+      },
+      "id": "26_preset_bailian_coding_plan_codex_wire_chat",
+      "input": {
+        "option": {
+          "account_id": "b1",
+          "account_label": "百炼账号",
+          "kind": "plan",
+          "label": "套餐 · 百炼 Coding",
+          "plan_type": "coding_plan",
+          "provider": "bailian",
+          "region": "cn-beijing",
+          "source_id": "plan:b1:coding_plan"
+        },
+        "target_id": "codex"
+      },
+      "op": "derive_preset"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "preset": {
+          "account_id": "v1",
+          "account_label": "方舟账号",
+          "api_key": "",
+          "api_mode": "anthropic_messages",
+          "auth_style": "",
+          "base_url": "https://ark.cn-beijing.volces.com/api/plan",
+          "feedback_message": "",
+          "feedback_tone": "ok",
+          "is_metered_proxy": false,
+          "key_hint": "监控 AK/SK 与推理 Key 独立，请确认下方 API Key",
+          "plan_type": "agent_plan",
+          "provider": "volcengine",
+          "region": "cn-beijing",
+          "supports_mimo_key_reuse": false,
+          "target_id": "hermes",
+          "wire_api": ""
+        }
+      },
+      "id": "27_preset_volcengine_agent_plan_hermes_anthropic",
+      "input": {
+        "api_mode": "anthropic_messages",
+        "option": {
+          "account_id": "v1",
+          "account_label": "方舟账号",
+          "kind": "plan",
+          "label": "套餐 · 火山方舟",
+          "plan_type": "agent_plan",
+          "provider": "volcengine",
+          "region": "cn-beijing",
+          "source_id": "plan:v1:agent_plan"
+        },
+        "target_id": "hermes"
+      },
+      "op": "derive_preset"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "preset": {
+          "account_id": "acct-m1",
+          "account_label": "按量百炼",
+          "api_key": "tpm-proxy-demo-token",
+          "api_mode": "",
+          "auth_style": "api_key",
+          "base_url": "http://127.0.0.1:18765/p/acct-m1/v1",
+          "feedback_message": "已填入本地代理：按量百炼（http://127.0.0.1:18765/p/acct-m1/v1）（已填入本地代理令牌）",
+          "feedback_tone": "ok",
+          "is_metered_proxy": true,
+          "key_hint": "",
+          "plan_type": "",
+          "provider": "bailian",
+          "region": "",
+          "supports_mimo_key_reuse": false,
+          "target_id": "openclaw",
+          "wire_api": ""
+        }
+      },
+      "id": "28_preset_metered_proxy_inject_and_passthrough",
+      "input": {
+        "api_mode": "openai-completions",
+        "option": {
+          "account_id": "acct-m1",
+          "account_label": "按量百炼",
+          "kind": "metered_proxy",
+          "label": "代理 · 按量账号",
+          "metered_info": {
+            "account_id": "acct-m1",
+            "allow_unauthenticated_passthrough": false,
+            "enabled": true,
+            "label": "按量百炼",
+            "provider": "bailian_metered",
+            "proxy_inject_key": true
+          },
+          "provider": "bailian",
+          "source_id": "proxy:acct-m1"
+        },
+        "proxy_port": 18765,
+        "proxy_running": true,
+        "proxy_token": "tpm-proxy-demo-token",
+        "target_id": "openclaw"
+      },
+      "op": "derive_preset"
+    }
+  ],
+  "schema_version": 1,
+  "subcommand": "suite5-hookup",
+  "suite": "suite5_hookup"
+}
