@@ -458,7 +458,11 @@ pub(crate) fn build_snapshot_json(rt: &TpmRuntime) -> String {
             is_estimated: state.metered.is_estimated,
             today_tokens: state.metered.today_tokens,
             today_dims: MeteredTodayDimsDto {
-                input: state.metered.today_dims.input,
+                input: state
+                    .metered
+                    .today_dims
+                    .input
+                    .saturating_add(state.metered.today_dims.cache_write),
                 output: state
                     .metered
                     .today_dims

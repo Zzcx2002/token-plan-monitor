@@ -1,0 +1,255 @@
+{
+  "schema_version": 1,
+  "max_open_defects": 10,
+  "baseline_sha": "a1ed5101649d9c83697752631e7a6edad0460c8a",
+  "items": [
+    {
+      "id": "UI-H4B-P2-01",
+      "severity": "P2",
+      "status": "open",
+      "owner": "UI",
+      "target_wave": "Wave Site-Polish",
+      "files": [
+        "site/src/assets/screenshots/history.png",
+        "site/src/assets/screenshots/history-dark.png",
+        "site/tests/site.spec.ts"
+      ],
+      "evidence": "Site screenshot regeneration and Playwright visual baselines deferred to keep site/** strictly 0 diff in Wave W4-Tooling."
+    },
+    {
+      "id": "UI-H4B-P3-03",
+      "severity": "P3",
+      "status": "open",
+      "owner": "UI",
+      "target_wave": "Wave Site-Polish",
+      "files": [
+        "site/src/styles/global.css",
+        "site/src/styles/showcase.css"
+      ],
+      "evidence": "Minor raw hex literals in site global.css and showcase.css deferred to Wave Site-Polish to avoid extra pages.yml deploys."
+    },
+    {
+      "id": "UI-H4B-P3-04",
+      "severity": "P3",
+      "status": "open",
+      "owner": "UI",
+      "target_wave": "Wave Site-Polish",
+      "files": [
+        "docs/images/hookup-9cli.png",
+        "docs/images/history-ark.png",
+        "docs/images/island-expanded.png",
+        "docs/images/details-ark.png"
+      ],
+      "evidence": "Fixture root causes fixed and guarded in C1; PNG re-export deferred to Wave Site-Polish to maintain 0 PNG diff."
+    },
+    {
+      "id": "W4-SITE-TOKEN-01",
+      "severity": "P3",
+      "status": "open",
+      "owner": "UI",
+      "target_wave": "Wave Site-Polish",
+      "files": [
+        "site/src/styles/tokens.css"
+      ],
+      "evidence": "Lines 138 and 200 define --accent-link: #6BB6FF (AA pass >= 6.30:1 on dark surfaces); allowlisted read-only until aligned with #70BEFF/#85C2FF."
+    },
+    {
+      "id": "W4-SITE-OGVER-01",
+      "severity": "P3",
+      "status": "open",
+      "owner": "PM",
+      "target_wave": "Wave Site-Polish",
+      "files": [
+        "site/scripts/make-icons-and-og.mjs"
+      ],
+      "evidence": "Line 269 logs literal v0.5.0 instead of reading rust/Cargo.toml [workspace.package].version; deferred to keep site/** 0 diff."
+    },
+    {
+      "id": "RESTORE-H4B-01",
+      "severity": "P2",
+      "status": "closed",
+      "owner": "PM",
+      "target_wave": "Wave H4-B",
+      "closed_in": "Wave H4-B",
+      "closed_sha": "a1ed5101",
+      "files": [
+        "docs/development.md"
+      ],
+      "evidence": "Resolved in Wave H4-B merge a1ed5101."
+    },
+    {
+      "id": "H4B-DOC-01",
+      "severity": "P3",
+      "status": "closed",
+      "owner": "PM",
+      "target_wave": "Wave H4-B",
+      "closed_in": "Wave H4-B",
+      "closed_sha": "a1ed5101",
+      "files": [
+        "docs/development.md"
+      ],
+      "evidence": "Bilingual README/docs and v0.5.0 site docs aligned in Wave H4-B merge a1ed5101."
+    },
+    {
+      "id": "LOW-H4A-01",
+      "severity": "P3",
+      "status": "closed",
+      "owner": "Architect",
+      "target_wave": "Wave W4-Tooling",
+      "closed_in": "Wave W4-Tooling",
+      "closed_sha": "5d43e20e",
+      "files": [
+        "rust/crates/tpm-core/src/runtime/mod.rs",
+        "rust/crates/tpm-win/src/cli_ops.rs",
+        "rust/crates/tpm-ffi/src/lib.rs"
+      ],
+      "evidence": "Aligned TPM_ABI_VERSION to tpm_core::runtime::TPM_CONTRACT_ABI_VERSION = 2 with compile-time assert in tpm-ffi."
+    },
+    {
+      "id": "LOW-H4A-02",
+      "severity": "P3",
+      "status": "closed",
+      "owner": "QA",
+      "target_wave": "Wave W4-Tooling",
+      "closed_in": "Wave W4-Tooling",
+      "closed_sha": "5d43e20e",
+      "files": [
+        "rust/crates/tpm-win/src/main_window/settings/r8_blind_review_extra_tests.rs",
+        "rust/crates/tpm-win/src/main_window/settings/r8_lane_ui_extra_tests.rs"
+      ],
+      "evidence": "Hardened underscore assertions against dynamic %TEMP% paths without weakening UI underscore checks."
+    },
+    {
+      "id": "W4-D28-01",
+      "severity": "P2",
+      "status": "closed",
+      "owner": "Architect",
+      "target_wave": "Wave W4-Tooling",
+      "closed_in": "Wave W4-Tooling",
+      "closed_sha": "5d43e20e",
+      "files": [
+        "rust/crates/tpm-ffi/src/snapshot_dto.rs"
+      ],
+      "evidence": "Folded cache_write into MeteredTodayDimsDto.input via saturating_add matching TokenDims3Dto::from."
+    },
+    {
+      "id": "UI-H4B-P3-02",
+      "severity": "P3",
+      "status": "closed",
+      "owner": "UI",
+      "target_wave": "Wave W4-Tooling",
+      "closed_in": "Wave W4-Tooling",
+      "closed_sha": "5d43e20e",
+      "files": [
+        "rust/crates/tpm-win/src/ui_snapshot_invariants_tests.rs"
+      ],
+      "evidence": "Fixed all four showcase fixture root causes and added ui-snapshot semantic invariant tests with 0 PNG diff."
+    },
+    {
+      "id": "W4-COMP-535",
+      "severity": "P2",
+      "status": "closed",
+      "owner": "UI",
+      "target_wave": "Wave W4-Tooling",
+      "closed_in": "Wave W4-Tooling",
+      "closed_sha": "65ee1700",
+      "files": [
+        "macos-app/Sources/TokenPlanMonitorApp/Components.swift"
+      ],
+      "evidence": "Replaced #C6CCD8 toggle off-track fill with theme.tokens.progressTrack in C2."
+    },
+    {
+      "id": "W4-SSOT-01",
+      "severity": "P2",
+      "status": "closed",
+      "owner": "PM",
+      "target_wave": "Wave W4-Tooling",
+      "closed_in": "Wave W4-Tooling",
+      "closed_sha": "chore/wave-w4-tooling-guards",
+      "files": [
+        "docs/workflow-contract.md",
+        "docs/carryover-ledger.json",
+        "docs/development.md",
+        "scripts/precheck_policy.json",
+        "scripts/workflow_guards.py",
+        "scripts/precheck_eval.py"
+      ],
+      "evidence": "Landed in-repo Workflow v4.1 SSOT, binary carryover ledger, and precheck_policy.json schema_version 2 split."
+    },
+    {
+      "id": "W4-TOOL-01",
+      "severity": "P2",
+      "status": "closed",
+      "owner": "Architect",
+      "target_wave": "Wave W4-Tooling",
+      "closed_in": "Wave W4-Tooling",
+      "closed_sha": "chore/wave-w4-tooling-guards",
+      "files": [
+        ".github/workflows/release.yml"
+      ],
+      "evidence": "Added workflow_dispatch dry_run (default true), non-tag fail-closed check, and dry-run checkout-less gh auth probe."
+    },
+    {
+      "id": "W4-TOOL-02",
+      "severity": "P2",
+      "status": "closed",
+      "owner": "Architect",
+      "target_wave": "Wave W4-Tooling",
+      "closed_in": "Wave W4-Tooling",
+      "closed_sha": "chore/wave-w4-tooling-guards",
+      "files": [
+        ".gitattributes",
+        ".github/workflows/ci.yml",
+        "scripts/precheck.ps1",
+        "scripts/precheck.sh",
+        "scripts/prefreeze_scan.py"
+      ],
+      "evidence": "Pinned workflow LF, added static workflow contract checks, TZ=UTC default, .repo_root cache stamps, and prefreeze_scan.py."
+    },
+    {
+      "id": "W4-TOOL-03",
+      "severity": "P2",
+      "status": "closed",
+      "owner": "UI",
+      "target_wave": "Wave W4-Tooling",
+      "closed_in": "Wave W4-Tooling",
+      "closed_sha": "chore/wave-w4-tooling-guards",
+      "files": [
+        "scripts/check_design_tokens.py"
+      ],
+      "evidence": "Added stdlib cross-platform design-token parity, WCAG 2.1 0.04045 contrast, and banned-hex checker."
+    },
+    {
+      "id": "W4-TOOL-04",
+      "severity": "P2",
+      "status": "closed",
+      "owner": "QA",
+      "target_wave": "Wave W4-Tooling",
+      "closed_in": "Wave W4-Tooling",
+      "closed_sha": "chore/wave-w4-tooling-guards",
+      "files": [
+        "scripts/bundle_sync.py",
+        "macos-app/scripts/upgrade_app_atomic.sh",
+        "macos-app/scripts/build_dmg.sh"
+      ],
+      "evidence": "Added stdlib bundle_sync.py create/verify/fetch alongside macOS scratch stamp and opt-in atomic upgrader."
+    },
+    {
+      "id": "W4-ARCH-01",
+      "severity": "P2",
+      "status": "closed",
+      "owner": "Architect",
+      "target_wave": "Wave W4-Tooling",
+      "closed_in": "Wave W4-Tooling",
+      "closed_sha": "chore/wave-w4-tooling-guards",
+      "files": [
+        "rust/crates/tpm-ffi/contracts/snapshot_v2_contract.json",
+        "rust/crates/tpm-ffi/src/tests_v2_dto.rs",
+        "macos-app/Tests/TokenPlanMonitorAppTests/FFIBridgeTests.swift",
+        "macos-app/Tests/TokenPlanMonitorAppTests/SnapshotV2ContractTests.swift",
+        "tests/test_architecture.py"
+      ],
+      "evidence": "Added pure-JSON snapshot v2 contract, Rust/Swift round-trip tests, 5-anchor ABI v2 parity, and static Swift key audit."
+    }
+  ]
+}

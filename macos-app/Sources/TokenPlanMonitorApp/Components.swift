@@ -532,7 +532,7 @@ struct TPMPreviewSafeToggle: View {
                         .fill(
                             (isOn.wrappedValue
                                 ? theme.tokens.buttonFill
-                                : RGBA(hex: "#C6CCD8")).color
+                                : theme.tokens.progressTrack).color
                         )
                         .frame(width: 28, height: 16)
                     Circle()

@@ -1,0 +1,1352 @@
+{
+  "schema_version": 2,
+  "abi_version": 2,
+  "legacy_fallback_keys": [
+    "plan_scope",
+    "is_bot_direct"
+  ],
+  "banned_display_keys": [
+    "cache_write",
+    "cacheWrite",
+    "cache_creation",
+    "cache_creation_input_tokens"
+  ],
+  "root_object": "SnapshotRootDto",
+  "objects": {
+    "SnapshotRootDto": {
+      "required": {
+        "abi_version": "integer",
+        "revision": "integer",
+        "scope_hash": "string",
+        "data_dir": "string",
+        "running": "boolean",
+        "updated_label": "string",
+        "is_refreshing": "boolean",
+        "theme_pref": "string",
+        "system_is_dark": "boolean",
+        "effective_is_dark": "boolean",
+        "card_style": "string",
+        "card_plan_mode": "string",
+        "card_metered_mode": "string",
+        "card_tab_mode": "string",
+        "top_most": "boolean",
+        "agent_enabled": "boolean",
+        "agent_show_island": "boolean",
+        "agent_show_on_card": "boolean",
+        "agent_island_show_idle": "boolean",
+        "accounts": "array:object:PlanAccountDto",
+        "active_plan_index": "integer",
+        "metered": "object:MeteredSummaryDto",
+        "agents": "array:object:AgentRowDto",
+        "agent_overflow": "integer",
+        "m3": "object:M3ViewDto|null",
+        "proxy_status": "object:ProxyStatusDto",
+        "pending_alerts": "array:object:AlertNotificationDto",
+        "appearance": "object:AppearancePreferencesDto",
+        "widget": "object:WidgetFileDto",
+        "agents_config": "object:AgentsFileDto",
+        "config_accounts": "array:object:PlanAccountConfigDto"
+      },
+      "optional": {
+        "config_settings": "object:ConfigSettingsDto",
+        "metered_prefs": "object:MeteredPrefsDto",
+        "vault_error_zh": "string",
+        "prefs_warning_zh": "string",
+        "installed_agents_scan": "object:InstallScanDto",
+        "agent_updates": "object:AgentUpdateReportDto"
+      }
+    },
+    "WindowQuotaDto": {
+      "required": {
+        "label": "string",
+        "used_percent": "number",
+        "tone": "string",
+        "risk": "string",
+        "threshold_percent": "number",
+        "reset_label": "string"
+      },
+      "optional": {
+        "quota": "number",
+        "used": "number",
+        "burn_rate_pct_per_hour": "number",
+        "eta_seconds": "integer",
+        "time_progress": "number"
+      }
+    },
+    "PlanAccountDto": {
+      "required": {
+        "id": "string",
+        "name": "string",
+        "brand_id": "string",
+        "tone": "string",
+        "windows": "array:object:WindowQuotaDto",
+        "last_error": "string|null",
+        "is_stale": "boolean",
+        "stale_hint": "string|null",
+        "updated_hint": "string|null",
+        "vault_saved": "boolean",
+        "vault_masked_suffix": "string|null",
+        "vault_ak_masked_suffix": "string|null"
+      },
+      "optional": {
+        "vault_error_zh": "string",
+        "plan_name": "string",
+        "plan_tier": "string",
+        "plan_tier_source": "string"
+      }
+    },
+    "MeteredAccountDto": {
+      "required": {
+        "name": "string",
+        "brand_id": "string",
+        "today_cost": "string",
+        "today_tokens": "integer",
+        "live_tok_s": "number",
+        "balance": "string|null",
+        "balance_alert": "boolean",
+        "points_balance": "string|null",
+        "is_estimated": "boolean"
+      },
+      "optional": {}
+    },
+    "MeteredVaultStatusDto": {
+      "required": {
+        "account_id": "string",
+        "provider": "string",
+        "label": "string",
+        "enabled": "boolean",
+        "vault_saved": "boolean",
+        "vault_masked_suffix": "string|null"
+      },
+      "optional": {
+        "vault_error_zh": "string"
+      }
+    },
+    "MeteredTodayDimsDto": {
+      "required": {
+        "input": "integer",
+        "output": "integer",
+        "cache_read": "integer"
+      },
+      "optional": {}
+    },
+    "MeteredSummaryDto": {
+      "required": {
+        "enabled": "boolean",
+        "today_cost": "string",
+        "month_cost": "string",
+        "currency_symbol": "string",
+        "currency_code": "string",
+        "usd_to_cny_rate": "string|null",
+        "is_estimated": "boolean",
+        "today_tokens": "integer",
+        "today_dims": "object:MeteredTodayDimsDto",
+        "live_tok_s": "number",
+        "accounts": "array:object:MeteredAccountDto",
+        "vault_status": "array:object:MeteredVaultStatusDto"
+      },
+      "optional": {}
+    },
+    "AgentRowDto": {
+      "required": {
+        "brand_id": "string",
+        "phase": "string",
+        "status_text": "string",
+        "is_subagent": "boolean",
+        "is_last_child": "boolean",
+        "elapsed_label": "string",
+        "subagent_count": "integer",
+        "subagent_kind": "string",
+        "elapsed_base_secs": "integer|null",
+        "is_orca": "boolean",
+        "is_bot": "boolean",
+        "source": "string"
+      },
+      "optional": {
+        "title": "string",
+        "workspace": "string",
+        "remote_host": "string"
+      }
+    },
+    "AgentGroupDto": {
+      "required": {
+        "id": "string",
+        "parent": "object:AgentRowDto",
+        "collapsed_phase": "string",
+        "raw_status": "string",
+        "display_status": "string",
+        "waiting_for_subagents": "boolean",
+        "subagents": "array:object:AgentRowDto",
+        "is_orphan": "boolean"
+      },
+      "optional": {
+        "title": "string",
+        "workspace": "string"
+      }
+    },
+    "ProxyStatusDto": {
+      "required": {
+        "enabled": "boolean",
+        "port": "integer",
+        "error": "string|null"
+      },
+      "optional": {}
+    },
+    "AlertNotificationDto": {
+      "required": {
+        "dedup_key": "string",
+        "title": "string",
+        "body": "string",
+        "warning": "boolean"
+      },
+      "optional": {}
+    },
+    "TokenDims3Dto": {
+      "required": {
+        "input": "integer",
+        "output": "integer",
+        "cache_read": "integer"
+      },
+      "optional": {}
+    },
+    "DashboardTokenDimsDto": {
+      "required": {
+        "input": "integer",
+        "output": "integer",
+        "cache_read": "integer",
+        "total": "integer"
+      },
+      "optional": {}
+    },
+    "UiPrefsDto": {
+      "required": {
+        "density": "string",
+        "palette": "string"
+      },
+      "optional": {}
+    },
+    "HeroDashboardDto": {
+      "required": {
+        "today_cost": "string",
+        "today_cache_saved": "string",
+        "lowest_account_name": "string",
+        "lowest_window_label": "string",
+        "lowest_tone": "string",
+        "nearest_reset_label": "string",
+        "active_agent_count": "integer",
+        "active_subagent_count": "integer",
+        "total_agent_count": "integer"
+      },
+      "optional": {
+        "effective_daily_budget": "string",
+        "daily_budget_pct": "number",
+        "lowest_remaining_pct": "number"
+      }
+    },
+    "WindowKpiDto": {
+      "required": {
+        "dims": "object:DashboardTokenDimsDto",
+        "total_tokens": "integer",
+        "requests": "integer",
+        "cost": "string",
+        "cache_saved_cost": "string",
+        "cache_hit_rate_pct": "number",
+        "active_models": "integer",
+        "active_sources": "integer",
+        "daily_avg_cost": "string",
+        "spark_tokens": "array:number",
+        "spark_cost": "array:number",
+        "spark_cache_hit": "array:number",
+        "spark_activity": "array:number"
+      },
+      "optional": {
+        "tokens_delta_pct": "number",
+        "cost_delta_pct": "number",
+        "cache_hit_delta_pct": "number",
+        "active_models_delta_pct": "number"
+      }
+    },
+    "HourlyPointDto": {
+      "required": {
+        "dims": "object:DashboardTokenDimsDto",
+        "cost": "string",
+        "cache_saved": "string",
+        "requests": "integer"
+      },
+      "optional": {}
+    },
+    "HeatmapDayCellDto": {
+      "required": {
+        "date": "string",
+        "total_tokens": "integer",
+        "cost_f64": "number",
+        "requests": "integer",
+        "tier": "string"
+      },
+      "optional": {}
+    },
+    "ModelDictEntryDto": {
+      "required": {
+        "model_key": "string",
+        "display_name": "string",
+        "brand_id": "string"
+      },
+      "optional": {}
+    },
+    "SourceDictEntryDto": {
+      "required": {
+        "source_id": "string",
+        "label": "string"
+      },
+      "optional": {}
+    },
+    "DailyCellDto": {
+      "required": {
+        "day_offset": "integer",
+        "source_idx": "integer",
+        "model_idx": "integer",
+        "requests": "integer",
+        "dims": "object:DashboardTokenDimsDto",
+        "cost_f64": "number",
+        "cache_saved_f64": "number"
+      },
+      "optional": {}
+    },
+    "HourlyCellDto": {
+      "required": {
+        "hour": "integer",
+        "source_idx": "integer",
+        "model_idx": "integer",
+        "requests": "integer",
+        "dims": "object:DashboardTokenDimsDto",
+        "cost_f64": "number",
+        "cache_saved_f64": "number"
+      },
+      "optional": {}
+    },
+    "DashboardViewDto": {
+      "required": {
+        "ui_prefs": "object:UiPrefsDto",
+        "hero": "object:HeroDashboardDto",
+        "windows": "array:object:WindowKpiDto",
+        "today_hourly": "array:object:HourlyPointDto",
+        "heatmap": "array:object:HeatmapDayCellDto",
+        "model_dict": "array:object:ModelDictEntryDto",
+        "source_dict": "array:object:SourceDictEntryDto",
+        "daily_cells": "array:object:DailyCellDto",
+        "hourly_cells": "array:object:HourlyCellDto"
+      },
+      "optional": {
+        "earliest_day": "string"
+      }
+    },
+    "MeteredModelRowDto": {
+      "required": {
+        "model_key": "string",
+        "display_name": "string",
+        "brand_id": "string",
+        "cost": "string",
+        "tokens": "integer",
+        "share_pct": "number"
+      },
+      "optional": {}
+    },
+    "TokenModelRowDto": {
+      "required": {
+        "model_key": "string",
+        "display_name": "string",
+        "brand_id": "string",
+        "source_id": "string",
+        "source_label": "string",
+        "requests": "integer",
+        "recent_epoch": "integer",
+        "active_live": "boolean",
+        "dims": "object:DashboardTokenDimsDto"
+      },
+      "optional": {}
+    },
+    "SparklineBucketDto": {
+      "required": {
+        "label": "string",
+        "dims": "object:TokenDims3Dto"
+      },
+      "optional": {
+        "by_model": "array:tuple:string,integer"
+      }
+    },
+    "TokenStatsDto": {
+      "required": {
+        "models": "array:object:TokenModelRowDto",
+        "models_by_range": "array:array:object:TokenModelRowDto",
+        "has_windowed_models": "boolean",
+        "delta_tokens": "integer",
+        "buckets": "array:object:SparklineBucketDto"
+      },
+      "optional": {}
+    },
+    "MeteredHistoryPointDto": {
+      "required": {
+        "bucket": "string",
+        "is_official": "boolean",
+        "cost": "string",
+        "tokens": "integer",
+        "cache_rate_pct": "number",
+        "dims": "object:TokenDims3Dto"
+      },
+      "optional": {}
+    },
+    "PlanCycleSampleDto": {
+      "required": {
+        "timestamp_label": "string",
+        "x_norm": "number",
+        "remaining_pct": "number",
+        "used_pct": "number",
+        "absolute_label": "string|null"
+      },
+      "optional": {}
+    },
+    "PlanCycleDto": {
+      "required": {
+        "account_id": "string|null",
+        "samples": "array:object:PlanCycleSampleDto"
+      },
+      "optional": {}
+    },
+    "HistoryDto": {
+      "required": {
+        "currency_symbol": "string",
+        "cycles": "array:object:PlanCycleDto",
+        "reset_marks_x": "array:number",
+        "threshold_pct": "number",
+        "metered_points": "array:object:MeteredHistoryPointDto",
+        "metered_account_options": "array:tuple:string,string",
+        "daily_budget": "number|null"
+      },
+      "optional": {
+        "metered_points_by_account": "map:array:object:MeteredHistoryPointDto",
+        "unit_label": "string"
+      }
+    },
+    "M3ViewDto": {
+      "required": {
+        "agent_groups": "array:object:AgentGroupDto",
+        "island_group_keys": "array:string",
+        "agent_summary_text": "string",
+        "agent_summary_tone": "string",
+        "metered_models": "array:object:MeteredModelRowDto",
+        "token_stats": "object:TokenStatsDto",
+        "history": "object:HistoryDto",
+        "proxy_error": "string|null",
+        "dashboard": "object:DashboardViewDto"
+      },
+      "optional": {}
+    },
+    "AppearancePreferencesDto": {
+      "required": {
+        "theme": "string",
+        "quota_style": "string",
+        "card_plan_mode": "string",
+        "card_metered_mode": "string"
+      },
+      "optional": {
+        "color_palette": "string",
+        "dashboard_density": "string",
+        "show_offline_badge": "boolean",
+        "reduce_motion_in_app": "boolean"
+      }
+    },
+    "WidgetPreferencesDto": {
+      "required": {
+        "x": "integer|null",
+        "y": "integer|null",
+        "visible": "boolean",
+        "topmost": "boolean",
+        "desktop_mode": "boolean",
+        "width": "integer",
+        "height": "integer",
+        "onboarding_dismissed": "boolean"
+      },
+      "optional": {
+        "layout": "string",
+        "mac_width": "integer",
+        "mac_height": "integer"
+      }
+    },
+    "WidgetFileDto": {
+      "required": {
+        "schema_version": "integer",
+        "widget": "object:WidgetPreferencesDto"
+      },
+      "optional": {}
+    },
+    "CustomAgentSpecDto": {
+      "required": {
+        "agent_id": "string",
+        "label": "string",
+        "pattern": "string"
+      },
+      "optional": {}
+    },
+    "AgentPreferencesDto": {
+      "required": {
+        "enabled": "boolean",
+        "show_on_card": "boolean",
+        "show_floating_island": "boolean",
+        "island_show_idle": "boolean",
+        "island_display": "string|null",
+        "island_follow_active_space": "boolean",
+        "island_hide_in_fullscreen": "boolean",
+        "island_x": "integer|null",
+        "island_y": "integer|null",
+        "notify_on_complete": "boolean",
+        "notify_on_subagent_complete": "boolean",
+        "notify_on_approval": "boolean",
+        "notify_cooldown_seconds": "integer",
+        "monitor_orca_sessions": "boolean",
+        "enabled_agents": "array:string",
+        "custom_agents": "array:object:CustomAgentSpecDto",
+        "catalog_version": "integer"
+      },
+      "optional": {}
+    },
+    "AgentsFileDto": {
+      "required": {
+        "schema_version": "integer",
+        "agents": "object:AgentPreferencesDto"
+      },
+      "optional": {}
+    },
+    "PlanAccountConfigDto": {
+      "required": {
+        "account_id": "string",
+        "provider": "string",
+        "region": "string",
+        "label": "string",
+        "enabled": "boolean",
+        "plan_scope": "string"
+      },
+      "optional": {
+        "plan_tier_override": "string"
+      }
+    },
+    "AlertSettingsDto": {
+      "required": {
+        "enabled": "boolean",
+        "threshold_percent": "integer",
+        "notify_on_reset": "boolean"
+      },
+      "optional": {}
+    },
+    "ConfigSettingsDto": {
+      "required": {
+        "provider": "string",
+        "region": "string",
+        "refresh_minutes": "integer",
+        "alert": "object:AlertSettingsDto"
+      },
+      "optional": {
+        "accounts": "array:object:PlanAccountConfigDto",
+        "active_target_id": "string",
+        "overview_mode": "string"
+      }
+    },
+    "MeteredAccountConfigDto": {
+      "required": {
+        "account_id": "string",
+        "provider": "string",
+        "label": "string",
+        "enabled": "boolean",
+        "region": "string",
+        "base_url": "string",
+        "reuse_plan_credentials": "boolean",
+        "currency": "string",
+        "daily_budget": "string|null",
+        "monthly_budget": "string|null",
+        "balance_alert_threshold": "string|null",
+        "spike_10m_threshold": "string|null",
+        "proxy_inject_key": "boolean",
+        "refresh_minutes": "integer",
+        "allow_unauthenticated_passthrough": "boolean"
+      },
+      "optional": {}
+    },
+    "MeteredProxyConfigDto": {
+      "required": {
+        "enabled": "boolean",
+        "port": "integer",
+        "inject_stream_usage": "boolean"
+      },
+      "optional": {}
+    },
+    "MeteredLogReaderConfigDto": {
+      "required": {
+        "enabled": "boolean",
+        "claude_enabled": "boolean",
+        "codex_enabled": "boolean",
+        "antigravity_enabled": "boolean",
+        "mimocode_enabled": "boolean",
+        "opencode_enabled": "boolean",
+        "hermes_enabled": "boolean",
+        "openclaw_enabled": "boolean",
+        "orca_enabled": "boolean"
+      },
+      "optional": {}
+    },
+    "FxConversionConfigDto": {
+      "required": {
+        "enabled": "boolean",
+        "target_currency": "string",
+        "rates": "map:string"
+      },
+      "optional": {}
+    },
+    "MeteredPrefsDto": {
+      "required": {
+        "schema_version": "integer",
+        "accounts": "array:object:MeteredAccountConfigDto",
+        "proxy": "object:MeteredProxyConfigDto",
+        "log_reader": "object:MeteredLogReaderConfigDto",
+        "fx": "object:FxConversionConfigDto",
+        "alert_enabled": "boolean",
+        "proxy_respect_env_proxy": "boolean"
+      },
+      "optional": {}
+    },
+    "InstalledAgentDto": {
+      "required": {
+        "agent_id": "string",
+        "display_name": "string",
+        "installed": "boolean",
+        "running": "boolean",
+        "detected_channel": "string",
+        "primary_track": "string",
+        "hook_installed": "boolean",
+        "hook_supported": "boolean"
+      },
+      "optional": {
+        "version": "string",
+        "version_source": "string",
+        "cli_version": "string",
+        "desktop_version": "string",
+        "binary_path": "string",
+        "hookup_cli_id": "string"
+      }
+    },
+    "InstallScanDto": {
+      "required": {
+        "ok": "boolean",
+        "agents": "array:object:InstalledAgentDto",
+        "detected_hookup_clis": "array:string",
+        "spawn_count": "integer",
+        "tier_a_us": "integer",
+        "tier_b_us": "integer",
+        "tier_c_us": "integer"
+      },
+      "optional": {}
+    },
+    "AgentUpdateResultDto": {
+      "required": {
+        "agent_id": "string",
+        "status": "string",
+        "from_cache": "boolean"
+      },
+      "optional": {
+        "installed_version": "string",
+        "latest_version": "string",
+        "update_command": "string",
+        "release_url": "string",
+        "http_status": "integer",
+        "error_reason": "string",
+        "checked_at_secs": "number"
+      }
+    },
+    "AgentUpdateReportDto": {
+      "required": {
+        "ok": "boolean",
+        "checked_at_secs": "number",
+        "http_requests_sent": "integer",
+        "results": "array:object:AgentUpdateResultDto"
+      },
+      "optional": {}
+    }
+  },
+  "canonical_snapshot": {
+    "abi_version": 2,
+    "revision": 42,
+    "scope_hash": "0123456789abcdef",
+    "data_dir": "/tmp/tpm-canonical-v2",
+    "running": true,
+    "updated_label": "12-30 14:32",
+    "is_refreshing": true,
+    "theme_pref": "dark",
+    "system_is_dark": true,
+    "effective_is_dark": true,
+    "card_style": "ring",
+    "card_plan_mode": "stacked",
+    "card_metered_mode": "summary",
+    "card_tab_mode": "metered",
+    "top_most": false,
+    "agent_enabled": true,
+    "agent_show_island": true,
+    "agent_show_on_card": false,
+    "agent_island_show_idle": true,
+    "accounts": [
+      {
+        "id": "volc-main",
+        "name": "火山方舟主力",
+        "brand_id": "volcengine",
+        "tone": "ok",
+        "windows": [
+          {
+            "label": "5h 窗口",
+            "used_percent": 32.5,
+            "tone": "ok",
+            "risk": "ok",
+            "threshold_percent": 15.0,
+            "reset_label": "2h 14m",
+            "quota": 200.0,
+            "used": 65.0,
+            "burn_rate_pct_per_hour": 12.5,
+            "eta_seconds": 14400,
+            "time_progress": 0.45
+          }
+        ],
+        "last_error": null,
+        "is_stale": false,
+        "stale_hint": null,
+        "updated_hint": "12-30 14:32",
+        "vault_saved": true,
+        "vault_masked_suffix": "sk-•••a1b",
+        "vault_ak_masked_suffix": "AKLT•••4d1",
+        "plan_name": "Coding Plan Pro",
+        "plan_tier": "Pro",
+        "plan_tier_source": "user"
+      },
+      {
+        "id": "qwen-warn",
+        "name": "通义千问备选",
+        "brand_id": "bailian",
+        "tone": "warning",
+        "windows": [
+          {
+            "label": "5h 窗口",
+            "used_percent": 82.0,
+            "tone": "warning",
+            "risk": "warn",
+            "threshold_percent": 10.0,
+            "reset_label": "待确认"
+          }
+        ],
+        "last_error": "504 timeout",
+        "is_stale": true,
+        "stale_hint": "展示缓存配额",
+        "updated_hint": "12-30 14:10",
+        "vault_saved": false,
+        "vault_masked_suffix": null,
+        "vault_ak_masked_suffix": null,
+        "vault_error_zh": "读取凭据库失败"
+      }
+    ],
+    "active_plan_index": 0,
+    "metered": {
+      "enabled": true,
+      "today_cost": "18.64",
+      "month_cost": "245.80",
+      "currency_symbol": "¥",
+      "currency_code": "CNY",
+      "usd_to_cny_rate": "7.25",
+      "is_estimated": false,
+      "today_tokens": 620000,
+      "today_dims": {
+        "input": 180000,
+        "output": 90000,
+        "cache_read": 350000
+      },
+      "live_tok_s": 42.5,
+      "accounts": [
+        {
+          "name": "DeepSeek API",
+          "brand_id": "deepseek",
+          "today_cost": "18.64",
+          "today_tokens": 620000,
+          "live_tok_s": 42.5,
+          "balance": "128.50",
+          "balance_alert": false,
+          "points_balance": "1200",
+          "is_estimated": false
+        }
+      ],
+      "vault_status": [
+        {
+          "account_id": "m-ds",
+          "provider": "deepseek",
+          "label": "DeepSeek API",
+          "enabled": true,
+          "vault_saved": false,
+          "vault_masked_suffix": null,
+          "vault_error_zh": "读取凭据库失败"
+        }
+      ]
+    },
+    "agents": [
+      {
+        "title": "Claude Code · canonical",
+        "workspace": "token-plan-monitor",
+        "brand_id": "claude_code",
+        "phase": "running",
+        "status_text": "执行中",
+        "is_subagent": false,
+        "is_last_child": false,
+        "elapsed_label": "2m14s",
+        "subagent_count": 1,
+        "subagent_kind": "主代理",
+        "elapsed_base_secs": 134,
+        "is_orca": true,
+        "is_bot": true,
+        "source": "orca_session",
+        "remote_host": "MacBook-Air"
+      },
+      {
+        "title": "Codex · verifier",
+        "workspace": "token-plan-monitor",
+        "brand_id": "codex",
+        "phase": "waiting_approval",
+        "status_text": "等待审批",
+        "is_subagent": true,
+        "is_last_child": true,
+        "elapsed_label": "48s",
+        "subagent_count": 0,
+        "subagent_kind": "执行",
+        "elapsed_base_secs": 48,
+        "is_orca": true,
+        "is_bot": false,
+        "source": "hook",
+        "remote_host": "MacBook-Air"
+      }
+    ],
+    "agent_overflow": 1,
+    "m3": {
+      "agent_groups": [
+        {
+          "id": "grp-canon-0",
+          "title": "Claude Code · canonical",
+          "workspace": "token-plan-monitor",
+          "parent": {
+            "title": "Claude Code · canonical",
+            "workspace": "token-plan-monitor",
+            "brand_id": "claude_code",
+            "phase": "running",
+            "status_text": "执行中",
+            "is_subagent": false,
+            "is_last_child": false,
+            "elapsed_label": "2m14s",
+            "subagent_count": 1,
+            "subagent_kind": "主代理",
+            "elapsed_base_secs": 134,
+            "is_orca": true,
+            "is_bot": true,
+            "source": "orca_session",
+            "remote_host": "MacBook-Air"
+          },
+          "collapsed_phase": "waiting_approval",
+          "raw_status": "running",
+          "display_status": "等待审批",
+          "waiting_for_subagents": true,
+          "subagents": [
+            {
+              "title": "Codex · verifier",
+              "workspace": "token-plan-monitor",
+              "brand_id": "codex",
+              "phase": "waiting_approval",
+              "status_text": "等待审批",
+              "is_subagent": true,
+              "is_last_child": true,
+              "elapsed_label": "48s",
+              "subagent_count": 0,
+              "subagent_kind": "执行",
+              "elapsed_base_secs": 48,
+              "is_orca": true,
+              "is_bot": false,
+              "source": "hook",
+              "remote_host": "MacBook-Air"
+            }
+          ],
+          "is_orphan": false
+        }
+      ],
+      "island_group_keys": [
+        "grp-canon-0"
+      ],
+      "agent_summary_text": "1 主 · 1 子待审批",
+      "agent_summary_tone": "warning",
+      "metered_models": [
+        {
+          "model_key": "claude-opus-4-6",
+          "display_name": "Claude Opus 4.6",
+          "brand_id": "claude_code",
+          "cost": "18.64",
+          "tokens": 620000,
+          "share_pct": 100.0
+        }
+      ],
+      "token_stats": {
+        "models": [
+          {
+            "model_key": "claude-opus-4-6",
+            "display_name": "Claude Opus 4.6",
+            "brand_id": "claude_code",
+            "source_id": "claude_code",
+            "source_label": "Claude Code",
+            "requests": 42,
+            "recent_epoch": 1767076320,
+            "active_live": true,
+            "dims": {
+              "input": 180000,
+              "output": 90000,
+              "cache_read": 350000,
+              "total": 620000
+            }
+          }
+        ],
+        "models_by_range": [
+          [
+            {
+              "model_key": "claude-opus-4-6",
+              "display_name": "Claude Opus 4.6",
+              "brand_id": "claude_code",
+              "source_id": "claude_code",
+              "source_label": "Claude Code",
+              "requests": 42,
+              "recent_epoch": 1767076320,
+              "active_live": true,
+              "dims": {
+                "input": 180000,
+                "output": 90000,
+                "cache_read": 350000,
+                "total": 620000
+              }
+            }
+          ]
+        ],
+        "has_windowed_models": true,
+        "delta_tokens": 14820,
+        "buckets": [
+          {
+            "label": "12-30",
+            "dims": {
+              "input": 180000,
+              "output": 90000,
+              "cache_read": 350000
+            },
+            "by_model": [
+              [
+                "claude-opus-4-6",
+                620000
+              ]
+            ]
+          }
+        ]
+      },
+      "history": {
+        "currency_symbol": "¥",
+        "cycles": [
+          {
+            "account_id": "volc-main",
+            "samples": [
+              {
+                "timestamp_label": "12-24",
+                "x_norm": 0.0,
+                "remaining_pct": 94.0,
+                "used_pct": 6.0,
+                "absolute_label": "12 / 200 次"
+              },
+              {
+                "timestamp_label": "12-27",
+                "x_norm": 0.5,
+                "remaining_pct": 72.0,
+                "used_pct": 28.0,
+                "absolute_label": "56 / 200 次"
+              },
+              {
+                "timestamp_label": "12-30",
+                "x_norm": 1.0,
+                "remaining_pct": 67.5,
+                "used_pct": 32.5,
+                "absolute_label": "65 / 200 次"
+              }
+            ]
+          }
+        ],
+        "reset_marks_x": [
+          0.4
+        ],
+        "threshold_pct": 15.0,
+        "metered_points": [
+          {
+            "bucket": "12-30",
+            "is_official": true,
+            "cost": "18.64",
+            "tokens": 620000,
+            "cache_rate_pct": 56.5,
+            "dims": {
+              "input": 180000,
+              "output": 90000,
+              "cache_read": 350000
+            }
+          }
+        ],
+        "metered_points_by_account": {
+          "m-ds": [
+            {
+              "bucket": "12-30",
+              "is_official": true,
+              "cost": "18.64",
+              "tokens": 620000,
+              "cache_rate_pct": 56.5,
+              "dims": {
+                "input": 180000,
+                "output": 90000,
+                "cache_read": 350000
+              }
+            }
+          ]
+        },
+        "metered_account_options": [
+          [
+            "m-ds",
+            "DeepSeek API"
+          ]
+        ],
+        "daily_budget": 50.0,
+        "unit_label": "次"
+      },
+      "proxy_error": "port 18765 busy",
+      "dashboard": {
+        "ui_prefs": {
+          "density": "classic",
+          "palette": "teal"
+        },
+        "hero": {
+          "effective_daily_budget": "50.00",
+          "today_cost": "18.64",
+          "today_cache_saved": "4.20",
+          "daily_budget_pct": 37.28,
+          "lowest_remaining_pct": 18.0,
+          "lowest_account_name": "通义千问备选",
+          "lowest_window_label": "5h 窗口",
+          "lowest_tone": "warning",
+          "nearest_reset_label": "2h 14m",
+          "active_agent_count": 1,
+          "active_subagent_count": 1,
+          "total_agent_count": 2
+        },
+        "windows": [
+          {
+            "dims": {
+              "input": 180000,
+              "output": 90000,
+              "cache_read": 350000,
+              "total": 620000
+            },
+            "total_tokens": 620000,
+            "requests": 42,
+            "cost": "18.64",
+            "cache_saved_cost": "4.20",
+            "cache_hit_rate_pct": 56.5,
+            "active_models": 1,
+            "active_sources": 1,
+            "tokens_delta_pct": 12.4,
+            "cost_delta_pct": 8.6,
+            "cache_hit_delta_pct": 2.3,
+            "active_models_delta_pct": 1.0,
+            "daily_avg_cost": "16.40",
+            "spark_tokens": [
+              0.4,
+              1.0
+            ],
+            "spark_cost": [
+              0.3,
+              0.9
+            ],
+            "spark_cache_hit": [
+              0.5,
+              0.8
+            ],
+            "spark_activity": [
+              0.2,
+              1.0
+            ]
+          }
+        ],
+        "today_hourly": [
+          {
+            "dims": {
+              "input": 180000,
+              "output": 90000,
+              "cache_read": 350000,
+              "total": 620000
+            },
+            "cost": "18.64",
+            "cache_saved": "4.20",
+            "requests": 42
+          }
+        ],
+        "earliest_day": "2026-12-10",
+        "heatmap": [
+          {
+            "date": "2026-12-30",
+            "total_tokens": 620000,
+            "cost_f64": 18.64,
+            "requests": 42,
+            "tier": "Level3"
+          }
+        ],
+        "model_dict": [
+          {
+            "model_key": "claude-opus-4-6",
+            "display_name": "Claude Opus 4.6",
+            "brand_id": "claude_code"
+          }
+        ],
+        "source_dict": [
+          {
+            "source_id": "claude_code",
+            "label": "Claude Code"
+          }
+        ],
+        "daily_cells": [
+          {
+            "day_offset": 0,
+            "source_idx": 0,
+            "model_idx": 0,
+            "requests": 42,
+            "dims": {
+              "input": 180000,
+              "output": 90000,
+              "cache_read": 350000,
+              "total": 620000
+            },
+            "cost_f64": 18.64,
+            "cache_saved_f64": 4.2
+          }
+        ],
+        "hourly_cells": [
+          {
+            "hour": 14,
+            "source_idx": 0,
+            "model_idx": 0,
+            "requests": 42,
+            "dims": {
+              "input": 180000,
+              "output": 90000,
+              "cache_read": 350000,
+              "total": 620000
+            },
+            "cost_f64": 18.64,
+            "cache_saved_f64": 4.2
+          }
+        ]
+      }
+    },
+    "proxy_status": {
+      "enabled": true,
+      "port": 18765,
+      "error": "port 18765 busy"
+    },
+    "pending_alerts": [
+      {
+        "dedup_key": "volc-main:5h:warn",
+        "title": "额度预警",
+        "body": "通义千问备选 5h 窗口剩余 18%",
+        "warning": true
+      }
+    ],
+    "appearance": {
+      "theme": "dark",
+      "quota_style": "ring",
+      "card_plan_mode": "stacked",
+      "card_metered_mode": "summary",
+      "color_palette": "teal",
+      "dashboard_density": "classic",
+      "show_offline_badge": false,
+      "reduce_motion_in_app": true
+    },
+    "widget": {
+      "schema_version": 1,
+      "widget": {
+        "x": 120,
+        "y": 80,
+        "visible": false,
+        "topmost": true,
+        "desktop_mode": false,
+        "width": 420,
+        "height": 180,
+        "onboarding_dismissed": true,
+        "layout": "ring",
+        "mac_width": 440,
+        "mac_height": 196
+      }
+    },
+    "agents_config": {
+      "schema_version": 1,
+      "agents": {
+        "enabled": true,
+        "show_on_card": false,
+        "show_floating_island": true,
+        "island_show_idle": true,
+        "island_display": "primary",
+        "island_follow_active_space": true,
+        "island_hide_in_fullscreen": false,
+        "island_x": 640,
+        "island_y": 24,
+        "notify_on_complete": true,
+        "notify_on_subagent_complete": true,
+        "notify_on_approval": true,
+        "notify_cooldown_seconds": 30,
+        "monitor_orca_sessions": true,
+        "enabled_agents": [
+          "claude_code",
+          "codex"
+        ],
+        "custom_agents": [
+          {
+            "agent_id": "custom:demo-bot",
+            "label": "Demo Bot",
+            "pattern": "demo-bot"
+          }
+        ],
+        "catalog_version": 3
+      }
+    },
+    "config_accounts": [
+      {
+        "account_id": "volc-main",
+        "provider": "volcengine",
+        "region": "cn-beijing",
+        "label": "火山方舟主力",
+        "enabled": true,
+        "plan_scope": "coding_plan",
+        "plan_tier_override": "Pro"
+      }
+    ],
+    "config_settings": {
+      "provider": "volcengine",
+      "region": "cn-beijing",
+      "refresh_minutes": 15,
+      "alert": {
+        "enabled": true,
+        "threshold_percent": 15,
+        "notify_on_reset": true
+      },
+      "accounts": [
+        {
+          "account_id": "volc-main",
+          "provider": "volcengine",
+          "region": "cn-beijing",
+          "label": "火山方舟主力",
+          "enabled": true,
+          "plan_scope": "coding_plan",
+          "plan_tier_override": "Pro"
+        }
+      ],
+      "active_target_id": "volc-main",
+      "overview_mode": "single"
+    },
+    "metered_prefs": {
+      "schema_version": 1,
+      "accounts": [
+        {
+          "account_id": "m-ds",
+          "provider": "deepseek",
+          "label": "DeepSeek API",
+          "enabled": true,
+          "region": "global",
+          "base_url": "https://api.deepseek.com/v1",
+          "reuse_plan_credentials": false,
+          "currency": "CNY",
+          "daily_budget": "50",
+          "monthly_budget": "500",
+          "balance_alert_threshold": "20",
+          "spike_10m_threshold": "15",
+          "proxy_inject_key": false,
+          "refresh_minutes": 5,
+          "allow_unauthenticated_passthrough": true
+        }
+      ],
+      "proxy": {
+        "enabled": true,
+        "port": 18765,
+        "inject_stream_usage": true
+      },
+      "log_reader": {
+        "enabled": true,
+        "claude_enabled": true,
+        "codex_enabled": true,
+        "antigravity_enabled": true,
+        "mimocode_enabled": true,
+        "opencode_enabled": true,
+        "hermes_enabled": true,
+        "openclaw_enabled": true,
+        "orca_enabled": true
+      },
+      "fx": {
+        "enabled": true,
+        "target_currency": "CNY",
+        "rates": {
+          "USD": "7.25"
+        }
+      },
+      "alert_enabled": true,
+      "proxy_respect_env_proxy": true
+    },
+    "vault_error_zh": "读取凭据库失败",
+    "prefs_warning_zh": "读取 widget.json 失败：JSON 解析错误",
+    "installed_agents_scan": {
+      "ok": true,
+      "agents": [
+        {
+          "agent_id": "claude_code",
+          "display_name": "Claude Code",
+          "installed": true,
+          "running": true,
+          "detected_channel": "native",
+          "primary_track": "cli",
+          "version": "1.2.3",
+          "version_source": "cli_version",
+          "cli_version": "1.2.3",
+          "desktop_version": "1.2.0",
+          "binary_path": "/usr/local/bin/claude",
+          "hook_installed": true,
+          "hook_supported": true,
+          "hookup_cli_id": "claude"
+        }
+      ],
+      "detected_hookup_clis": [
+        "claude"
+      ],
+      "spawn_count": 1,
+      "tier_a_us": 120,
+      "tier_b_us": 240,
+      "tier_c_us": 360
+    },
+    "agent_updates": {
+      "ok": true,
+      "checked_at_secs": 1767076320.5,
+      "http_requests_sent": 1,
+      "results": [
+        {
+          "agent_id": "claude_code",
+          "status": "update_available",
+          "installed_version": "1.2.3",
+          "latest_version": "1.3.0",
+          "update_command": "npm i -g @anthropic-ai/claude-code",
+          "release_url": "https://example.invalid/releases/v1.3.0",
+          "from_cache": false,
+          "http_status": 200,
+          "error_reason": "none",
+          "checked_at_secs": 1767076320.5
+        }
+      ]
+    }
+  }
+}

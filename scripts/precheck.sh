@@ -106,8 +106,78 @@ if [ -z "$RECEIPT_PATH" ]; then
   RECEIPT_PATH="${CARGO_TARGET_DIR:-$RUST_DIR/target}/precheck_receipt.json"
 fi
 
+export TZ="${TZ:-UTC}"
 export TPM_TEST_NO_ACTIVATE=1
 export TPM_NO_TRAY=1
+
+# Wipe stale scratch or pytest cache when .repo_root stamp mismatches (never touches CARGO_TARGET_DIR).
+sync_repo_root_cache_stamp() {
+  local cache_raw="$1"
+  local only_if_exists="${2:-0}"
+  local cargo_raw="${CARGO_TARGET_DIR:-$RUST_DIR/target}"
+  local cache_real repo_real resolved_pair
+  resolved_pair="$("$PY_EXE" - "$cache_raw" "$REPO_ROOT" "$cargo_raw" <<'PYEOF'
+import os
+import sys
+from pathlib import Path
+
+def resolve_real(p: str) -> Path:
+    exp = os.path.abspath(os.path.expanduser(p))
+    cur = Path(exp)
+    suffix = []
+    while not cur.exists() and cur != cur.parent:
+        suffix.append(cur.name)
+        cur = cur.parent
+    real = cur.resolve()
+    for part in reversed(suffix):
+        real = real / part
+    return real
+
+cache = resolve_real(sys.argv[1])
+repo = resolve_real(sys.argv[2])
+cargo = resolve_real(sys.argv[3])
+home = Path(os.path.expanduser("~")).resolve()
+def overlaps(a: Path, b: Path) -> bool:
+    return a == b or a in b.parents or b in a.parents
+if cache == Path("/") or cache == home or cache == repo or cache in repo.parents or overlaps(cache, cargo):
+    raise SystemExit(f"Refusing unsafe cache path: {cache} (repo={repo}, cargo={cargo})")
+print(cache, repo)
+PYEOF
+)" || return 1
+  [ -n "$resolved_pair" ] || return 1
+  read -r cache_real repo_real <<< "$resolved_pair"
+  [ -n "$cache_real" ] && [ -n "$repo_real" ] || return 1
+  if [ "$only_if_exists" = "1" ] && [ ! -d "$cache_real" ]; then
+    return
+  fi
+  local stamp_file="$cache_real/.repo_root"
+  local need_wipe=0
+  if [ -d "$cache_real" ]; then
+    if [ -f "$stamp_file" ]; then
+      local prev_root
+      prev_root="$(cat "$stamp_file")"
+      if [ "$prev_root" != "$repo_real" ]; then
+        need_wipe=1
+      fi
+    else
+      need_wipe=1
+    fi
+  fi
+  if [ "$need_wipe" -eq 1 ]; then
+    echo "CACHE_STAMP_WIPE=1 path=$cache_real"
+    rm -rf "$cache_real"
+  fi
+  mkdir -p "$cache_real"
+  printf '%s\n' "$repo_real" > "$stamp_file"
+}
+
+SWIFT_SCRATCH_DIR="${TPM_SWIFT_SCRATCH:-${TMPDIR:-/tmp}/tpm_precheck_swift_build}"
+PRECHECK_SCRATCH_DIR="${TPM_PRECHECK_SCRATCH:-${TMPDIR:-/tmp}/tpm-precheck-scratch}"
+sync_repo_root_cache_stamp "$PRECHECK_SCRATCH_DIR" 0
+sync_repo_root_cache_stamp "$REPO_ROOT/.pytest_cache" 1
+if [ "$(uname -s)" = "Darwin" ]; then
+  sync_repo_root_cache_stamp "$SWIFT_SCRATCH_DIR" 0
+fi
 
 TMP_GATES="$(mktemp)"
 trap 'rm -f "$TMP_GATES"' EXIT
@@ -131,7 +201,7 @@ if [ -f "$RUST_DIR/Cargo.toml" ]; then
       FMT_DETAIL="${FMT_DETAIL:+$FMT_DETAIL; }cargo clippy failed"
     fi
     if git -C "$REPO_ROOT" -c core.quotepath=false diff --name-only "$BASE_SHA...HEAD" | grep -q '^macos-app/' && [ -d "$REPO_ROOT/macos-app" ]; then
-      if ! (cd "$REPO_ROOT/macos-app" && swift test --scratch-path "${TPM_SWIFT_SCRATCH:-${TMPDIR:-/tmp}/tpm_precheck_swift_build}"); then
+      if ! (cd "$REPO_ROOT/macos-app" && swift test --scratch-path "$SWIFT_SCRATCH_DIR"); then
         SWIFT_PASSED=false
         FMT_DETAIL="${FMT_DETAIL:+$FMT_DETAIL; }swift test failed"
       fi

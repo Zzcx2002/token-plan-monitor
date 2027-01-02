@@ -226,21 +226,21 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
             account_id: Some("demo-volc".to_string()),
             samples: vec![
                 HistorySample {
-                    timestamp_label: "00:00".to_string(),
+                    timestamp_label: "12-24".to_string(),
                     x_norm: 0.0,
                     remaining_pct: 96.0,
                     used_pct: 4.0,
                     absolute_label: Some("4 / 100 次".to_string()),
                 },
                 HistorySample {
-                    timestamp_label: "04:00".to_string(),
+                    timestamp_label: "12-25".to_string(),
                     x_norm: 0.16,
                     remaining_pct: 64.0,
                     used_pct: 36.0,
                     absolute_label: Some("36 / 100 次".to_string()),
                 },
                 HistorySample {
-                    timestamp_label: "08:00".to_string(),
+                    timestamp_label: "12-26".to_string(),
                     x_norm: 0.34,
                     remaining_pct: 18.0,
                     used_pct: 82.0,
@@ -252,28 +252,28 @@ pub fn fixture_m3_view_data() -> Arc<M3ViewData> {
             account_id: Some("demo-bailian".to_string()),
             samples: vec![
                 HistorySample {
-                    timestamp_label: "10:00".to_string(),
+                    timestamp_label: "12-27".to_string(),
                     x_norm: 0.42,
                     remaining_pct: 100.0,
                     used_pct: 0.0,
                     absolute_label: Some("0 / 100 次".to_string()),
                 },
                 HistorySample {
-                    timestamp_label: "14:00".to_string(),
+                    timestamp_label: "12-28".to_string(),
                     x_norm: 0.65,
                     remaining_pct: 72.0,
                     used_pct: 28.0,
                     absolute_label: Some("28 / 100 次".to_string()),
                 },
                 HistorySample {
-                    timestamp_label: "18:00".to_string(),
+                    timestamp_label: "12-29".to_string(),
                     x_norm: 0.85,
                     remaining_pct: 41.0,
                     used_pct: 59.0,
                     absolute_label: Some("59 / 100 次".to_string()),
                 },
                 HistorySample {
-                    timestamp_label: "20:00".to_string(),
+                    timestamp_label: "12-30".to_string(),
                     x_norm: 1.0,
                     remaining_pct: 32.0,
                     used_pct: 68.0,

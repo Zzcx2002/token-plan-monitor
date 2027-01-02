@@ -399,6 +399,9 @@ pub(crate) fn push_r6_scenes(
             ];
             st.m3 = Some(Arc::new(m3));
             st.metered.live_tok_s = 0.0;
+            if let Some(row) = st.agents.get_mut(3) {
+                row.is_bot = true;
+            }
             render_island_snapshot_delta(&st, renderer, true, true, false, 125, 8_600)
         }),
     });

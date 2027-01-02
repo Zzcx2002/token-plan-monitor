@@ -2,7 +2,7 @@
 
 //! Gate #9 / G2: Zero-underscore & copy-consistency enforcement.
 //! - Exhaustively checks `tpm-core` presentation catalogs (`labels.rs`, `brand.rs`, `grouping_format.rs`).
-//! - Scans every rendered `TextBufItem` / `TextRow` across all 91 `ui-snapshot` scenes
+//! - Scans every rendered `TextBufItem` / `TextRow` across all 182 `ui-snapshot` scenes
 //!   (compiled with `--features ui-snapshot`) plus adversarial raw-slug fixtures.
 //! - Uses a strict exact allowlist (never a broad `[A-Z][A-Z0-9_]+` regex).
 
@@ -559,7 +559,7 @@ fn gate9_all_112_ui_snapshot_scenes_pass_display_text_gate() -> Result<(), Strin
     // Verify we actually captured TextBufItem / TextRow strings across surfaces.
     assert!(
         violations.is_empty(),
-        "Gate #9 violations across 115 ui-snapshot scenes ({} total):\n{}",
+        "Gate #9 violations across 182 ui-snapshot scenes ({} total):\n{}",
         violations.len(),
         violations.join("\n")
     );

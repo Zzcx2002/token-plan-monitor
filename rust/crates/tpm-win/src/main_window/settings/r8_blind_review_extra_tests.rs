@@ -507,6 +507,9 @@ fn gate9_hookup_underscore_model_id_sanitized_in_ui_and_preserved_in_config() ->
     st.expanded_sections.insert("hookup:closed_ide".into());
     let mut pm = Pixmap::new(760, 1200).ok_or("pixmap alloc failed")?;
     let pal = resolve_palette(false);
+    let home_str = home.path().to_string_lossy().into_owned();
+    let temp_str = std::env::temp_dir().to_string_lossy().into_owned();
+    let temp_trim = temp_str.trim_end_matches(['\\', '/']).to_string();
     let render = |pm: &mut Pixmap, s: &SettingsState| {
         let (mut t, mut h, mut e) = (Vec::new(), Vec::new(), Vec::new());
         render_hookup_page(
@@ -533,7 +536,16 @@ fn gate9_hookup_underscore_model_id_sanitized_in_ui_and_preserved_in_config() ->
                 raw_copy_model_hits += 1;
                 continue;
             }
-            assert!(!item.text.contains('_'), "UI leaked `_` in {:?}", item.text);
+            let mut cleaned = item
+                .text
+                .replace(&home_str, "<home>")
+                .replace(&temp_trim, "<tmp>");
+            if let Some(pref) = cleaned.strip_suffix('…') {
+                if pref.len() >= 4 && (home_str.starts_with(pref) || temp_trim.starts_with(pref)) {
+                    cleaned = "<tmp>…".to_string();
+                }
+            }
+            assert!(!cleaned.contains('_'), "UI leaked `_` in {:?}", item.text);
             assert_eq!(check_display_text(&item.text, true), None);
         }
         assert_eq!(

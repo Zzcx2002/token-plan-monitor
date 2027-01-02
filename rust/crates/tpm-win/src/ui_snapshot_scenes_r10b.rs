@@ -148,6 +148,12 @@ pub(crate) fn base_r10b_hookup_settings() -> SettingsState {
     st
 }
 
+pub(crate) fn showcase_r10b_hookup_settings() -> SettingsState {
+    let mut st = base_r10b_hookup_settings();
+    st.hookup_key_row_collapsed = true;
+    st
+}
+
 pub(crate) fn base_r10b_account_settings() -> SettingsState {
     let mut st = SettingsState {
         prefers_reduced_motion: true,
@@ -188,6 +194,7 @@ fn push_r10b_main(
     h_dp: f64,
     scroll_y: f32,
     collapsed: bool,
+    show_edit_placeholders: bool,
     make_settings: impl Fn() -> SettingsState + 'static,
 ) {
     let theme = if is_dark { "dark" } else { "light" };
@@ -210,6 +217,7 @@ fn push_r10b_main(
                 rail_tooltip_item: None,
                 focus_slot: None,
                 hover_tooltip: None,
+                show_edit_placeholders,
                 ..SidebarSnapshotOpts::default()
             };
             let frame = render_main_window_snapshot_with_opts(
@@ -238,7 +246,7 @@ pub(crate) fn push_r10b_scenes(
     dark_base: ViewState,
     light_base: ViewState,
 ) {
-    // 1-2: Plan-First 3-Zone 9-CLI grid (Dark + Light, 920×640).
+    // 1-2: Plan-First 3-Zone 9-CLI grid (Dark + Light, 920×640, showcase preset).
     for (is_dark, base) in [(true, dark_base.clone()), (false, light_base.clone())] {
         push_r10b_main(
             out,
@@ -248,9 +256,10 @@ pub(crate) fn push_r10b_scenes(
             MainTab::Hookup,
             920.0,
             640.0,
-            0.0,
+            92.0,
             false,
-            base_r10b_hookup_settings,
+            false,
+            showcase_r10b_hookup_settings,
         );
     }
 
@@ -264,6 +273,7 @@ pub(crate) fn push_r10b_scenes(
         640.0,
         340.0,
         320.0,
+        true,
         true,
         base_r10b_hookup_settings,
     );
@@ -279,6 +289,7 @@ pub(crate) fn push_r10b_scenes(
         640.0,
         290.0,
         false,
+        true,
         || {
             let mut st = base_r10b_hookup_settings();
             st.hookup_batch.zcode_running = true;
@@ -297,6 +308,7 @@ pub(crate) fn push_r10b_scenes(
         640.0,
         310.0,
         false,
+        true,
         || {
             let mut st = base_r10b_hookup_settings();
             st.hookup_cli = "zcode".to_string();
@@ -325,6 +337,7 @@ pub(crate) fn push_r10b_scenes(
             640.0,
             0.0,
             false,
+            true,
             base_r10b_account_settings,
         );
     }
@@ -340,6 +353,7 @@ pub(crate) fn push_r10b_scenes(
         640.0,
         0.0,
         false,
+        true,
         || {
             let mut st = base_r10b_hookup_settings();
             st.plan_accounts = vec![PlanAccountConfig {

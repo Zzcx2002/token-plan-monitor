@@ -1,7 +1,7 @@
 # Thin Windows PowerShell 5.1 wrapper for unified precheck (SSOT: scripts/precheck_policy.json + precheck_eval.py).
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/precheck.ps1 `
-#     [-WaveScope <dual-h3|dual-h2|dual-h1|win-only|macos-only|macos-m2|strict>] [-BaseRef <ref>] [-Mode <fast|quick|full>] [-Blacklist <file|csv>] [-OutJson <path>]
+#     [-WaveScope <dual-w4-tooling|dual-h4b|dual-h4a|dual-h3|dual-h2|dual-h1|win-only|macos-only|macos-m2|strict>] [-BaseRef <ref>] [-Mode <fast|quick|full>] [-Blacklist <file|csv>] [-OutJson <path>]
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
@@ -118,8 +118,59 @@ if ([string]::IsNullOrWhiteSpace($ReceiptPath)) {
 $ReceiptPath = [System.IO.Path]::GetFullPath($ReceiptPath)
 $PyExe = Resolve-PythonExe -RootDir $RepoRoot
 
+if ([string]::IsNullOrWhiteSpace($env:TZ)) { $env:TZ = 'UTC' }
 $env:TPM_TEST_NO_ACTIVATE = '1'
 $env:TPM_NO_TRAY = '1'
+
+function Test-PathSameOrUnder {
+    param([string]$Candidate, [string]$Root)
+    if ([string]::IsNullOrWhiteSpace($Candidate) -or [string]::IsNullOrWhiteSpace($Root)) { return $false }
+    $c = [System.IO.Path]::GetFullPath($Candidate).TrimEnd('\', '/')
+    $r = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
+    return ($c -ieq $r) -or $c.StartsWith($r + '\', [System.StringComparison]::OrdinalIgnoreCase) -or $c.StartsWith($r + '/', [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Sync-RepoRootCacheStamp {
+    param([string]$CacheDir, [string]$ExpectedRepoRoot, [string]$CargoTargetDir, [switch]$OnlyIfExists)
+    if ([string]::IsNullOrWhiteSpace($CacheDir)) { return }
+    $full = [System.IO.Path]::GetFullPath($CacheDir)
+    $pathRoot = [System.IO.Path]::GetPathRoot($full)
+    $repoFull = [System.IO.Path]::GetFullPath($ExpectedRepoRoot)
+    if (($full.TrimEnd('\', '/') -ieq $pathRoot.TrimEnd('\', '/')) -or ($full.TrimEnd('\', '/') -ieq $repoFull.TrimEnd('\', '/'))) {
+        throw "Refusing unsafe cache path: $full"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($CargoTargetDir)) {
+        $ctFull = [System.IO.Path]::GetFullPath($CargoTargetDir)
+        if ((Test-PathSameOrUnder -Candidate $full -Root $ctFull) -or (Test-PathSameOrUnder -Candidate $ctFull -Root $full)) {
+            throw "Refusing cache path overlapping CARGO_TARGET_DIR: $full"
+        }
+    }
+    $exists = Test-Path -LiteralPath $full -PathType Container
+    if ($OnlyIfExists -and -not $exists) { return }
+    $stampPath = Join-Path $full '.repo_root'
+    $needWipe = $false
+    if ($exists) {
+        if (Test-Path -LiteralPath $stampPath -PathType Leaf) {
+            $prev = (Get-Content -LiteralPath $stampPath -Raw -Encoding UTF8).Trim()
+            if ($prev -ine $repoFull) { $needWipe = $true }
+        } else {
+            $needWipe = $true
+        }
+    }
+    if ($needWipe) {
+        Remove-Item -LiteralPath $full -Recurse -Force
+        Write-Output "CACHE_STAMP_WIPE=1 path=$full"
+    }
+    if (-not (Test-Path -LiteralPath $full -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $full | Out-Null
+    }
+    [System.IO.File]::WriteAllText($stampPath, "$repoFull`n", (New-Object System.Text.UTF8Encoding($false)))
+}
+
+$EffectiveCargoTarget = if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { Join-Path $RustDir 'target' }
+$PrecheckScratch = if (-not [string]::IsNullOrWhiteSpace($env:TPM_PRECHECK_SCRATCH)) { $env:TPM_PRECHECK_SCRATCH } else { Join-Path ([System.IO.Path]::GetTempPath()) 'tpm-precheck-scratch' }
+Sync-RepoRootCacheStamp -CacheDir $PrecheckScratch -ExpectedRepoRoot $RepoRoot -CargoTargetDir $EffectiveCargoTarget
+Sync-RepoRootCacheStamp -CacheDir (Join-Path $RepoRoot '.pytest_cache') -ExpectedRepoRoot $RepoRoot -CargoTargetDir $EffectiveCargoTarget -OnlyIfExists
 
 # Gate 1: cargo fmt + cargo clippy
 $fmtPassed = $false; $clippyPassed = $false; $fmtDetail = ''
