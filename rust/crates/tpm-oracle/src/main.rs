@@ -263,10 +263,10 @@ fn cmd_wincred_roundtrip(args: &[String]) -> CoreResult<Value> {
 
     #[cfg(not(windows))]
     {
-        let _ = args;
-        return Err(CoreError::Vault(
+        let _ = (args, &service);
+        Err(CoreError::Vault(
             "wincred-roundtrip is Windows-only".to_string(),
-        ));
+        ))
     }
 
     #[cfg(windows)]

@@ -134,10 +134,14 @@ pub fn run_jsonl_lines(input: &Map<String, Value>, kind: JsonlLogKind) -> CoreRe
             ),
             JsonlLogKind::Antigravity => {
                 let raw_path = opt_str(input, "path_display").unwrap_or("transcript.jsonl");
-                let native_path: PathBuf = raw_path.split(['/', '\\']).collect();
+                let canonical_path = raw_path
+                    .split(['/', '\\'])
+                    .filter(|seg| !seg.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\\");
                 parse_antigravity_line(
                     line,
-                    &native_path.to_string_lossy(),
+                    &canonical_path,
                     opt_str(input, "conv_id").unwrap_or("conv-1"),
                     &overrides,
                     fallback_ts,
