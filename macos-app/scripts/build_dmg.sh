@@ -100,6 +100,60 @@ PYEOF
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/tpm_m2_target}"
 export SWIFT_SCRATCH_PATH="${SWIFT_SCRATCH_PATH:-$CARGO_TARGET_DIR/swift-build}"
 
+# Wipe stale SwiftPM scratch cache when .repo_root stamp mismatches (or is missing with build.db).
+ensure_swift_scratch_stamp() {
+  local scratch_raw="$1"
+  local repo_raw="$2"
+  local cargo_raw="$3"
+  local scratch_real repo_real cargo_real
+  read -r scratch_real repo_real cargo_real <<EOF
+$(python3 - "$scratch_raw" "$repo_raw" "$cargo_raw" <<'PYEOF'
+import os
+import sys
+from pathlib import Path
+
+def resolve_real(p: str) -> Path:
+    exp = os.path.abspath(os.path.expanduser(p))
+    cur = Path(exp)
+    suffix = []
+    while not cur.exists() and cur != cur.parent:
+        suffix.append(cur.name)
+        cur = cur.parent
+    real = cur.resolve()
+    for part in reversed(suffix):
+        real = real / part
+    return real
+
+scratch = resolve_real(sys.argv[1])
+repo = resolve_real(sys.argv[2])
+cargo = resolve_real(sys.argv[3])
+if scratch == Path("/") or scratch == cargo or scratch == repo or scratch in cargo.parents or scratch in repo.parents:
+    raise SystemExit(f"Refusing unsafe SWIFT_SCRATCH_PATH: {scratch} (repo={repo}, cargo={cargo})")
+print(scratch, repo, cargo)
+PYEOF
+)
+EOF
+  local stamp_file="$scratch_real/.repo_root"
+  local need_wipe=0
+  if [ -f "$stamp_file" ]; then
+    local prev_root
+    prev_root="$(cat "$stamp_file")"
+    if [ "$prev_root" != "$repo_real" ]; then
+      need_wipe=1
+    fi
+  elif [ -e "$scratch_real/build.db" ]; then
+    need_wipe=1
+  fi
+  if [ "$need_wipe" -eq 1 ]; then
+    echo "SWIFT_SCRATCH_WIPE=1 reason=repo_root_mismatch path=$scratch_real"
+    rm -rf "$scratch_real"
+  fi
+  mkdir -p "$scratch_real"
+  printf '%s\n' "$repo_real" > "$stamp_file"
+}
+
+ensure_swift_scratch_stamp "$SWIFT_SCRATCH_PATH" "$REPO_ROOT" "$CARGO_TARGET_DIR"
+
 STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tpm_dmg_stage.XXXXXX")"
 trap 'rm -rf "$STAGING_DIR"' EXIT
 

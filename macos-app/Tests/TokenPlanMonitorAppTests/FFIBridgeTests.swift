@@ -130,4 +130,41 @@ import Testing
             #expect(error is FFIBridgeError)
         }
     }
+
+    @Test func liveRuntimeSnapshotMatchesV2ContractAndDecodesCleanly() throws {
+        enableMockEnvironment()
+        let dataDir = makeTempDir("v2-contract")
+        defer { try? FileManager.default.removeItem(at: dataDir) }
+        guard let runtime = FFIBridge.Runtime(dataDir: dataDir.path) else {
+            Issue.record("runtime allocation failed")
+            return
+        }
+        let doc = try SnapshotV2ContractTests.loadContractDocument()
+        let objects = try #require(doc["objects"] as? [String: Any])
+        let rootSchema = try #require(objects["SnapshotRootDto"] as? [String: Any])
+        let requiredKeys = try #require(rootSchema["required"] as? [String: Any])
+        let bannedKeys = Set(try #require(doc["banned_display_keys"] as? [String]))
+
+        let json = try runtime.snapshotJSON()
+        let data = try #require(json.data(using: .utf8))
+        let rawObj = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect((rawObj["abi_version"] as? Int) == 2)
+        for key in requiredKeys.keys {
+            #expect(rawObj.keys.contains(key), "live snapshot missing required key \(key)")
+        }
+        SnapshotV2ContractTests.assertNoBannedDisplayKeys(rawObj, banned: bannedKeys)
+
+        let decoded = try #require(FFIModelAdapter.snapshot(fromJSON: json))
+        #expect(decoded.abiVersion == 2)
+        #expect(decoded.metered != nil)
+        #expect(decoded.dashboard != nil)
+        #expect(decoded.historyDetail != nil)
+        #expect(decoded.configSettings != nil)
+        #expect(decoded.meteredPrefs != nil)
+        #expect(decoded.agentsConfig != nil)
+        #expect(decoded.widgetRawData != nil)
+
+        let probe = runtime.withReleasedRuntime { FFIBridge.activeAllocationsProbe() }
+        #expect(probe == 0 || probe == -1)
+    }
 }
