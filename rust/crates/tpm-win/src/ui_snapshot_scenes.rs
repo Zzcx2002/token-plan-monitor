@@ -107,7 +107,13 @@ pub(crate) fn synthetic_state(is_dark: bool) -> ViewState {
         usd_to_cny_rate: None,
         is_estimated: false,
         today_tokens: 482_600,
-        today_dims: crate::state_m3::TokenDims::default(),
+        today_dims: crate::state_m3::TokenDims {
+            input: 118_400,
+            cache_read: 278_000,
+            cache_write: 14_200,
+            pure_output: 54_000,
+            reasoning: 18_000,
+        },
         live_tok_s: 68.4,
         accounts: vec![
             MeteredAccountView {
@@ -377,9 +383,9 @@ fn push_main_scene(
     });
 }
 
-/// Build the full 91-scene matrix spanning all 4 UI surface families.
+/// Build the full 182-scene matrix spanning all 4 UI surface families.
 pub(crate) fn build_snapshot_scenes() -> Vec<SnapshotScene> {
-    let mut out = Vec::with_capacity(91);
+    let mut out = Vec::with_capacity(182);
 
     // 1. Desktop Card (10 scenes: 8 at 100% + 2 at 150% DPI incl. stretched card).
     for is_dark in [false, true] {

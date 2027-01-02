@@ -106,6 +106,8 @@ mod telemetry_m3;
 mod tray_ctrl;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot;
+#[cfg(all(test, windows, feature = "ui-snapshot"))]
+mod ui_snapshot_invariants_tests;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes;
 #[cfg(all(windows, feature = "ui-snapshot"))]

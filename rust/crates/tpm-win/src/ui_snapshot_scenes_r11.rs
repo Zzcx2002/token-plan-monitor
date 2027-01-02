@@ -206,8 +206,45 @@ pub(crate) const CROSSFILTER_MODEL_KEY: &str = "deepseek-v4-pro";
 
 pub(crate) fn r11_island_isolation_state(base: &ViewState, pid: PaletteId) -> ViewState {
     let mut st = crate::ui_snapshot_scenes_r10e::build_r10e_state(base, true, false);
+    st.metered.today_dims = TokenDims::default();
     if let Some(m3) = st.m3.as_mut() {
         Arc::make_mut(m3).dashboard.ui_prefs.palette = pid;
+    }
+    st
+}
+
+pub(crate) fn overview_r11_bento_state(base: &ViewState, is_dark: bool) -> ViewState {
+    let mut st = r11_rich_state(base, is_dark, PaletteId::Blue, DashboardDensity::Bento);
+    let all_acc = r11_accounts();
+    st.accounts = vec![all_acc[0].clone(), all_acc[2].clone()];
+    st.agent_overflow = 0;
+    if let Some(m3) = st.m3.as_mut() {
+        let m3_mut = Arc::make_mut(m3);
+        if st.agents.len() >= 4 {
+            m3_mut.agent_groups = vec![
+                crate::state_m3::AgentGroupView {
+                    id: "r11-ov-0".to_string(),
+                    parent: st.agents[0].clone(),
+                    collapsed_phase: st.agents[0].phase,
+                    raw_status: st.agents[0].status_text.clone(),
+                    waiting_for_subagents: false,
+                    subagents: vec![st.agents[1].clone(), st.agents[2].clone()],
+                    is_orphan: false,
+                },
+                crate::state_m3::AgentGroupView {
+                    id: "r11-ov-1".to_string(),
+                    parent: st.agents[3].clone(),
+                    collapsed_phase: st.agents[3].phase,
+                    raw_status: st.agents[3].status_text.clone(),
+                    waiting_for_subagents: false,
+                    subagents: Vec::new(),
+                    is_orphan: false,
+                },
+            ];
+        }
+        m3_mut
+            .dashboard
+            .populate_hero_runtime(&st.accounts, &m3_mut.agent_groups, &st.agents);
     }
     st
 }
@@ -336,17 +373,9 @@ pub(crate) fn push_r11_scenes(
     dark_base: ViewState,
     light_base: ViewState,
 ) {
-    // 1-2: Overview Bento (`920x640` L/D, rail `cw=832dp`: Hero dual cards + 2-col plan cards + both R10C pills + Agent tree).
+    // 1-2: Overview Bento (`920x640` L/D, expanded 184dp sidebar + healthy/warning mix + exact Hero agent counts).
     for (is_dark, base) in [(false, light_base.clone()), (true, dark_base.clone())] {
-        let mut st = r11_rich_state(&base, is_dark, PaletteId::Blue, DashboardDensity::Bento);
-        let all_acc = r11_accounts();
-        st.accounts = vec![all_acc[1].clone(), all_acc[2].clone()];
-        if let Some(m3) = st.m3.as_mut() {
-            let m3_mut = Arc::make_mut(m3);
-            m3_mut
-                .dashboard
-                .populate_hero_runtime(&st.accounts, &m3_mut.agent_groups, &st.agents);
-        }
+        let st = overview_r11_bento_state(&base, is_dark);
         push_r11_main(
             out,
             "overview_r11_bento",
@@ -356,7 +385,7 @@ pub(crate) fn push_r11_scenes(
             920.0,
             640.0,
             0.0,
-            rail_opts(),
+            SidebarSnapshotOpts::default(),
             plan_overview(),
             TokensTabState::default(),
             HistoryTabState::default(),

@@ -41,7 +41,7 @@ pub(crate) struct MainSnapshotParams<'a> {
 }
 
 /// Optional settled Wave R9/R10 sidebar & overlay state overrides for snapshot scenes.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct SidebarSnapshotOpts {
     pub user_collapsed: bool,
     pub rail_tooltip_item: Option<u8>,
@@ -52,6 +52,24 @@ pub(crate) struct SidebarSnapshotOpts {
     pub hover_action: Option<HitAction>,
     pub hover_tooltip_match: Option<String>,
     pub focused_edit_id: Option<u16>,
+    pub show_edit_placeholders: bool,
+}
+
+impl Default for SidebarSnapshotOpts {
+    fn default() -> Self {
+        Self {
+            user_collapsed: false,
+            rail_tooltip_item: None,
+            focus_slot: None,
+            focus_content_idx: None,
+            hover_tooltip: None,
+            hover_heatmap_tooltip: None,
+            hover_action: None,
+            hover_tooltip_match: None,
+            focused_edit_id: None,
+            show_edit_placeholders: true,
+        }
+    }
 }
 
 /// Render a Main Window tab offscreen with real production renderers + dashed `EDIT` placeholders.
@@ -271,7 +289,7 @@ pub(crate) fn render_main_window_snapshot_with_opts(
         palette,
     );
     if is_edit_tab {
-        draw_edit_placeholders(
+        draw_edit_placeholders_with_border(
             &mut pmut,
             &mut texts,
             &edits,
@@ -281,6 +299,7 @@ pub(crate) fn render_main_window_snapshot_with_opts(
             viewport_bottom,
             scale,
             palette,
+            opts.show_edit_placeholders,
         );
         if let Some(fid) = opts.focused_edit_id {
             crate::main_window::sidebar_layout::draw_focused_edit_outline(
@@ -400,6 +419,33 @@ pub(crate) fn draw_edit_placeholders(
     scale: f32,
     palette: &tpm_core::presentation::SemanticPalette,
 ) {
+    draw_edit_placeholders_with_border(
+        pmut,
+        texts,
+        edits,
+        settings,
+        sidebar_w_dp,
+        body_y_dp,
+        viewport_bottom_dp,
+        scale,
+        palette,
+        true,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_edit_placeholders_with_border(
+    pmut: &mut tiny_skia::PixmapMut<'_>,
+    texts: &mut Vec<TextBufItem>,
+    edits: &[EditFieldSpec],
+    settings: &SettingsState,
+    sidebar_w_dp: f32,
+    body_y_dp: f32,
+    viewport_bottom_dp: f32,
+    scale: f32,
+    palette: &tpm_core::presentation::SemanticPalette,
+    draw_dashed_border: bool,
+) {
     let min_x_px = sidebar_w_dp * scale;
     let min_y_px = body_y_dp * scale;
     let max_y_px = viewport_bottom_dp * scale;
@@ -414,24 +460,26 @@ pub(crate) fn draw_edit_placeholders(
         if fx < min_x_px || fy < min_y_px || fy + fh > max_y_px {
             continue;
         }
-        let is_err = settings.field_error(spec.id).is_some();
-        let border_hex = if is_err {
-            palette.danger_text
-        } else {
-            palette.accent
-        };
-        draw_dashed_rounded_rect(
-            pmut,
-            fx,
-            fy,
-            fw,
-            fh,
-            3.0 * scale,
-            1.0 * scale,
-            [3.0 * scale, 2.5 * scale],
-            hex_color(palette.field, 180),
-            hex_color(border_hex, 210),
-        );
+        if draw_dashed_border {
+            let is_err = settings.field_error(spec.id).is_some();
+            let border_hex = if is_err {
+                palette.danger_text
+            } else {
+                palette.accent
+            };
+            draw_dashed_rounded_rect(
+                pmut,
+                fx,
+                fy,
+                fw,
+                fh,
+                3.0 * scale,
+                1.0 * scale,
+                [3.0 * scale, 2.5 * scale],
+                hex_color(palette.field, 180),
+                hex_color(border_hex, 210),
+            );
+        }
         let (label, color_hex) = if !spec.value.is_empty() {
             if spec.password && !spec.revealed {
                 ("••••••".to_string(), palette.text)

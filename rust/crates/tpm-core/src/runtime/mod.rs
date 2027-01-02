@@ -56,6 +56,9 @@ use crate::vault::SecretBackend;
 /// Platform default for `agents.island_show_idle` (`D-34`: `true` on Windows, `false` on macOS).
 pub const DEFAULT_ISLAND_SHOW_IDLE: bool = cfg!(windows);
 
+/// Frozen cross-platform contract ABI version shared by `tpm-ffi` and `tpm-win --self-check`.
+pub const TPM_CONTRACT_ABI_VERSION: u32 = 2;
+
 /// Notification callback fired after a background cycle publishes a new `ViewState` snapshot.
 pub type WakeSink = Arc<dyn Fn() + Send + Sync>;
 

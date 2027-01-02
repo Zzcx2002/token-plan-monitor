@@ -15,7 +15,7 @@ use tpm_core::paths::{data_directory, dir_is_writable, log_directory};
 use tpm_core::schema::config::ConfigFile;
 use tpm_core::schema::{read_json_value, write_schema_json};
 
-pub const TPM_ABI_VERSION: u32 = 1;
+pub const TPM_ABI_VERSION: u32 = tpm_core::runtime::TPM_CONTRACT_ABI_VERSION;
 
 pub(crate) fn write_self_check_report(report_path: &Path, lines: &[String]) -> CoreResult<()> {
     let payload = lines.join("\n") + "\n";
@@ -25,16 +25,25 @@ pub(crate) fn write_self_check_report(report_path: &Path, lines: &[String]) -> C
 
 /// Run `--self-check` with optional `--skip-vault` and emit structured JSON to stdout.
 pub fn run_self_check_to(report_path: &Path, skip_vault: bool) -> CoreResult<serde_json::Value> {
+    let data_dir = data_directory();
+    let log_dir = log_directory();
+    run_self_check_with_dirs(&data_dir, &log_dir, report_path, skip_vault)
+}
+
+fn run_self_check_with_dirs(
+    data_dir: &Path,
+    log_dir: &Path,
+    report_path: &Path,
+    skip_vault: bool,
+) -> CoreResult<serde_json::Value> {
     let mut lines: Vec<String> = Vec::new();
     let mut resolved_data_dir = String::new();
     let mut vault_ok = false;
     let mut dual_write_compat = true;
 
     let outcome = (|| -> CoreResult<()> {
-        let data_dir = data_directory();
-        let log_dir = log_directory();
         resolved_data_dir = data_dir.display().to_string();
-        if !dir_is_writable(&data_dir) {
+        if !dir_is_writable(data_dir) {
             return Err(CoreError::Validation(format!(
                 "data_dir is not writable: {}",
                 data_dir.display()
@@ -154,4 +163,32 @@ pub fn run_migrate_only() -> CoreResult<serde_json::Value> {
         "elapsed_ms": summary.elapsed_ms,
         "totals": summary.totals,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn self_check_emits_aligned_contract_abi_version_2() -> CoreResult<()> {
+        assert_eq!(TPM_ABI_VERSION, 2);
+        assert_eq!(TPM_ABI_VERSION, tpm_core::runtime::TPM_CONTRACT_ABI_VERSION);
+
+        let root = env::temp_dir().join(format!(
+            "tpm-cli-self-check-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let data_dir = root.join("data");
+        let log_dir = root.join("logs");
+        let report_path = root.join("self-check-result.txt");
+        fs::create_dir_all(&data_dir)?;
+        fs::create_dir_all(&log_dir)?;
+
+        let outcome = run_self_check_with_dirs(&data_dir, &log_dir, &report_path, true);
+        let _ = fs::remove_dir_all(&root);
+        let res = outcome?;
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["abi_version"], json!(2));
+        Ok(())
+    }
 }

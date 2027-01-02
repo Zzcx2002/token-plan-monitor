@@ -48,6 +48,7 @@ pub use crate::runtime_state::TpmRuntime;
 
 /// Frozen C-ABI contract version (v2).
 pub const TPM_FFI_ABI_VERSION: u32 = 2;
+const _: () = assert!(TPM_FFI_ABI_VERSION == tpm_core::runtime::TPM_CONTRACT_ABI_VERSION);
 
 /// Event kinds delivered to [`TpmEventCallback`].
 pub const TPM_EVENT_SNAPSHOT_UPDATED: u32 = 1;

@@ -363,7 +363,7 @@ fn m1_l2_user_zh_errors_hermes_empty_model_symlink_and_non_ascii_confirm() -> Re
     let confirm = HookupConfirmState::Apply(Box::new(HookupApplyConfirmState {
         cli_target: "claude",
         cli_label: "Claude Code",
-        resolved_path: home.join(".claude").join("settings.json"),
+        resolved_path: std::path::PathBuf::from(r"C:\Users\demo\.claude\settings.json"),
         will_create: false,
         expected_digest: "abc".to_string(),
         expected_auth_digest: None,

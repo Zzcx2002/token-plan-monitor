@@ -161,7 +161,13 @@ pub fn fixture_view_state(system_is_dark: bool, waiting_only: bool) -> Arc<ViewS
             usd_to_cny_rate: None,
             is_estimated: false,
             today_tokens: 1_284_600,
-            today_dims: crate::state_m3::TokenDims::default(),
+            today_dims: crate::state_m3::TokenDims {
+                input: 312_000,
+                cache_read: 742_600,
+                cache_write: 46_000,
+                pure_output: 138_000,
+                reasoning: 46_000,
+            },
             live_tok_s: 46.8,
             accounts: vec![
                 MeteredAccountView {
