@@ -30,6 +30,7 @@ enum AppCLIRouter {
             || tail.contains("--export-previews-m2")
             || tail.contains("--export-previews-h2")
             || tail.contains("--export-previews-h3")
+            || tail.contains("--export-previews-h4a")
         {
             return .exportPreviews
         }

@@ -280,18 +280,20 @@ struct DesktopCardView: View {
                 HStack(spacing: 3) {
                     PhaseAnimatedIndicatorView(
                         phase: agent.phase,
-                        size: DesktopCardMetrics.phaseIconSize(for: agent.phase.phaseIconKind),
+                        size: (agent.phase == .running || agent.phase == .waitingApproval)
+                            ? max(10, DesktopCardMetrics.phaseIconSize(for: agent.phase.phaseIconKind))
+                            : DesktopCardMetrics.phaseIconSize(for: agent.phase.phaseIconKind),
                         mode: theme.mode,
                         compact: true,
                         reduceMotion: motionReduced,
                         forceStatic: forceStaticPhases
                     )
                     if Self.usesBrandPNG(for: agent) {
-                        BrandIconView(id: agent.brandId, size: 12, theme: theme)
+                        BrandIconView(id: agent.brandId, size: 14, theme: theme, nonCircularDarkSurface: true)
                     } else {
                         Image(systemName: "globe")
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(p.muted.color)
+                            .foregroundStyle(p.textSecondary.color)
                     }
                     if let host = RemotePillMetrics.normalizedHost(agent.remoteHost) {
                         RemotePillView(
@@ -309,7 +311,7 @@ struct DesktopCardView: View {
                     Text(AgentElapsedFormatter.liveLabel(for: agent, tickDeltaSeconds: elapsedTicker.tickDeltaSeconds))
                         .font(.system(size: DesktopCardMetrics.footerFontSize, weight: .medium).monospacedDigit())
                         .foregroundStyle(
-                            agent.phase.isTicking ? p.text.color : p.muted.color
+                            agent.phase.isTicking ? p.text.color : p.textSecondary.color
                         )
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)

@@ -10,7 +10,14 @@ struct AgentRowGridView: View {
     let elapsedTickSeconds: Int
     var reduceMotion: Bool = false
     var forceStaticPhases: Bool = false
+    var hasExpandedChildren: Bool = false
+    var hasFollowingSibling: Bool = false
+    var rowGapBelow: CGFloat = 0
     @Environment(\.tpmPaletteId) private var paletteId
+
+    var isLastChild: Bool {
+        nested && !hasFollowingSibling
+    }
 
     private var palette: SchemeAPalette {
         SchemeAPalette.resolve(selected: paletteId, theme: theme)
@@ -72,6 +79,21 @@ struct AgentRowGridView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(rowBackgroundColor)
         )
+        .overlay(alignment: .topLeading) {
+            if (!nested && hasExpandedChildren) || nested {
+                AgentTreeConnectorOverlay(
+                    mode: mode,
+                    rowWidth: rowWidth,
+                    rowHeight: rowHeight,
+                    nested: nested,
+                    hasExpandedChildren: hasExpandedChildren,
+                    hasFollowingSibling: hasFollowingSibling,
+                    rowGapBelow: rowGapBelow,
+                    isDark: island ? true : theme.isDark,
+                    isHighContrast: theme.isHighContrast
+                )
+            }
+        }
     }
 
     private var rowBackgroundColor: Color {
@@ -160,7 +182,8 @@ struct AgentRowGridView: View {
                     id: agent.brandId,
                     size: island ? IslandGridMetrics.brandIconSize : OverviewGridMetrics.brandSize,
                     theme: theme,
-                    island: island
+                    island: island,
+                    nonCircularDarkSurface: !island
                 )
             }
         }
@@ -279,20 +302,8 @@ struct AgentRowGridView: View {
         let col3Width = layout.col3Rect.width
         return HStack(spacing: 0) {
             if nested {
-                Canvas { ctx, size in
-                    let x = min(size.width - 2, 4.0)
-                    let midY = size.height * 0.5
-                    var path = Path()
-                    path.move(to: CGPoint(x: x, y: 0))
-                    path.addLine(to: CGPoint(x: x, y: midY))
-                    path.addLine(to: CGPoint(x: size.width - 1, y: midY))
-                    ctx.stroke(
-                        path,
-                        with: .color(R10DTokens.islandFooterHairline(highContrast: theme.isHighContrast).color),
-                        style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round)
-                    )
-                }
-                .frame(width: IslandGridMetrics.nestedIndent, height: IslandGridMetrics.childRowHeight)
+                Color.clear
+                    .frame(width: IslandGridMetrics.nestedIndent, height: IslandGridMetrics.childRowHeight)
             }
             roleBadgeView(width: layout.roleBadgeWidth, islandStyle: true)
                 .frame(width: layout.roleSlotWidth, alignment: .leading)
@@ -397,7 +408,7 @@ struct AgentRowGridView: View {
     }
 }
 
-/// Borderless cyan `Bot` badge (34pt, `is_bot_direct == true` only); adds 1pt border in HC.
+/// Borderless cyan assistant badge (34pt, `is_bot_direct == true` only); adds 1pt border in HC.
 struct BotBadgeView: View {
     let width: CGFloat
     let darkStyle: Bool
@@ -414,7 +425,7 @@ struct BotBadgeView: View {
         let border: RGBA? = highContrast
             ? RGBA(hex: darkStyle ? "#8E94A4" : "#5E626E")
             : nil
-        Text("Bot")
+        Text("助手")
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(fg.color)
             .lineLimit(1)
@@ -450,19 +461,33 @@ struct AgentGroupRowsView: View {
 
     @ViewBuilder
     private func groupRows(_ group: AgentGroupModel) -> some View {
+        let gap: CGFloat = mode == .island ? IslandGridMetrics.rowGap : 8
         if group.isOrphan {
             ForEach(group.subagents) { child in
-                row(child, nested: false)
+                row(child, nested: false, hasExpandedChildren: false, hasFollowingSibling: false, rowGapBelow: gap)
             }
         } else {
             if let parent = group.parent {
-                row(parent, nested: false, summaryOverride: group.summaryLine)
-                ForEach(group.subagents) { child in
-                    row(child, nested: true)
+                row(
+                    parent,
+                    nested: false,
+                    summaryOverride: group.summaryLine,
+                    hasExpandedChildren: !group.subagents.isEmpty,
+                    hasFollowingSibling: false,
+                    rowGapBelow: gap
+                )
+                ForEach(Array(group.subagents.enumerated()), id: \.element.id) { idx, child in
+                    row(
+                        child,
+                        nested: true,
+                        hasExpandedChildren: false,
+                        hasFollowingSibling: idx < group.subagents.count - 1,
+                        rowGapBelow: gap
+                    )
                 }
             } else {
                 ForEach(group.subagents) { child in
-                    row(child, nested: false)
+                    row(child, nested: false, hasExpandedChildren: false, hasFollowingSibling: false, rowGapBelow: gap)
                 }
             }
         }
@@ -472,7 +497,14 @@ struct AgentGroupRowsView: View {
         phase.d62IconKind(compact: nested || mode == .island)
     }
 
-    private func row(_ agent: AgentModel, nested: Bool, summaryOverride: String? = nil) -> some View {
+    private func row(
+        _ agent: AgentModel,
+        nested: Bool,
+        summaryOverride: String? = nil,
+        hasExpandedChildren: Bool = false,
+        hasFollowingSibling: Bool = false,
+        rowGapBelow: CGFloat = 0
+    ) -> some View {
         var model = agent
         if let summaryOverride = summaryOverride, !summaryOverride.isEmpty, agent.subagentCount > 0 {
             model = AgentModel(
@@ -507,7 +539,10 @@ struct AgentGroupRowsView: View {
             phaseU: nil,
             elapsedTickSeconds: elapsedTickSeconds,
             reduceMotion: staticReduceMotion,
-            forceStaticPhases: forceStaticPhases
+            forceStaticPhases: forceStaticPhases,
+            hasExpandedChildren: hasExpandedChildren,
+            hasFollowingSibling: hasFollowingSibling,
+            rowGapBelow: rowGapBelow
         )
     }
 }

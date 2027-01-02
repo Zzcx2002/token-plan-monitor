@@ -553,7 +553,7 @@ struct BentoTokensSection: View {
     private func tableRow(_ row: TokenModelRowModel, symbol: String, colCount: Int, cost: Double, share: Double) -> some View {
         HStack(spacing: 4) {
             HStack(spacing: 5) {
-                BrandIconView(id: row.brandId, size: 13, theme: theme)
+                BrandIconView(id: row.brandId, size: 13, theme: theme, nonCircularDarkSurface: true)
                 Text(row.displayName).lineLimit(1)
             }
             .font(.system(size: 11, weight: .medium))

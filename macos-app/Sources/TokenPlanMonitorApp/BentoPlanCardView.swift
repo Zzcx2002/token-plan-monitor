@@ -22,7 +22,7 @@ struct BentoPlanCardView: View {
         SchemeACard(palette: palette, padding: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    BrandIconView(id: account.brandId, size: 16, theme: theme)
+                    BrandIconView(id: account.brandId, size: 16, theme: theme, nonCircularDarkSurface: true)
                     Text(account.name)
                         .tpmTextStyle(.t3)
                         .foregroundStyle(palette.text.color)

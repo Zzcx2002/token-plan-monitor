@@ -520,7 +520,7 @@ struct HookupPage: View {
                             let displayName = HookupClosedIDECatalog.displayName(for: id)
                             let copied = copiedClosedIDEId == id
                             HStack(spacing: 6) {
-                                BrandIconView(id: id, size: 14, theme: theme)
+                                BrandIconView(id: id, size: 14, theme: theme, nonCircularDarkSurface: true)
                                 Text(displayName)
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(theme.tokens.text.color)

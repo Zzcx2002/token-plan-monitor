@@ -237,7 +237,7 @@ struct HistoryPage: View {
                             palette: p
                         )
                         legendItem(
-                            "告警阈值",
+                            "告警阈值 \(Int(thresholdPct.rounded()))%",
                             HistoryChartColors.thresholdLineColor(isDark: p.isDark, isHighContrast: p.isHighContrast),
                             dashed: true,
                             palette: p

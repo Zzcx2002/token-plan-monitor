@@ -123,7 +123,7 @@ struct BotBadge: View {
 
     var body: some View {
         let tokens = island ? SemanticTokens.botBadgeIsland : theme.botBadge
-        PillLabel(text: "Bot", tokens: tokens, fixedWidth: width, fontSize: 10)
+        PillLabel(text: "助手", tokens: tokens, fixedWidth: width, fontSize: 10)
     }
 }
 
@@ -577,7 +577,7 @@ private struct SecondaryButtonBody: View {
             : palette.wellInset.color
         let border = isEnabled
             ? (palette.hcBorder ?? palette.border).color
-            : theme.tokens.progressTrack.color
+            : (palette.hcBorder ?? palette.cardOuterBorder).color
         configuration.label
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(fg)

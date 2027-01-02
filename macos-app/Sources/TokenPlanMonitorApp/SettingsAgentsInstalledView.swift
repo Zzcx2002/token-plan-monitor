@@ -134,7 +134,7 @@ struct SettingsAgentsInstalledView: View {
             || (store.updateResult(for: entry.agentId)?.releaseUrl ?? entry.defaultReleaseURL) != nil
 
         return HStack(spacing: 6) {
-            BrandIconView(id: entry.brandIcon, size: 16, theme: theme)
+            BrandIconView(id: entry.brandIcon, size: 16, theme: theme, nonCircularDarkSurface: true)
             Button {
                 if isEnabled { store.enabledAgents.remove(entry.agentId) }
                 else { store.enabledAgents.insert(entry.agentId) }
@@ -310,18 +310,27 @@ struct SettingsAgentsInstalledView: View {
         primaryAction: @escaping () -> Void,
         secondaryAction: @escaping () -> Void
     ) -> some View {
-        WellContainer(theme: theme, cornerRadius: 8, padding: 10) {
-            HStack(spacing: 8) {
-                BrandIconView(id: icon, size: 16, theme: theme)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name).font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.text.color)
-                    Text(detail).font(.system(size: 10, design: .monospaced)).foregroundStyle(palette.muted.color).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Button(btn1, action: primaryAction).buttonStyle(SecondaryButtonStyle(theme: theme))
-                Button(btn2, action: secondaryAction).buttonStyle(SecondaryButtonStyle(theme: theme))
+        let borderColor = (palette.hcBorder ?? palette.cardOuterBorder).color
+        return HStack(spacing: 8) {
+            BrandIconView(id: icon, size: 16, theme: theme, nonCircularDarkSurface: true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.text.color)
+                Text(detail).font(.system(size: 10, design: .monospaced)).foregroundStyle(palette.muted.color).lineLimit(1)
             }
+            Spacer(minLength: 8)
+            Button(btn1, action: primaryAction).buttonStyle(SecondaryButtonStyle(theme: theme))
+            Button(btn2, action: secondaryAction).buttonStyle(SecondaryButtonStyle(theme: theme))
         }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(palette.wellInset.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(borderColor, lineWidth: 1)
+        )
     }
 
     private func extendedSection(entries: [AgentCatalogItem]) -> some View {
@@ -362,7 +371,7 @@ struct SettingsAgentsInstalledView: View {
                                     else { store.enabledAgents.insert(entry.agentId) }
                                 } label: {
                                     HStack(spacing: 6) {
-                                        BrandIconView(id: entry.brandIcon, size: 15, theme: theme)
+                                        BrandIconView(id: entry.brandIcon, size: 15, theme: theme, nonCircularDarkSurface: true)
                                         Image(systemName: enabled ? "checkmark.square.fill" : "square")
                                             .font(.system(size: 12))
                                             .foregroundStyle(enabled ? palette.accent.color : palette.muted.color)

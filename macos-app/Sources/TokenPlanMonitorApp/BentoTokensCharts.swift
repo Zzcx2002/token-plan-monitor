@@ -23,6 +23,19 @@ struct BentoTokensTrendCard: View {
                     Text("用量趋势（\(rangeLabel)）")
                         .tpmTextStyle(.t3)
                         .foregroundStyle(palette.text.color)
+                    if !buckets.isEmpty {
+                        if let b = inspected {
+                            Text("\(b.label) · 合计 \(TokenFormat.compact(b.total)) · \(currencySymbol)\(String(format: "%.2f", b.cost))")
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(palette.textSecondary.color)
+                                .lineLimit(1)
+                        } else {
+                            Text("均值 \(TokenFormat.compact(Int(avgTotal.rounded())))")
+                                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                .foregroundStyle(palette.muted.color)
+                                .lineLimit(1)
+                        }
+                    }
                     Spacer(minLength: 4)
                     legendDot("输入", palette.chartColors[0])
                     legendDot("输出", palette.chartColors[1])
@@ -40,22 +53,18 @@ struct BentoTokensTrendCard: View {
                         .accessibilityLabel("Token 用量趋势图，\(rangeLabel)，共 \(buckets.count) 个分桶，均值 \(TokenFormat.compact(Int(avgTotal.rounded())))")
                     HStack(spacing: 6) {
                         Text(buckets.first?.label ?? "")
-                            .font(.system(size: 10).monospacedDigit())
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
                             .foregroundStyle(palette.muted.color)
                         Spacer(minLength: 4)
-                        if let b = inspected {
-                            Text("\(b.label) · 合计 \(TokenFormat.compact(b.total)) · \(currencySymbol)\(String(format: "%.2f", b.cost))")
-                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(palette.textSecondary.color)
-                                .lineLimit(1)
-                        } else {
-                            Text("均值 \(TokenFormat.compact(Int(avgTotal.rounded())))")
-                                .font(.system(size: 10).monospacedDigit())
+                        if buckets.count >= 3 {
+                            Text(buckets[buckets.count / 2].label)
+                                .font(.system(size: 10, weight: .medium).monospacedDigit())
                                 .foregroundStyle(palette.muted.color)
+                                .lineLimit(1)
                         }
                         Spacer(minLength: 4)
                         Text(buckets.last?.label ?? "")
-                            .font(.system(size: 10).monospacedDigit())
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
                             .foregroundStyle(palette.muted.color)
                     }
                 }

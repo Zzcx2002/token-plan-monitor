@@ -231,7 +231,7 @@ struct HookupTargetCard: View {
             .accessibilityLabel(target.displayName)
             .accessibilityValue(zcodeRunning ? "运行中已阻断" : (visualSelected ? "已选中" : "未选中"))
             .accessibilityAddTraits(visualSelected ? .isSelected : [])
-            BrandIconView(id: target.brandIcon, size: 20, theme: theme)
+            BrandIconView(id: target.brandIcon, size: 20, theme: theme, nonCircularDarkSurface: true)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     Text(target.displayName)
