@@ -2,10 +2,7 @@
 
 [返回中文 README / Back to Chinese README](../README.md) · [Back to English README](../README.en.md)
 
-应用内界面目前**只有中文**。英文 README 与英文官网不会切换应用内语言。下表按用途对照应用里会出现的中文标签与英文含义，并标注平台差异：
-
-- **通用 / General**：两个平台都常见的基础标签。
-- **Windows `v0.4.0` / macOS `v0.4.0` 差异**：同一名称在不同平台入口位置不同，表中已注明。
+应用内界面目前**仅提供中文**（英文界面为后续 `Planned`）。英文 README 与英文官网不会切换应用内语言。下表按用途对照 `v0.5.0` 双端原生应用中出现的中文标签与英文含义。
 
 ## 通用标签 / General Labels
 
@@ -45,31 +42,33 @@
 | 刷新间隔（分钟，5–1440） | Refresh interval (minutes, 5–1440) |
 | 凭据说明 | Credential help |
 | 检查凭据 / 重试 / 连接账号 | Check credentials / Retry / Connect account |
-| 套餐 / 按量 / 偏好 / Agent | Plans / Metered / Preferences / Agent |
+| 套餐 / 按量 / 偏好 / Agent 监控 | Plans / Metered / Preferences / Agent monitoring |
 
-## 按平台区分的入口与标签 / Platform-Specific Entries
+## `v0.5.0` 核心功能与平台载体术语 / v0.5.0 Feature & Carrier Labels
 
 | 屏上中文 (On screen) | English |
 | --- | --- |
-| Agent 接入 | Agent hookup (Windows `v0.4.0`: standalone sidebar page for 9-CLI hookup; on macOS `v0.4.0` the fifth Settings tab is named `Claude Code` instead) |
-| Claude Code 接入 / 写入 Claude 配置 / 确认写入 | Claude Code hookup / Write Claude config / Confirm write |
-| Codex CLI 接入 / 写入 Codex 配置 | Codex CLI hookup / Write Codex config (Windows `v0.4.0` and current source runs; not a separate tab in macOS `v0.4.0` DMG) |
-| 概览 / Token 统计 | Overview / Token statistics (Windows `v0.4.0` left sidebar items; macOS `v0.4.0` DMG has no standalone `Token 统计` window or menu item, see `按量监控` below) |
-| 小米 MiMo / 按量监控 / 按量设置… | Xiaomi MiMo (Windows `v0.4.0` plan name) / Metered monitor (macOS menu item `按量监控`) / Metered settings… (`按量设置…`) |
-| Agent 悬浮胶囊 | Floating capsule (exact label of the floating-capsule toggle in the macOS `v0.4.0` DMG menu; canonical product term is `macOS 灵动岛`) |
-| macOS 灵动岛 | macOS Dynamic Island (canonical product term for the macOS floating status surface; in the `v0.4.0` DMG it is a floating capsule in the screen's visible area, shown in the menu as `Agent 悬浮胶囊`, not a hardware-notch surface) |
-| Windows 悬浮胶囊 | Windows Floating Pill (canonical product term for the always-dark floating capsule on Windows `v0.4.0`) |
-| 灵动岛 / Agent 监控 | Capsule view (macOS `v0.4.0` menu label is `Agent 悬浮胶囊`) / Agent monitoring (Windows `v0.4.0` fourth Settings subtab is `Agent 监控`; macOS `v0.4.0` Settings tab 4 is `Agent`) |
-| 套餐 / 按量 / 偏好 / Agent 监控（Windows 4 子页签） | Plans / Metered / Preferences / Agent Monitoring (the 4 Settings subtabs on Windows `v0.4.0`; macOS `v0.4.0` Settings tabs are `套餐 / 按量 / 偏好 / Agent / Claude Code`) |
-| 输入 / 输出 / 缓存读 / 命中率 | Input / Output / Cache read / Hit rate (3-category Token view on Windows `v0.4.0`; macOS `v0.4.0` metered view shows four layers: 输入 input, 缓存读 cache read, 输出 output, 推理 reasoning) |
-| 推理 | Reasoning (shown inline under Output in the Windows 3-category view; shown as its own layer in the macOS `v0.4.0` metered view) |
+| 概览 / Token 统计 | Overview / Token statistics |
+| Bento 看板 / 经典单列 | Bento v2 dashboard / Classic single-column view |
+| Agent 接入 | Agent hookup (9-CLI hookup: `claude`, `codex`, `hermes`, `openclaw`, `opencode`, `kimi_code`, `zcode`, `minimax_code`, `qwen_code`) |
+| 鉴权预检 / 脱敏 Diff | Auth preflight probe / Redacted diff preview |
+| 恢复 Claude 默认 / 恢复 OpenAI 默认 | Restore Claude default (3-way restore) / Restore OpenAI default |
+| macOS 灵动岛 | macOS Dynamic Island (canonical term for the native macOS floating status panel / notch integration) |
+| Windows 悬浮胶囊 | Windows Floating Pill (canonical term for the always-dark floating status capsule on Windows) |
+| 远程 | Remote (indigo capsule for cross-host Orca dispatches read from local SQLite structural columns; zero SSH or network probes) |
+| Bot | Bot (active/waiting parent Orca Bot badge; silent Bots remain hidden) |
+| 检查更新（`11+3+7` 手动更新检查） | Manual update check (`11` VerifiedPublic + `3` Deferred + `7` LocalOnly; zero startup/idle requests) |
+| Hermes / OpenClaw | Hermes / OpenClaw (built-in local Agent monitors and Hookup targets; Hermes reads `state.db` counts only and never touches `.env`) |
+| dsh | dsh (plain JSON `session_projcache` local log source; `.zstd` deferred) |
+| 输入 / 输出 / 缓存读 / 命中率 | Input / Output / Cache read / Hit rate (D-28 3-category Token view only; reasoning noted inline under Output) |
+| 推理 | Reasoning (shown inline under Output in the 3-category Token view) |
 | 缓存 | Cached (offline snapshot retained) |
 | 重置待确认 | Reset pending (unconfirmed window rollover) |
-| 已保存 | Saved |
-| 清除密钥 | Clear key |
-| 重新检测 | Re-check |
-| 异常 | Error |
-| 待审批 | Awaiting approval |
+| 已保存 / 清除密钥 | Saved / Clear key |
+| 重新检测 | Re-check (e.g. after quitting ZCode before writing `provider_config.json`) |
+| 异常 / 待审批 / 等待中 / 已完成 | Error / Awaiting approval / Waiting / Completed (`D-62` Scheme B 4-mode vector status icons) |
+| E-Glass 图标 | `E-Glass` app icon (`D-64f`, Clear/Light and Deep/Dark dual-tone glass design) |
+| 档位桶（Entry / Standard / Top） | Canonical plan tier buckets (`18` aliases mapped into `Entry`, `Standard`, `Top`) |
 
 ## 常见菜单短语 / Common Menu Phrases
 
@@ -83,6 +82,6 @@
 | 隐私与安全性 | Privacy & Security |
 | 用量详情 | Usage details |
 | 最近成功更新 | Last successful update |
-| 开机自启 / 启动时运行 | Launch at login / Start on system startup (off by default) |
+| 开机自启 / 启动时运行 | Launch at login / Start on system startup (Windows: off by default, opt-in; macOS: Planned Login Item) |
 
 更多使用说明见 [使用指南](user-guide.md)，凭据与卸载路径见 [数据位置与彻底卸载](data-and-uninstall.md)，CLI 配置写入见 [CLI 接入说明](cli-hookup.md)。
