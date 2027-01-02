@@ -68,7 +68,7 @@ import Testing
             RuntimeStore(
                 dataDir: dir.path,
                 autoStart: false,
-                coalesceDelayMs: 40,
+                coalesceDelayMs: 60,
                 snapshotFetcher: {
                     counter.inc()
                     return "{\"abi_version\":2,\"revision\":10,\"updated_label\":\"2027-01-02 03:00\",\"accounts\":[],\"tokens\":{\"input\":10,\"output\":5,\"cache_read\":20}}"
@@ -76,44 +76,73 @@ import Testing
             )
         }
 
-        // Allow `init`'s `rt.refresh()` callback to drain before asserting delta counts.
-        try await Task.sleep(nanoseconds: 100_000_000)
+        // Wait deterministically until `init`'s `rt.refresh()` callback fetch & MainActor publish complete.
+        var initDrained = false
+        for _ in 0..<300 {
+            let ready = await MainActor.run { store.lastAppliedRevision >= 10 }
+            if counter.value >= 1 && ready {
+                initDrained = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(initDrained)
+
+        // Monotonic revision guard runs atomically on MainActor so no concurrent publish interleaves.
+        let (rejOlder, rejEqual, accEqual) = await MainActor.run {
+            let currentRev = store.lastAppliedRevision
+            let older = store.applyParsedSnapshot(.empty, revision: currentRev > 0 ? currentRev - 1 : 0, allowEqualRevision: true)
+            let eqFalse = store.applyParsedSnapshot(.empty, revision: currentRev, allowEqualRevision: false)
+            let eqTrue = store.applyParsedSnapshot(.empty, revision: currentRev, allowEqualRevision: true)
+            return (currentRev > 0 ? older : false, eqFalse, eqTrue)
+        }
+        #expect(!rejOlder)
+        #expect(!rejEqual)
+        #expect(accEqual)
+
+        // Capture baselines after the monotonic guard assertions so deltas measure only subsequent events.
         let baselineFetches = counter.value
         let baselinePublishes = await MainActor.run { store.coalescedReloadCount }
 
-        // Monotonic revision guard: reject < and == when allowEqualRevision == false.
-        let currentRev = await MainActor.run { store.lastAppliedRevision }
-        let rejEqual = await MainActor.run {
-            store.applyParsedSnapshot(.empty, revision: currentRev, allowEqualRevision: false)
-        }
-        #expect(!rejEqual)
-        let accEqual = await MainActor.run {
-            store.applyParsedSnapshot(.empty, revision: currentRev, allowEqualRevision: true)
-        }
-        #expect(accEqual)
-
-        // Ignored event kind produces 0 fetches.
+        // Ignored event kind produces 0 fetches and 0 publishes.
         store.enqueueCoalescedReload(kind: 99, revision: 500)
-        try await Task.sleep(nanoseconds: 90_000_000)
+        try await Task.sleep(nanoseconds: 120_000_000)
         #expect(counter.value == baselineFetches)
+        #expect(await MainActor.run { store.coalescedReloadCount } == baselinePublishes)
 
         // 10 rapid events coalesce into 1 background fetch and 1 publish.
         for rev in UInt64(100)...UInt64(109) {
             store.enqueueCoalescedReload(kind: TpmEventKind.snapshotUpdated.rawValue, revision: rev)
         }
         var done = false
-        for _ in 0..<25 {
-            try await Task.sleep(nanoseconds: 25_000_000)
-            let pub = await MainActor.run { store.coalescedReloadCount }
-            if pub >= baselinePublishes + 2 {
+        for _ in 0..<150 {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            let (pub, rev) = await MainActor.run { (store.coalescedReloadCount, store.lastAppliedRevision) }
+            if pub >= baselinePublishes + 1 && rev >= 109 {
                 done = true
                 break
             }
         }
         #expect(done)
         #expect(counter.value == baselineFetches + 1)
+        #expect(await MainActor.run { store.coalescedReloadCount } == baselinePublishes + 1)
         let finalRev = await MainActor.run { store.lastAppliedRevision }
         #expect(finalRev >= 109)
+
+        // Slow/contended in-flight fetch: follow-up higher revision arriving mid-fetch is not lost.
+        store.enqueueCoalescedReload(kind: TpmEventKind.snapshotUpdated.rawValue, revision: 200)
+        try await Task.sleep(nanoseconds: 10_000_000)
+        store.enqueueCoalescedReload(kind: TpmEventKind.snapshotUpdated.rawValue, revision: 205)
+        var followUpDone = false
+        for _ in 0..<150 {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            let rev = await MainActor.run { store.lastAppliedRevision }
+            if rev >= 205 {
+                followUpDone = true
+                break
+            }
+        }
+        #expect(followUpDone)
         await MainActor.run { store.shutdown() }
     }
 
