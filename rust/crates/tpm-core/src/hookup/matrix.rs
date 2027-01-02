@@ -381,8 +381,7 @@ pub fn evaluate_quota_guard(input: &QuotaGuardInput<'_>) -> QuotaGuardVerdict {
         return QuotaGuardVerdict::Block(PLAN_AGREEMENT_REQUIRED_NOTICE.to_string());
     }
     for (name, _) in input.custom_headers {
-        let lower = name.trim().to_ascii_lowercase();
-        if lower == "user-agent" || lower.starts_with("x-client-") {
+        if is_forbidden_client_fingerprint_header(name) {
             return QuotaGuardVerdict::Block(
                 "已拦截：禁止伪造 User-Agent 或客户端指纹请求头".to_string(),
             );
@@ -522,5 +521,49 @@ pub fn evaluate_quota_guard(input: &QuotaGuardInput<'_>) -> QuotaGuardVerdict {
     QuotaGuardVerdict::Allow {
         tier: spec.compliance_tier,
         notices,
+    }
+}
+
+/// Return the canonical vault/hookup scope slug for `kind`.
+pub const fn scope_slug_for_kind(kind: PlanScopeKind) -> &'static str {
+    kind.canonical_scope_slug()
+}
+
+/// Expanded `D-39` forbidden client-fingerprint header guard.
+pub fn is_forbidden_client_fingerprint_header(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "user-agent" | "anthropic-beta" | "x-app" | "originator" | "sec-ch-ua"
+    ) || lower.starts_with("x-client-")
+        || lower.starts_with("x-stainless-")
+        || lower.starts_with("sec-ch-ua-")
+}
+
+#[cfg(test)]
+mod h3_header_tests {
+    use super::*;
+
+    #[test]
+    fn d39_forbidden_headers_reject_client_fingerprints() {
+        for bad in [
+            "User-Agent",
+            "x-client-foo",
+            "X-Stainless-Lang",
+            "anthropic-beta",
+            "x-app",
+            "originator",
+            "sec-ch-ua",
+            "sec-ch-ua-platform",
+        ] {
+            assert!(is_forbidden_client_fingerprint_header(bad), "{bad}");
+        }
+        for ok in ["content-type", "accept", "x-custom-trace"] {
+            assert!(!is_forbidden_client_fingerprint_header(ok), "{ok}");
+        }
+        assert_eq!(
+            scope_slug_for_kind(PlanScopeKind::VolcCodingTeam),
+            "coding_plan_team"
+        );
     }
 }

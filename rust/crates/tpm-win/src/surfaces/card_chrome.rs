@@ -16,7 +16,10 @@ pub(super) use super::card_chrome_rings::ring_max_count;
 pub(super) use super::surface_chrome::create_card_window;
 use super::{hex_rgb, hex_rgba, TextRow};
 use crate::render::app_icon::{draw_app_icon_dp, AppIconStatus};
-use crate::render::canvas::{arc_path, fill_circle, fill_rounded_rect, stroke_rounded_rect};
+use crate::render::canvas::{
+    arc_path, draw_status_diamond, draw_status_ring, draw_status_triangle, fill_circle,
+    fill_rounded_rect, stroke_rounded_rect,
+};
 use crate::render::gradients::fill_v_grad_rrect;
 use crate::render::icons::{
     draw_chevron_horizontal, draw_refresh_icon, draw_theme_icon, ThemeIconKind,
@@ -208,10 +211,12 @@ pub(super) fn draw_card_header_chrome_animated(
 ) -> bool {
     let (s, pal, pose, is_dark) = (cx.s, cx.pal, cx.pose, cx.is_dark);
     let text_rgb = hex_rgb(pal.text);
-    let status_hex = match state.worst_quota_tone() {
+    let tone = state.worst_quota_tone();
+    let status_hex = match tone {
         "error" => pal.error,
         "warning" => pal.warning,
-        _ => pal.success,
+        "unconfigured" => pal.muted,
+        _ => pal.status_ok_dot,
     };
     let (r_ht, r_pt) = (
         pose.hover_t(CardControlId::Refresh),
@@ -246,7 +251,14 @@ pub(super) fn draw_card_header_chrome_animated(
             draw_refresh_icon(v, dcx, dcy, 12.5 * s, ic);
         }
     } else {
-        fill_circle(v, dcx, dcy, 3.8 * s, hex_rgba(status_hex, 255));
+        match tone {
+            "error" => draw_status_diamond(v, dcx, dcy, 4.4 * s, hex_rgba(status_hex, 255)),
+            "warning" => draw_status_triangle(v, dcx, dcy, 4.4 * s, hex_rgba(status_hex, 255)),
+            "unconfigured" => {
+                draw_status_ring(v, dcx, dcy, 3.8 * s, 1.5 * s, hex_rgba(status_hex, 255))
+            }
+            _ => fill_circle(v, dcx, dcy, 3.8 * s, hex_rgba(status_hex, 255)),
+        }
         if pose.confirm_t > 0.01 {
             let rad = (3.8 + (1.0 - pose.confirm_t) * 5.0) * s;
             let pa = (pose.confirm_t * 165.0).round() as u8;

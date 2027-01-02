@@ -260,10 +260,13 @@ fn canary_vault_write_only_never_leaks_plaintext() -> Result<(), Box<dyn std::er
     // SAFETY: valid live pointer.
     let _ = unsafe { tpm_runtime_refresh(rt) };
     let snap = read_and_free(unsafe { tpm_runtime_snapshot_json(rt) })?;
+    // SAFETY: valid live pointer.
     let self_chk = read_and_free(unsafe { tpm_runtime_self_check_json(rt, false) })?;
     let c_probe = CString::new(r#"{"cmd":"hookup_probe_targets"}"#)?;
+    // SAFETY: valid live pointer.
     let probe = read_and_free(unsafe { tpm_runtime_dispatch_json(rt, c_probe.as_ptr()) })?;
     let c_hist = CString::new(r#"{"cmd":"query_history"}"#)?;
+    // SAFETY: valid live pointer.
     let hist = read_and_free(unsafe { tpm_runtime_dispatch_json(rt, c_hist.as_ptr()) })?;
     let logs = recent_ffi_logs().join("\n");
 
@@ -284,6 +287,7 @@ fn canary_vault_write_only_never_leaks_plaintext() -> Result<(), Box<dyn std::er
         json!({"cmd": "delete_plan_account", "payload": {"account_id": "default_volcengine"}})
             .to_string(),
     )?;
+    // SAFETY: valid live pointer and NUL-terminated UTF-8 command string.
     let del_resp = read_and_free(unsafe { tpm_runtime_dispatch_json(rt, c_del.as_ptr()) })?;
     assert_eq!(serde_json::from_str::<Value>(&del_resp)?["ok"], true);
     // SAFETY: valid live pointer.

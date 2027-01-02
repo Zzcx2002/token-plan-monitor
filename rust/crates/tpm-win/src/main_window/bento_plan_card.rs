@@ -295,13 +295,14 @@ pub(crate) fn render_bento_plan_card(
         if overview_offline::is_window_reset_pending(win) {
             let pw = draw_reset_pill_18(pm, texts, right_edge, wy, scale, is_dark);
             let meta = format!("剩余 {:.0}%", rem);
-            let mw = estimate_text_width_dp(&meta, 11.0) * 0.90;
+            let mw = estimate_text_width_dp(&meta, 11.0);
+            let max_mw = (right_edge - pw - 6.0 - (x + 80.0)).max(36.0);
             push_text(
                 texts,
-                meta,
+                fit_dp(&meta, max_mw, 11.0),
                 (right_edge - pw - 6.0 - mw).max(x + 80.0),
                 wy,
-                mw + 16.0,
+                mw.min(max_mw) + 8.0,
                 15.0,
                 TextRole::Numeric,
                 11.0,
@@ -313,13 +314,14 @@ pub(crate) fn render_bento_plan_card(
             } else {
                 format!("剩余 {:.0}% · {}", rem, win.reset_label.trim())
             };
-            let mw = estimate_text_width_dp(&meta, 11.0) * 0.90;
+            let mw = estimate_text_width_dp(&meta, 11.0);
+            let max_mw = (right_edge - x - 80.0).max(40.0);
             push_text(
                 texts,
-                fit_dp(&meta, (right_edge - x - 80.0).max(40.0), 11.0),
+                fit_dp(&meta, max_mw, 11.0),
                 (right_edge - mw).max(x + 80.0),
                 wy,
-                mw + 16.0,
+                mw.min(max_mw) + 8.0,
                 15.0,
                 TextRole::Numeric,
                 11.0,
@@ -370,12 +372,12 @@ pub(crate) fn render_bento_plan_card(
         );
         let summary = if let Some(proj) = format_projection_note(win) {
             format!("单窗口摘要 · {proj}")
-        } else if !win.reset_label.trim().is_empty() && win.reset_label.trim() != "—" {
-            format!("单窗口摘要 · 周期重置 {}", win.reset_label.trim())
         } else if rem <= 0.5 || win.tone == "error" {
             "单窗口摘要 · 已耗尽".to_string()
         } else if rem < 15.0 || win.tone == "warning" {
             "单窗口摘要 · 余量偏紧".to_string()
+        } else if !win.reset_label.trim().is_empty() && win.reset_label.trim() != "—" {
+            format!("单窗口摘要 · 周期重置 {}", win.reset_label.trim())
         } else if rem < 30.0 {
             "单窗口摘要 · 需关注余量".to_string()
         } else {

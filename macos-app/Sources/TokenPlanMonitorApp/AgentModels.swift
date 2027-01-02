@@ -5,7 +5,6 @@ enum AgentPhaseKind: String, Codable, CaseIterable {
     case waitingApproval = "waiting_approval"
     case waiting
     case completed
-    case error
     case idle
 
     init(rawStatus: String?) {
@@ -15,12 +14,10 @@ enum AgentPhaseKind: String, Codable, CaseIterable {
             self = .running
         case "waiting_approval", "waitingapproval", "approval", "waiting-approval":
             self = .waitingApproval
-        case "waiting":
+        case "waiting", "error", "failed":
             self = .waiting
         case "completed", "done", "finished":
             self = .completed
-        case "error", "failed":
-            self = .error
         default:
             self = .idle
         }
@@ -32,7 +29,6 @@ enum AgentPhaseKind: String, Codable, CaseIterable {
         case .waitingApproval: return "等待审批"
         case .waiting: return "等待中"
         case .completed: return "已完成"
-        case .error: return "错误"
         case .idle: return "空闲"
         }
     }
@@ -43,7 +39,6 @@ enum AgentPhaseKind: String, Codable, CaseIterable {
         case .waitingApproval: return "待审批"
         case .waiting: return "等待中"
         case .completed: return "已完成"
-        case .error: return "错误"
         case .idle: return "空闲"
         }
     }
@@ -67,19 +62,17 @@ enum AgentPhaseKind: String, Codable, CaseIterable {
         case .running: return .runningArc
         case .waitingApproval: return .waitingApprovalSonar
         case .waiting: return .waitingCompact
-        case .error: return .errorCross
         case .completed, .idle: return .idleStatic
         }
     }
 
-    /// Option B 5-state pure vector icon mapping.
+    /// Option B vector icon mapping (`D-62`, `D-24`: `.error` agent phase retired).
     func d62IconKind(compact: Bool) -> PhaseIconKind {
         switch self {
         case .running: return .runningArc
         case .waitingApproval: return compact ? .waitingCompact : .waitingApprovalSonar
         case .waiting: return .waitingDots
         case .completed: return .completedCheck
-        case .error: return .errorCross
         case .idle: return .idleStatic
         }
     }
@@ -249,7 +242,7 @@ enum AgentRoleBadge {
         for word in lower.split(whereSeparator: { !$0.isLetter }) {
             if let mapped = chineseAlias[String(word)] { return mapped }
         }
-        return isOrphan ? "子代理" : "子代理"
+        return isOrphan ? "子代理" : "主代理"
     }
 }
 

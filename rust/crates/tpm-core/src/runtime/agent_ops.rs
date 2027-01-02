@@ -256,6 +256,50 @@ pub fn run_apply_agent_onboard(data_dir: &Path, req: &AgentOnboardRequest) -> Ag
     }
 }
 
+/// Extended onboard helper supporting optional atomic L1 Hook uninstall (`P2-1`)
+/// without altering [`AgentOnboardRequest`] or [`run_apply_agent_onboard`] callers.
+pub fn run_apply_agent_onboard_with_uninstall(
+    data_dir: &Path,
+    req: &AgentOnboardRequest,
+    uninstall_hook_agent_ids: &[String],
+    confirmed_uninstall: bool,
+) -> (AgentOnboardOutcome, Option<HookInstallReport>) {
+    let mut outcome = run_apply_agent_onboard(data_dir, req);
+    if !outcome.ok || uninstall_hook_agent_ids.is_empty() {
+        return (outcome, None);
+    }
+    if !confirmed_uninstall {
+        let msg = "卸载 L1 Hook 需先经用户明确确认".to_string();
+        outcome.ok = false;
+        outcome.error_zh = Some(msg.clone());
+        return (
+            outcome,
+            Some(HookInstallReport {
+                succeeded: false,
+                installed_agents: Vec::new(),
+                failed_agent: None,
+                error_zh: Some(msg),
+                rolled_back: false,
+                rollback_errors: Vec::new(),
+                journal: Vec::new(),
+            }),
+        );
+    }
+    let home = resolve_home(req.home_override.as_deref());
+    let env = HookupEnv::for_home(req.home_override.as_deref());
+    let uninst = crate::hook::install::uninstall_l1_hooks_atomic(
+        data_dir,
+        &home,
+        &env,
+        uninstall_hook_agent_ids,
+    );
+    if !uninst.succeeded {
+        outcome.ok = false;
+        outcome.error_zh = uninst.error_zh.clone();
+    }
+    (outcome, Some(uninst))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

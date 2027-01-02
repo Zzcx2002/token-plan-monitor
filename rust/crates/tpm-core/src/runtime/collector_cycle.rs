@@ -47,10 +47,17 @@ use crate::runtime::state_load::{
 };
 use crate::runtime::state_m3::M3ViewData;
 
+#[path = "collector_cycle_hashes.rs"]
+mod collector_cycle_hashes;
+
 #[inline]
 fn is_cancelled(stop_flag: &AtomicBool) -> bool {
     stop_flag.load(Ordering::Acquire)
 }
+
+pub use crate::runtime::collector_cycle::collector_cycle_hashes::{
+    run_one_cycle_with_ctx, CycleCtx,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub fn run_one_cycle(
@@ -462,34 +469,17 @@ pub fn run_one_cycle(
         retention_days,
         now,
     );
-    let mut account_hashes = cycle_state.cached_account_hashes.clone();
-    if allow_live_credentials {
-        account_hashes.clear();
-        let vault = CredentialVault::new(secret_backend);
-        for acc in cfg.settings.accounts.iter().filter(|a| a.enabled) {
-            if is_cancelled(stop_flag) {
-                return;
-            }
-            let creds = vault
-                .load_plan_credentials(&acc.provider, Some(&acc.account_id))
-                .ok()
-                .flatten()
-                .and_then(|c| {
-                    crate::providers::models::Credentials::new(
-                        &c.access_key_id,
-                        &c.secret_access_key,
-                    )
-                    .ok()
-                });
-            if let Some(h) = crate::runtime::collector_history_io::quota_account_hash(
-                &acc.provider,
-                creds.as_ref(),
-            ) {
-                account_hashes.insert(acc.account_id.clone(), h);
-            }
-        }
-        cycle_state.cached_account_hashes = account_hashes.clone();
-    }
+    let account_hashes = if allow_live_credentials {
+        collector_cycle_hashes::resolve_cached_account_hashes(
+            &cfg,
+            secret_backend,
+            cycle_state,
+            force_plan_poll,
+            stop_flag,
+        )
+    } else {
+        cycle_state.cached_account_hashes.clone()
+    };
     if let Some(ref sel) = cycle_state.selected_history_account {
         let still_enabled = cfg
             .settings

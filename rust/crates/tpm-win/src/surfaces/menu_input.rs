@@ -7,128 +7,61 @@ use std::time::Instant;
 
 use super::island::IslandSurface;
 use super::island_menu::{IslandMenuAction, IslandMenuSurface, ISLAND_MENU_ANIM_TIMER_ID};
+use super::layered_popup_fade::{FadeStepOutcome, ReduceMotionOutcome};
 use super::layered_shadow::{
-    content_hit_pt, inside_content_rrect, pad_px as shadow_pad_px, window_pos_from_content,
-    POPUP_SHADOW_PAD_DP,
+    content_hit_pt, inside_content_rrect, pad_px as shadow_pad_px, POPUP_SHADOW_PAD_DP,
 };
 use super::menu::{
-    FluentMenuSurface, MenuAction, MenuEntry, MENU_ANIM_TIMER_ID, MENU_FADE_OUT_S, MENU_PAD_DP,
-    MENU_SHIFT_DP, OUTER_RADIUS_DP, SUMMARY_H_DP, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_RETURN,
-    VK_SPACE, VK_UP,
+    FluentMenuSurface, MenuAction, MenuEntry, MENU_PAD_DP, OUTER_RADIUS_DP, SUMMARY_H_DP, VK_DOWN,
+    VK_END, VK_ESCAPE, VK_HOME, VK_RETURN, VK_SPACE, VK_UP,
 };
 use super::SharedRenderer;
 use crate::state::ViewState;
-use tpm_core::presentation::motion::EaseKind;
 
 impl FluentMenuSurface {
-    pub(super) fn motion_bypass(&self) -> bool {
-        #[cfg(test)]
-        if self.allow_motion_in_test && !self.reduce_motion {
-            return false;
-        }
-        self.reduce_motion
-            || cfg!(feature = "ui-snapshot")
-            || crate::win32_sys::window::no_activate_test_mode()
-    }
-
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_reduce_motion(&mut self, reduce: bool) {
-        self.reduce_motion = reduce;
-        if reduce {
-            self.kill_anim_timer();
-            if self.visible {
-                self.fade.alpha.snap(1.0);
-                self.present_fade_frame();
-            }
-        }
-    }
-
-    pub(super) fn kill_anim_timer(&mut self) {
-        if self.anim_timer_armed {
-            self.win.kill_timer(MENU_ANIM_TIMER_ID);
-            self.anim_timer_armed = false;
-            self.last_anim_tick = None;
-        }
-    }
-
-    pub(super) fn current_shift_pos(&self) -> (i32, i32) {
-        let t = (1.0 - self.fade.alpha.value()).clamp(0.0, 1.0);
-        let dy = (t * MENU_SHIFT_DP * self.scale as f32 * f32::from(self.fade.shift_dir_y)).round()
-            as i32;
-        (self.pos.0, self.pos.1 + dy)
-    }
-
-    #[allow(dead_code)]
-    pub(super) fn present_fade_frame(&self) {
-        let raw = (self.fade.alpha.value() * 255.0).round();
-        if raw < 1.0 {
-            return;
-        }
-        let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
-        let alpha = raw.clamp(1.0, 255.0) as u8;
-        if let Err(err) = self.backing.present_layered(
-            &self.win,
-            window_pos_from_content(self.current_shift_pos(), pad),
-            alpha,
-        ) {
-            crate::logging::log_warn_rate_limited(
-                "fluent_menu",
-                "present_fade_err",
-                std::time::Duration::from_secs(30),
-                &err,
-            );
+        if self
+            .fade
+            .set_reduce_motion(Some(&self.win), self.visible, reduce, false)
+            == ReduceMotionOutcome::SnapAndPresent
+        {
+            self.fade
+                .present_frame(&self.backing, &self.win, self.pos, self.scale, true);
         }
     }
 
     /// Start symmetric `85ms` `EaseKind::Exit` interruptible fade-out (guards `opacity == 0`).
     pub fn begin_fade_out(&mut self) {
-        if !self.visible || self.motion_bypass() {
+        if self
+            .fade
+            .begin_fade_out(Some(&self.win), self.visible, true)
+        {
             self.hide();
             return;
         }
-        if self.fade.fading_out {
-            return;
-        }
-        self.fade.fading_out = true;
         self.pressed_idx = None;
         self.pressed_summary = false;
-        self.fade
-            .alpha
-            .animate_to(0.0, MENU_FADE_OUT_S, EaseKind::Exit, false);
-        if !self.anim_timer_armed {
-            self.win.set_timer(MENU_ANIM_TIMER_ID, 15);
-            self.anim_timer_armed = true;
-            self.last_anim_tick = Some(Instant::now());
-        }
     }
 
     /// Zero-redraw `ULW` fade step (`110ms` open / `85ms` close, guards `opacity == 0`).
-    #[allow(dead_code)]
     pub fn on_anim_timer(&mut self) {
-        if !self.visible {
-            self.kill_anim_timer();
-            return;
-        }
-        let now = Instant::now();
-        let dt_s = self
-            .last_anim_tick
-            .map_or(0.016, |p| now.saturating_duration_since(p).as_secs_f32());
-        self.last_anim_tick = Some(now);
-        let active = self.fade.alpha.step(dt_s.clamp(0.001, 0.05));
-        let raw = (self.fade.alpha.value() * 255.0).round();
-        if self.fade.fading_out && (!active || raw < 1.0) {
-            self.hide();
-            return;
-        }
-        self.present_fade_frame();
-        if !active {
-            self.kill_anim_timer();
+        match self.fade.step_timer(Some(&self.win), self.visible, true) {
+            FadeStepOutcome::ShouldHide => {
+                if self.visible {
+                    self.hide();
+                }
+            }
+            FadeStepOutcome::PresentAndContinue | FadeStepOutcome::PresentAndSettled => {
+                self.fade
+                    .present_frame(&self.backing, &self.win, self.pos, self.scale, true);
+            }
         }
     }
 
     #[cfg(test)]
     pub(crate) fn advance_anim_for_test(&mut self, ms: u64) {
-        self.last_anim_tick = Some(Instant::now() - std::time::Duration::from_millis(ms));
+        self.fade.backdate_tick(ms);
         self.on_anim_timer();
     }
 

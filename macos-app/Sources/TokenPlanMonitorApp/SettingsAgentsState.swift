@@ -1,76 +1,6 @@
 import Foundation
 import SwiftUI
 
-struct AgentCatalogItem: Equatable, Identifiable {
-    let agentId: String
-    let label: String
-    let shortLabel: String
-    let brandIcon: String
-    let hookupCliId: String?
-    let isLocalOnly: Bool
-    let isDeferred: Bool
-    let defaultUpdateCommand: String?
-    let defaultReleaseURL: String?
-
-    var id: String { agentId }
-}
-
-/// Complete 21-agent registry mirroring `catalog.rs` and `version_endpoints.rs`.
-enum AgentCatalogRegistry {
-    static let closedSourceIdeAgents: Set<String> = [
-        "cursor", "windsurf", "trae", "qoder", "kiro", "antigravity"
-    ]
-    static let hookInstallTargetIds: Set<String> = [
-        "claude_code", "qwen_code", "gemini_cli", "copilot_cli"
-    ]
-    static let batchCliOrder: [String] = [
-        "claude", "codex", "hermes", "openclaw", "opencode",
-        "kimi_code", "minimax_code", "qwen_code", "zcode"
-    ]
-    static let localOnlyAgentIds: Set<String> = [
-        "zcode", "antigravity", "trae", "qoder", "cursor", "windsurf", "kiro"
-    ]
-    static let deferredAgentIds: Set<String> = [
-        "mimo_code", "minimax_code", "dsh"
-    ]
-
-    static let allEntries: [AgentCatalogItem] = [
-        AgentCatalogItem(agentId: "claude_code", label: "Claude Code", shortLabel: "Claude", brandIcon: "claude_code", hookupCliId: "claude", isLocalOnly: false, isDeferred: false, defaultUpdateCommand: "npm i -g @anthropic-ai/claude-code@latest", defaultReleaseURL: "https://www.npmjs.com/package/@anthropic-ai/claude-code"),
-        AgentCatalogItem(agentId: "codex", label: "Codex", shortLabel: "Codex", brandIcon: "codex", hookupCliId: "codex", isLocalOnly: false, isDeferred: false, defaultUpdateCommand: "npm i -g @openai/codex@latest", defaultReleaseURL: "https://www.npmjs.com/package/@openai/codex"),
-        AgentCatalogItem(agentId: "antigravity", label: "Antigravity", shortLabel: "Antigravity", brandIcon: "antigravity", hookupCliId: nil, isLocalOnly: true, isDeferred: false, defaultUpdateCommand: nil, defaultReleaseURL: nil),
-        AgentCatalogItem(agentId: "mimo_code", label: "MiMo Code", shortLabel: "MiMo", brandIcon: "xiaomi_mimo", hookupCliId: nil, isLocalOnly: false, isDeferred: true, defaultUpdateCommand: nil, defaultReleaseURL: nil),
-        AgentCatalogItem(agentId: "cursor", label: "Cursor", shortLabel: "Cursor", brandIcon: "cursor", hookupCliId: nil, isLocalOnly: true, isDeferred: false, defaultUpdateCommand: nil, defaultReleaseURL: nil),
-        AgentCatalogItem(agentId: "opencode", label: "OpenCode", shortLabel: "OpenCode", brandIcon: "opencode", hookupCliId: "opencode", isLocalOnly: false, isDeferred: false, defaultUpdateCommand: "npm i -g @opencode/cli@latest", defaultReleaseURL: "https://github.com/anomalyco/opencode/releases/latest"),
-        AgentCatalogItem(agentId: "gemini_cli", label: "Gemini CLI", shortLabel: "Gemini", brandIcon: "gemini_cli", hookupCliId: nil, isLocalOnly: false, isDeferred: false, defaultUpdateCommand: "npm i -g @google/gemini-cli@latest", defaultReleaseURL: "https://www.npmjs.com/package/@google/gemini-cli"),
-        AgentCatalogItem(agentId: "hermes", label: "Hermes", shortLabel: "Hermes", brandIcon: "hermes", hookupCliId: "hermes", isLocalOnly: false, isDeferred: false, defaultUpdateCommand: "hermes update", defaultReleaseURL: "https://github.com/NousResearch/hermes-agent/releases/latest"),
-        AgentCatalogItem(agentId: "trae", label: "Trae", shortLabel: "Trae", brandIcon: "trae", hookupCliId: nil, isLocalOnly: true, isDeferred: false, defaultUpdateCommand: nil, defaultReleaseURL: nil),
-        AgentCatalogItem(agentId: "qoder", label: "Qoder", shortLabel: "Qoder", brandIcon: "qoder", hookupCliId: nil, isLocalOnly: true, isDeferred: false, defaultUpdateCommand: nil, defaultReleaseURL: nil),
-        AgentCatalogItem(agentId: "openclaw", label: "OpenClaw", shortLabel: "OpenClaw", brandIcon: "openclaw", hookupCliId: "openclaw", isLocalOnly: false, isDeferred: false, defaultUpdateCommand: "npm i -g openclaw@latest", defaultReleaseURL: "https://www.npmjs.com/package/openclaw"),
-        AgentCatalogItem(agentId: "windsurf", label: "Windsurf", shortLabel: "Windsurf", brandIcon: "windsurf", hookupCliId: nil, isLocalOnly: true, isDeferred: false, defaultUpdateCommand: nil, defaultReleaseURL: nil),
-        AgentCatalogItem(agentId: "kiro", label: "Kiro", shortLabel: "Kiro", brandIcon: "kiro", hookupCliId: nil, isLocalOnly: true, isDeferred: false, defaultUpdateCommand: nil, defaultReleaseURL: nil),
-        AgentCatalogItem(agentId: "qwen_code", label: "Qwen Code", shortLabel: "Qwen", brandIcon: "qwen", hookupCliId: "qwen_code", isLocalOnly: false, isDeferred: false, defaultUpdateCommand: "npm i -g @qwen-code/qwen-code@latest", defaultReleaseURL: "https://www.npmjs.com/package/@qwen-code/qwen-code"),
-        AgentCatalogItem(agentId: "kimi_code", label: "Kimi Code", shortLabel: "Kimi", brandIcon: "kimi", hookupCliId: "kimi_code", isLocalOnly: false, isDeferred: false, defaultUpdateCommand: "npm i -g @moonshot-ai/kimi-code@latest", defaultReleaseURL: "https://www.npmjs.com/package/@moonshot-ai/kimi-code"),
-        AgentCatalogItem(agentId: "zcode", label: "ZCode", shortLabel: "ZCode", brandIcon: "zcode", hookupCliId: "zcode", isLocalOnly: true, isDeferred: false, defaultUpdateCommand: nil, defaultReleaseURL: nil),
-        AgentCatalogItem(agentId: "minimax_code", label: "MiniMax Code", shortLabel: "MiniMax", brandIcon: "minimax", hookupCliId: "minimax_code", isLocalOnly: false, isDeferred: true, defaultUpdateCommand: nil, defaultReleaseURL: nil),
-        AgentCatalogItem(agentId: "dsh", label: "DeepSeek Harness", shortLabel: "DSH", brandIcon: "deepseek", hookupCliId: nil, isLocalOnly: false, isDeferred: true, defaultUpdateCommand: nil, defaultReleaseURL: nil),
-        AgentCatalogItem(agentId: "copilot_cli", label: "GitHub Copilot CLI", shortLabel: "Copilot", brandIcon: "github_copilot", hookupCliId: nil, isLocalOnly: false, isDeferred: false, defaultUpdateCommand: "npm i -g @github/copilot@latest", defaultReleaseURL: "https://www.npmjs.com/package/@github/copilot"),
-        AgentCatalogItem(agentId: "cline", label: "Cline", shortLabel: "Cline", brandIcon: "cline", hookupCliId: nil, isLocalOnly: false, isDeferred: false, defaultUpdateCommand: nil, defaultReleaseURL: "https://github.com/cline/cline/releases/latest"),
-        AgentCatalogItem(agentId: "roo_code", label: "Roo Code", shortLabel: "Roo", brandIcon: "roo_code", hookupCliId: nil, isLocalOnly: false, isDeferred: false, defaultUpdateCommand: nil, defaultReleaseURL: "https://github.com/RooCodeInc/Roo-Code/releases/latest")
-    ]
-
-    static func entry(for agentId: String) -> AgentCatalogItem? {
-        allEntries.first { $0.agentId == agentId }
-    }
-
-    static func displayLabel(for agentId: String) -> String {
-        entry(for: agentId)?.label ?? agentId.replacingOccurrences(of: "_", with: " ")
-    }
-
-    static func isLocalOnly(_ agentId: String) -> Bool {
-        localOnlyAgentIds.contains(agentId)
-    }
-}
-
 enum SettingsAgentsBadgeKind: Equatable {
     case amberUpdate
     case neutral
@@ -122,12 +52,12 @@ struct HookInstallConfirmSpec: Equatable {
 final class SettingsAgentsStore: ObservableObject {
     @Published var scanSnapshot: InstallScanSnapshotModel? = nil
     @Published var updateReport: AgentUpdateReportModel? = nil
-    @Published var enabledAgents: Set<String> = ["claude_code", "codex", "hermes", "openclaw"]
-    @Published var masterEnabled: Bool = true
-    @Published var showIsland: Bool = true
-    @Published var showOnCard: Bool = true
-    @Published var islandShowIdle: Bool = true
-    @Published var monitorOrca: Bool = true
+    @Published var enabledAgents: Set<String>
+    @Published var masterEnabled: Bool
+    @Published var showIsland: Bool
+    @Published var showOnCard: Bool
+    @Published var islandShowIdle: Bool
+    @Published var monitorOrca: Bool
     @Published var customKeywords: String = ""
     @Published var existingCustomAgents: [CustomAgentConfigModel] = []
     @Published var statusFeedback: String? = nil
@@ -135,6 +65,7 @@ final class SettingsAgentsStore: ObservableObject {
     @Published var isScanning: Bool = false
     @Published var isCheckingUpdates: Bool = false
     @Published var pendingConfirmSpec: HookInstallConfirmSpec? = nil
+    @Published var pendingUninstallSpec: HookInstallConfirmSpec? = nil
     @Published private(set) var updateCheckCallCount: Int = 0
     @Published private(set) var lastUpdateCheckForceRefresh: Bool? = nil
 
@@ -146,7 +77,14 @@ final class SettingsAgentsStore: ObservableObject {
         initialUpdates: AgentUpdateReportModel? = nil,
         initialConfig: AgentsConfigModel? = nil
     ) {
+        let defaults = AgentCatalogRegistry.defaults
         self.runtime = runtime
+        self.enabledAgents = Set(defaults.enabledAgents)
+        self.masterEnabled = defaults.enabled
+        self.showIsland = defaults.showFloatingIsland
+        self.showOnCard = defaults.showOnCard
+        self.islandShowIdle = defaults.islandShowIdle
+        self.monitorOrca = defaults.monitorOrcaSessions
         self.scanSnapshot = initialScan
         // Strictly nil on startup when caller passes no cached report -> 0 startup HTTP requests.
         self.updateReport = initialUpdates
@@ -163,9 +101,7 @@ final class SettingsAgentsStore: ObservableObject {
         monitorOrca = config.monitorOrcaSessions
         customKeywords = config.customKeywordsCSV
         existingCustomAgents = config.customAgents
-        if !config.enabledAgents.isEmpty {
-            enabledAgents = Set(config.enabledAgents)
-        }
+        enabledAgents = Set(config.enabledAgents)
     }
 
     func scanRecord(for agentId: String) -> InstalledAgentRecordModel? {
@@ -218,14 +154,22 @@ final class SettingsAgentsStore: ObservableObject {
         guard !targets.isEmpty else { return nil }
         let labels = targets.map { AgentCatalogRegistry.displayLabel(for: $0) }
         return HookInstallConfirmSpec(
-            title: "安装 \(targets.count) 个 L1 Hook？",
+            title: "安装 \(targets.count) 个状态 Hook？",
             body: "将为以下已检测 Agent 原子写入状态 Hook（自动备份 .bak 并支持失败回滚，不修改模型端点）：\n\(labels.joined(separator: "、"))",
             targets: targets
         )
     }
 
+    func makeClaudeUninstallConfirmSpec() -> HookInstallConfirmSpec {
+        HookInstallConfirmSpec(
+            title: "移除 Claude Code 状态 Hook？",
+            body: "将从本地配置中移除由 Token Plan Monitor 写入的状态 Hook（自动备份 .bak，不影响模型端点）。",
+            targets: ["claude_code"]
+        )
+    }
+
     func step2FooterLabel() -> String {
-        "一键带入 9-CLI 接入 (\(detectedHookupClis().count))"
+        "一键带入 CLI 接入 (\(detectedHookupClis().count))"
     }
 
     func installedVersionsMap() -> [String: String] {
@@ -284,7 +228,7 @@ final class SettingsAgentsStore: ObservableObject {
         let targets = pendingHookInstallTargets()
         pendingConfirmSpec = nil
         guard !targets.isEmpty else {
-            statusFeedback = "没有待安装的 L1 Hook。"
+            statusFeedback = "没有待安装的状态 Hook。"
             statusFeedbackIsError = false
             return false
         }
@@ -299,7 +243,7 @@ final class SettingsAgentsStore: ObservableObject {
             confirmedHookInstall: true,
             homeOverride: homeOverride
         ) else {
-            statusFeedback = "安装 L1 Hook 失败，已执行回滚。"
+            statusFeedback = "安装状态 Hook 失败，已执行回滚。"
             statusFeedbackIsError = true
             return false
         }
@@ -308,7 +252,7 @@ final class SettingsAgentsStore: ObservableObject {
                 enabledAgents.insert(id)
             }
             let count = res.hookReport?.installedAgents.count ?? res.enabledAgents.count
-            statusFeedback = "已原子安装 \(count) 个 L1 Hook。"
+            statusFeedback = "已原子安装 \(count) 个状态 Hook。"
             statusFeedbackIsError = false
             return true
         }
@@ -317,7 +261,38 @@ final class SettingsAgentsStore: ObservableObject {
         return false
     }
 
-    func sanitizeErrorZh(_ raw: String?, fallback: String = "安装 L1 Hook 失败，已执行回滚。") -> String {
+    @discardableResult
+    func applyConfirmedUninstallClaudeHook(homeOverride: String? = nil) -> Bool {
+        pendingUninstallSpec = nil
+        guard let runtime else {
+            statusFeedback = "当前为只读模式，未执行移除。"
+            statusFeedbackIsError = true
+            return false
+        }
+        guard let res = runtime.uninstallAgentHooks(
+            agentIds: ["claude_code"],
+            confirmed: true,
+            homeOverride: homeOverride
+        ) else {
+            statusFeedback = "移除 Claude Code 状态 Hook 失败。"
+            statusFeedbackIsError = true
+            return false
+        }
+        if res.ok, res.uninstallHookReport?.succeeded != false {
+            statusFeedback = "已移除 Claude Code 状态 Hook。"
+            statusFeedbackIsError = false
+            scanInstalled(homeOverride: homeOverride)
+            return true
+        }
+        statusFeedback = sanitizeErrorZh(
+            res.uninstallHookReport?.errorZh ?? res.errorZh,
+            fallback: "移除 Claude Code 状态 Hook 失败。"
+        )
+        statusFeedbackIsError = true
+        return false
+    }
+
+    func sanitizeErrorZh(_ raw: String?, fallback: String = "安装状态 Hook 失败，已执行回滚。") -> String {
         guard let raw, !raw.isEmpty else { return fallback }
         let lower = raw.lowercased()
         let rawMarkers = [

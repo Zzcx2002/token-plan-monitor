@@ -58,7 +58,6 @@ pub struct SliceAntigravityDiscovery<'a> {
 }
 
 impl<'a> SliceAntigravityDiscovery<'a> {
-    #[allow(dead_code)]
     pub fn new(rows: &'a [ProcessRow]) -> Self {
         Self {
             rows,

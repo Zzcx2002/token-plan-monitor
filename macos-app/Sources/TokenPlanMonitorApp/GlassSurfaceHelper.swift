@@ -146,6 +146,21 @@ struct GlassSurfaceBackdrop: View {
         theme.reduceTransparency || systemReduceTransparency
     }
 
+    private var legacyBackdrop: some View {
+        ZStack {
+            VisualEffectBackdropView(
+                material: kind.visualEffectMaterial,
+                cornerRadius: cornerRadius
+            )
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(theme.tokens.card.color.opacity(0.42))
+            if drawBorder {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
+            }
+        }
+    }
+
     @ViewBuilder
     var body: some View {
         if useSolidRT {
@@ -193,32 +208,10 @@ struct GlassSurfaceBackdrop: View {
                     }
                 }
             } else {
-                ZStack {
-                    VisualEffectBackdropView(
-                        material: kind.visualEffectMaterial,
-                        cornerRadius: cornerRadius
-                    )
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(theme.tokens.card.color.opacity(0.42))
-                    if drawBorder {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
-                    }
-                }
+                legacyBackdrop
             }
             #else
-            ZStack {
-                VisualEffectBackdropView(
-                    material: kind.visualEffectMaterial,
-                    cornerRadius: cornerRadius
-                )
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(theme.tokens.card.color.opacity(0.42))
-                if drawBorder {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
-                }
-            }
+            legacyBackdrop
             #endif
         }
         }

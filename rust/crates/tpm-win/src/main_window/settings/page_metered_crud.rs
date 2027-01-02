@@ -182,20 +182,12 @@ pub fn render_metered_editor_card(
         palette,
     );
     if st.selected_metered_idx < st.metered_accounts.len() {
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            ix + 104.0,
-            fy + 2.0,
-            74.0,
-            26.0,
-            scale,
-            "删除账号",
-            false,
-            HitAction::SettingsDeleteMeteredAccount,
-            palette,
-        );
+        crate::main_window::render_ctx::RenderCtx::new(pm, texts, hits, scale, palette)
+            .draw_danger_button(
+                [ix + 104.0, fy + 2.0, 74.0, 26.0],
+                "删除账号",
+                HitAction::SettingsDeleteMeteredAccount,
+            );
     }
     card_h + 10.0
 }

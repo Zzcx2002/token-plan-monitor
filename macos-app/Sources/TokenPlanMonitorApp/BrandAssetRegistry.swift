@@ -79,19 +79,29 @@ enum BrandAssetRegistry {
         cache.removeAllObjects()
     }
 
-    static func isCached(fileName: String) -> Bool {
-        cache.object(forKey: fileName as NSString) != nil
+    static func isCached(fileName: String, in customCache: NSCache<NSString, NSImage>? = nil) -> Bool {
+        (customCache ?? cache).object(forKey: fileName as NSString) != nil
     }
 
-    static func image(named fileName: String) -> NSImage? {
+    static func image(named fileName: String, in customCache: NSCache<NSString, NSImage>? = nil) -> NSImage? {
+        let targetCache = customCache ?? cache
         let key = fileName as NSString
-        if let cached = cache.object(forKey: key) { return cached }
+        if let cached = targetCache.object(forKey: key) { return cached }
         guard let dir = brandIconsDirectory else { return nil }
         let url = dir.appendingPathComponent(fileName)
         guard let image = NSImage(contentsOf: url) else { return nil }
         image.size = NSSize(width: 32, height: 32)
-        cache.setObject(image, forKey: key, cost: 16_384)
+        targetCache.setObject(image, forKey: key, cost: 16_384)
         return image
+    }
+
+    /// `D4-P2-12`: Dark non-circular brand icon resolver keeping `assets/**` strictly 0-diff.
+    static func nonCircularDarkIconImage(for rawID: String) -> NSImage? {
+        let id = canonicalID(rawID)
+        if id == "openclaw" {
+            return image(named: "openclaw_dark.png") ?? image(named: "openclaw.png")
+        }
+        return iconImage(for: id, dark: true, island: false)
     }
 
     /// Resolve which PNG asset is used for a surface.
@@ -169,11 +179,16 @@ struct BrandIconView: View {
                     .frame(width: backingDiameter, height: backingDiameter)
             }
             if let image = BrandAssetRegistry.iconImage(for: id, dark: darkSurface, island: island) {
-                Image(nsImage: image)
+                let rendered = Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
                     .frame(width: glyphSize, height: glyphSize)
+                if usesOpenClawBacking {
+                    rendered.clipShape(Circle())
+                } else {
+                    rendered
+                }
             } else {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .fill(theme.tokens.rtFill.color)

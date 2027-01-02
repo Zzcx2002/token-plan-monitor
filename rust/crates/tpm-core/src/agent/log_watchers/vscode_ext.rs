@@ -14,8 +14,10 @@ use serde_json::Value;
 
 use crate::agent::log_watchers::cursors::{
     file_sig_if_safe, is_fresh_within, make_3cat_ledger_event, read_file_text_bounded,
-    sql_epoch_to_utc, MAX_TAIL_READ_BYTES, WATCHER_ACTIVE_LOOKBACK_SECS,
-    WATCHER_COMPLETED_TTL_SECS,
+    MAX_TAIL_READ_BYTES, WATCHER_ACTIVE_LOOKBACK_SECS, WATCHER_COMPLETED_TTL_SECS,
+};
+use crate::agent::log_watchers::watcher_common::{
+    filter_active_cached, parse_ts_value, BoundedSeenSet,
 };
 use crate::agent::models::AgentSession;
 use crate::atomic_io::is_unsafe_path;
@@ -23,18 +25,6 @@ use crate::metered::readers::{sha256_hex_prefix, CLINE_LOG_ACCOUNT_ID, ROO_LOG_A
 use crate::schema::metered_ledger::MeteredLedgerEvent;
 
 pub const CLINE_ROO_POLL_INTERVAL_SECS: i64 = 10;
-
-fn parse_ts_value(v: Option<&Value>, fallback: DateTime<Utc>) -> DateTime<Utc> {
-    match v {
-        Some(Value::Number(n)) => n.as_i64().and_then(sql_epoch_to_utc).unwrap_or(fallback),
-        Some(Value::String(s)) => DateTime::parse_from_rfc3339(&s.trim().replace('Z', "+00:00"))
-            .map(|dt| dt.with_timezone(&Utc))
-            .ok()
-            .or_else(|| s.trim().parse::<i64>().ok().and_then(sql_epoch_to_utc))
-            .unwrap_or(fallback),
-        _ => fallback,
-    }
-}
 
 /// Shared process-free VS Code extension watcher for Cline & Roo Code (`>= 10s` mtime poll).
 #[derive(Debug)]
@@ -45,7 +35,7 @@ pub struct VscodeExtTaskWatcher {
     id_prefix: &'static str,
     last_poll: Option<DateTime<Utc>>,
     file_sigs: BTreeMap<PathBuf, (i64, u64)>,
-    seen_ids: HashSet<String>,
+    seen_ids: BoundedSeenSet,
     sessions_by_file: BTreeMap<PathBuf, AgentSession>,
 }
 
@@ -71,24 +61,9 @@ impl VscodeExtTaskWatcher {
             id_prefix,
             last_poll: None,
             file_sigs: BTreeMap::new(),
-            seen_ids: HashSet::new(),
+            seen_ids: BoundedSeenSet::default(),
             sessions_by_file: BTreeMap::new(),
         }
-    }
-
-    fn active_cached(&self, now: DateTime<Utc>) -> Vec<AgentSession> {
-        self.sessions_by_file
-            .values()
-            .filter(|s| {
-                let ttl = if s.phase == "completed" {
-                    WATCHER_COMPLETED_TTL_SECS
-                } else {
-                    WATCHER_ACTIVE_LOOKBACK_SECS
-                };
-                s.phase == "waiting_approval" || is_fresh_within(now, s.updated_at, ttl)
-            })
-            .cloned()
-            .collect()
     }
 
     pub fn poll(
@@ -98,17 +73,24 @@ impl VscodeExtTaskWatcher {
     ) -> (Vec<AgentSession>, Vec<MeteredLedgerEvent>) {
         if let Some(prev) = self.last_poll {
             if (now - prev).num_seconds() < CLINE_ROO_POLL_INTERVAL_SECS {
-                return (self.active_cached(now), Vec::new());
+                return (
+                    filter_active_cached(self.sessions_by_file.values(), now),
+                    Vec::new(),
+                );
             }
         }
         self.last_poll = Some(now);
         let tasks_dir = ext_storage_dir.join("tasks");
         if is_unsafe_path(ext_storage_dir) || is_unsafe_path(&tasks_dir) || !tasks_dir.is_dir() {
             self.sessions_by_file.clear();
+            self.file_sigs.clear();
             return (Vec::new(), Vec::new());
         }
         let Ok(dirs) = fs::read_dir(&tasks_dir) else {
-            return (self.active_cached(now), Vec::new());
+            return (
+                filter_active_cached(self.sessions_by_file.values(), now),
+                Vec::new(),
+            );
         };
         let mut live_paths = HashSet::new();
         let mut events = Vec::new();
@@ -141,7 +123,10 @@ impl VscodeExtTaskWatcher {
         }
         self.sessions_by_file.retain(|p, _| live_paths.contains(p));
         self.file_sigs.retain(|p, _| live_paths.contains(p));
-        (self.active_cached(now), events)
+        (
+            filter_active_cached(self.sessions_by_file.values(), now),
+            events,
+        )
     }
 
     fn parse_task_messages(

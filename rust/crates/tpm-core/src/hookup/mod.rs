@@ -21,6 +21,7 @@ pub mod hermes_cli;
 pub mod hermes_yaml;
 pub mod kimi_cli;
 pub mod matrix;
+pub use matrix::scope_slug_for_kind;
 pub(crate) mod matrix_table;
 pub(crate) mod matrix_url;
 pub mod minimax_cli;

@@ -117,7 +117,6 @@ impl BackgroundCollector {
     }
 
     /// Start the live collector with default platform backend and no-op wake/theme hooks.
-    #[allow(dead_code)]
     pub fn start(data_dir: PathBuf, mailbox: Arc<SharedStateHandle>, system_is_dark: bool) -> Self {
         Self::start_with_options(
             data_dir,
@@ -178,6 +177,9 @@ pub struct CycleState {
     pub last_good_spi_rows: Vec<ProcessRow>,
     pub selected_history_account: Option<String>,
     pub cached_account_hashes: std::collections::HashMap<String, String>,
+    /// `(account_id, provider) -> (vault_revision, config_digest, hash)` cache (`D1-P1-04`).
+    pub cached_account_hash_meta:
+        std::collections::HashMap<(String, String), (u64, u64, Option<String>)>,
     pub local_provider_caches: std::collections::HashMap<
         String,
         crate::runtime::collector_local_providers::LocalProviderAccountCache,
@@ -205,6 +207,7 @@ impl CycleState {
             last_good_spi_rows: Vec::new(),
             selected_history_account: None,
             cached_account_hashes: std::collections::HashMap::new(),
+            cached_account_hash_meta: std::collections::HashMap::new(),
             local_provider_caches: std::collections::HashMap::new(),
             prev_agy_alive: false,
             last_agy_early_refresh_at: None,
@@ -366,4 +369,4 @@ fn collector_loop(
     }
 }
 
-pub use crate::runtime::collector_cycle::run_one_cycle;
+pub use crate::runtime::collector_cycle::{run_one_cycle, run_one_cycle_with_ctx, CycleCtx};

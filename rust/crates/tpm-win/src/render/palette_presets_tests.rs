@@ -3,7 +3,7 @@
 use super::*;
 use crate::render::surface_tokens::{
     rgb_tuple, wcag_contrast_hex, wcag_contrast_rgb, L0_BOTTOM_DARK, L0_BOTTOM_LIGHT, SIDEBAR_DARK,
-    SIDEBAR_LIGHT, SOFT_MAIN_DARK, SOFT_MAIN_LIGHT,
+    SOFT_MAIN_DARK, SOFT_MAIN_LIGHT,
 };
 use tpm_core::presentation::parse_hex_rgb;
 
@@ -19,10 +19,10 @@ fn polarity_names_and_blue_surface_tokens_locked() {
         resolve_palette_preset(true, PaletteId::Blue),
         resolve_palette_preset(true, PaletteId::Blue)
     ));
-    assert_eq!(
-        resolve_sidebar_tokens(false, PaletteId::Blue),
-        &SIDEBAR_LIGHT
-    );
+    let blue_sb = resolve_sidebar_tokens(false, PaletteId::Blue);
+    assert_eq!(blue_sb.active_icon, [0x00, 0x60, 0xD1, 255]);
+    assert_eq!(blue_sb.indicator, [0x00, 0x60, 0xD1, 255]);
+    assert_eq!(blue_sb.focus, [0x00, 0x60, 0xD1, 255]);
     assert_eq!(resolve_sidebar_tokens(true, PaletteId::Blue), &SIDEBAR_DARK);
     assert_eq!(
         resolve_soft_main_tokens(false, PaletteId::Blue),
@@ -195,6 +195,27 @@ fn all_12_presets_pass_dashboard_v2_wcag_aa_and_hc_aaa() -> Result<(), &'static 
             let sb = resolve_sidebar_tokens(is_dark, id);
             assert_eq!(sb.bg[3], 255);
             assert!(wcag_contrast_rgb(rgb_tuple(sb.text), rgb_tuple(sb.bg)) >= min_text);
+            let lum = |(r, g, b): (u8, u8, u8)| {
+                let c = |v: u8| {
+                    let s = v as f64 / 255.0;
+                    if s <= 0.03928 {
+                        s / 12.92
+                    } else {
+                        ((s + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                0.2126 * c(r) + 0.7152 * c(g) + 0.0722 * c(b)
+            };
+            assert!(
+                lum(well) < lum(page) && lum(page) < lum(card),
+                "{is_dark}/{id:?} luminance order well<page<card failed"
+            );
+            let ok_tint_r = wcag_contrast_hex(p.status_ok_text, p.status_ok_tint).ok_or("ok_t")?;
+            let ok_card_r = wcag_contrast_hex(p.status_ok_text, p.card).ok_or("ok_c")?;
+            assert!(
+                ok_tint_r >= min_text && ok_card_r >= min_text,
+                "{is_dark}/{id:?} ok contrast"
+            );
         }
     }
     Ok(())

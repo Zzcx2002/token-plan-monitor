@@ -64,6 +64,7 @@ private struct LiveSettingsWindowRootView: View {
             runtime: store.runtime,
             snapshot: store.snapshot,
             tabCoordinator: tabCoordinator,
+            showInlineTabBar: false,
             onPaletteChange: onPaletteChange,
             onDensityChange: onDensityChange,
             onBringToHookup: onBringToHookup,
@@ -101,7 +102,7 @@ final class SettingsWindowController: NSWindowController {
             onDensityChange: onDensityChange,
             onBringToHookup: onBringToHookup
         ) { [weak self] tab in
-            self?.window?.title = Self.windowTitle(for: tab)
+            self?.syncToolbarAndTitle(for: tab)
         }
         let host = NSHostingView(rootView: root)
         host.frame = CGRect(
@@ -111,6 +112,7 @@ final class SettingsWindowController: NSWindowController {
             height: SettingsWindowMetrics.defaultHeight
         )
         window.contentView = host
+        attachPreferenceToolbar(to: window, selectedTab: selectedTab)
     }
 
     init(
@@ -130,11 +132,12 @@ final class SettingsWindowController: NSWindowController {
             runtime: runtime,
             snapshot: snapshot,
             tabCoordinator: coordinator,
+            showInlineTabBar: false,
             onPaletteChange: onPaletteChange,
             onDensityChange: onDensityChange,
             onBringToHookup: onBringToHookup
         ) { [weak self] tab in
-            self?.window?.title = Self.windowTitle(for: tab)
+            self?.syncToolbarAndTitle(for: tab)
         }
         let host = NSHostingView(rootView: root)
         host.frame = CGRect(
@@ -144,7 +147,10 @@ final class SettingsWindowController: NSWindowController {
             height: SettingsWindowMetrics.defaultHeight
         )
         window.contentView = host
+        attachPreferenceToolbar(to: window, selectedTab: selectedTab)
     }
+
+    private var toolbarDelegate: SettingsPreferenceToolbarDelegate?
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
@@ -152,7 +158,26 @@ final class SettingsWindowController: NSWindowController {
 
     func selectTab(_ tab: SettingsTab) {
         tabCoordinator.selectedTab = tab
+        syncToolbarAndTitle(for: tab)
+    }
+
+    private func syncToolbarAndTitle(for tab: SettingsTab) {
         window?.title = Self.windowTitle(for: tab)
+        window?.toolbar?.selectedItemIdentifier = NSToolbarItem.Identifier(tab.rawValue)
+    }
+
+    private func attachPreferenceToolbar(to window: NSWindow, selectedTab: SettingsTab) {
+        let delegate = SettingsPreferenceToolbarDelegate { [weak self] tab in
+            self?.selectTab(tab)
+        }
+        self.toolbarDelegate = delegate
+        let toolbar = NSToolbar(identifier: "TokenPlanMonitorSettingsToolbar")
+        toolbar.delegate = delegate
+        toolbar.displayMode = .iconAndLabel
+        toolbar.allowsUserCustomization = false
+        toolbar.selectedItemIdentifier = NSToolbarItem.Identifier(selectedTab.rawValue)
+        window.toolbar = toolbar
+        window.toolbarStyle = .preference
     }
 
     private static func makeWindow(selectedTab: SettingsTab) -> SettingsWipeWindow {
@@ -201,5 +226,62 @@ final class SettingsWindowController: NSWindowController {
         guard let window = window else { return }
         VaultDraftCenter.shared.lockAndClearAll()
         window.orderOut(nil)
+    }
+}
+
+private final class SettingsPreferenceToolbarDelegate: NSObject, NSToolbarDelegate {
+    let onSelect: (SettingsTab) -> Void
+
+    init(onSelect: @escaping (SettingsTab) -> Void) {
+        self.onSelect = onSelect
+    }
+
+    private func itemId(for tab: SettingsTab) -> NSToolbarItem.Identifier {
+        NSToolbarItem.Identifier(tab.rawValue)
+    }
+
+    private func symbolName(for tab: SettingsTab) -> String {
+        switch tab {
+        case .plan: return "creditcard"
+        case .metered: return "chart.line.uptrend.xyaxis"
+        case .preferences: return "gearshape"
+        case .agentMonitor: return "cpu"
+        }
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsTab.allCases.map(itemId(for:))
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsTab.allCases.map(itemId(for:))
+    }
+
+    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsTab.allCases.map(itemId(for:))
+    }
+
+    func toolbar(
+        _ toolbar: NSToolbar,
+        itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        guard let tab = SettingsTab.allCases.first(where: { $0.rawValue == itemIdentifier.rawValue }) else {
+            return nil
+        }
+        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+        item.label = tab.title
+        item.paletteLabel = tab.title
+        item.image = NSImage(systemSymbolName: symbolName(for: tab), accessibilityDescription: tab.title)
+        item.target = self
+        item.action = #selector(didSelectItem(_:))
+        return item
+    }
+
+    @objc private func didSelectItem(_ sender: NSToolbarItem) {
+        guard let tab = SettingsTab.allCases.first(where: { $0.rawValue == sender.itemIdentifier.rawValue }) else {
+            return
+        }
+        onSelect(tab)
     }
 }

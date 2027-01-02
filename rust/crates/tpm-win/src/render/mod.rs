@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Pure CPU anti-aliased rendering layer (`tiny-skia` + 33 zero-GDI brand icons).
+//! Pure CPU anti-aliased rendering layer (`tiny-skia` + 48 zero-GDI brand icons).
 //! Zero `unsafe`, zero GPU DLLs, zero GDI objects.
 
 pub mod agent_phase_anim;
@@ -21,3 +21,4 @@ pub mod palette_presets;
 pub mod remote_pill;
 pub mod surface_tokens;
 pub mod tier_badge;
+pub(crate) mod tiny_lowp;

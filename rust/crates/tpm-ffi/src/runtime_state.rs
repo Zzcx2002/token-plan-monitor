@@ -1,14 +1,16 @@
 //! Shared runtime state, redacted log ring sink, mock-vault guard, and callback dispatch
 //! extracted from `lib.rs` so every `tpm-ffi` source file stays well under 600 LOC.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use serde_json::Value;
 use tpm_core::agent::install_scan::InstallScanSnapshot;
 use tpm_core::agent::version_check::AgentUpdateCheckReport;
+use tpm_core::hookup::diff_preview::mask_secret_for_display;
 use tpm_core::runtime::alerts::AlertNotification;
 use tpm_core::runtime::collector::{AlertMailbox, BackgroundCollector};
 use tpm_core::runtime::state::{SharedStateHandle, ViewState};
@@ -16,7 +18,11 @@ use tpm_core::runtime::{
     default_secret_backend_arc, install_log_sink, CollectorOptions, LogLevel, LogSink,
     MemorySecretBackend, WakeSink,
 };
-use tpm_core::vault::SecretBackend;
+use tpm_core::schema::agents::AgentsFile;
+use tpm_core::schema::config::{AppearancePreferences, ConfigFile, WidgetFile};
+use tpm_core::schema::metered::MeteredPreferences;
+use tpm_core::schema::read_json_value;
+use tpm_core::vault::{vault_revision, CredentialVault, SecretBackend};
 
 use crate::dispatch_hookup::HookupSessionStore;
 use crate::{
@@ -127,6 +133,180 @@ fn should_use_mock_vault() -> bool {
     is_one("TPM_TEST_NO_ACTIVATE") || is_one("TPM_MOCK_VAULT")
 }
 
+pub(crate) struct CachedPlanVaultStatus {
+    pub(crate) saved: bool,
+    pub(crate) masked_suffix: Option<String>,
+    pub(crate) ak_masked_suffix: Option<String>,
+    pub(crate) error_zh: Option<String>,
+}
+
+pub(crate) struct CachedMeteredVaultStatus {
+    pub(crate) saved: bool,
+    pub(crate) masked_suffix: Option<String>,
+    pub(crate) error_zh: Option<String>,
+}
+
+/// Cached read-only config metadata & vault-presence snapshot on [`TpmRuntime`] (`D1-P1-03`).
+pub(crate) struct RuntimeMetaCache {
+    pub(crate) vault_revision: u64,
+    pub(crate) files_sig: [Option<(u64, u128)>; 5],
+    pub(crate) cfg: ConfigFile,
+    pub(crate) appearance: AppearancePreferences,
+    pub(crate) agents_file: AgentsFile,
+    pub(crate) widget: WidgetFile,
+    pub(crate) metered_prefs: MeteredPreferences,
+    pub(crate) config_settings: Option<Value>,
+    pub(crate) metered_prefs_value: Option<Value>,
+    pub(crate) prefs_warning_zh: Option<String>,
+    pub(crate) plan_vault: HashMap<String, CachedPlanVaultStatus>,
+    pub(crate) metered_vault: HashMap<String, CachedMeteredVaultStatus>,
+    pub(crate) first_vault_error: Option<String>,
+}
+
+const META_FILE_NAMES: [&str; 5] = [
+    "config.json",
+    "appearance.json",
+    "agents.json",
+    "widget.json",
+    "metered.json",
+];
+
+fn meta_files_sig(data_dir: &std::path::Path) -> [Option<(u64, u128)>; 5] {
+    let mut sig = [None; 5];
+    for (idx, name) in META_FILE_NAMES.iter().enumerate() {
+        sig[idx] = std::fs::metadata(data_dir.join(name)).ok().map(|m| {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            (m.len(), mtime)
+        });
+    }
+    sig
+}
+
+fn is_secret_key(key: &str) -> bool {
+    matches!(
+        key.trim().to_ascii_lowercase().as_str(),
+        "api_key"
+            | "apikey"
+            | "secret_access_key"
+            | "access_key_id"
+            | "access_key"
+            | "secret_key"
+            | "secret"
+            | "password"
+            | "token"
+            | "bearer"
+            | "authorization"
+            | "private_key"
+    )
+}
+
+fn strip_secret_like_keys(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|k, _| !is_secret_key(k));
+            map.values_mut().for_each(strip_secret_like_keys);
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_secret_like_keys),
+        _ => {}
+    }
+}
+
+fn sanitized_value<T: tpm_core::__serde::Serialize>(v: &T) -> Option<Value> {
+    let mut val = serde_json::to_value(v).ok()?;
+    strip_secret_like_keys(&mut val);
+    Some(val)
+}
+
+fn read_pref_or_warn<T: Default>(
+    path: &std::path::Path,
+    filename: &str,
+    warnings: &mut Vec<String>,
+    parse: impl FnOnce(&Value) -> T,
+) -> T {
+    match read_json_value(path) {
+        Ok(Some(v)) => parse(&v),
+        Ok(None) => T::default(),
+        Err(err) => {
+            warnings.push(format!("读取 {filename} 失败：{}", err.to_user_zh()));
+            T::default()
+        }
+    }
+}
+
+fn query_plan_vault(
+    backend: &dyn SecretBackend,
+    provider: &str,
+    account_id: &str,
+) -> CachedPlanVaultStatus {
+    if matches!(provider.trim(), "antigravity" | "codex") {
+        return CachedPlanVaultStatus {
+            saved: false,
+            masked_suffix: None,
+            ak_masked_suffix: None,
+            error_zh: None,
+        };
+    }
+    let cv = CredentialVault::new(backend);
+    match cv.load_plan_credentials(provider, Some(account_id)) {
+        Ok(Some(creds)) => {
+            let sk = mask_secret_for_display(&creds.secret_access_key);
+            let ak = if provider.trim() == "xiaomi_mimo" {
+                None
+            } else {
+                let m = mask_secret_for_display(&creds.access_key_id);
+                (!m.is_empty()).then_some(m)
+            };
+            CachedPlanVaultStatus {
+                saved: true,
+                masked_suffix: (!sk.is_empty()).then_some(sk),
+                ak_masked_suffix: ak,
+                error_zh: None,
+            }
+        }
+        Ok(None) => CachedPlanVaultStatus {
+            saved: false,
+            masked_suffix: None,
+            ak_masked_suffix: None,
+            error_zh: None,
+        },
+        Err(err) => CachedPlanVaultStatus {
+            saved: false,
+            masked_suffix: None,
+            ak_masked_suffix: None,
+            error_zh: Some(format!("读取凭据库失败：{}", err.to_user_zh())),
+        },
+    }
+}
+
+fn query_metered_vault(backend: &dyn SecretBackend, account_id: &str) -> CachedMeteredVaultStatus {
+    let cv = CredentialVault::new(backend);
+    match cv.load_metered_secret(account_id, "api_key") {
+        Ok(Some(val)) => {
+            let m = mask_secret_for_display(&val);
+            CachedMeteredVaultStatus {
+                saved: true,
+                masked_suffix: (!m.is_empty()).then_some(m),
+                error_zh: None,
+            }
+        }
+        Ok(None) => CachedMeteredVaultStatus {
+            saved: false,
+            masked_suffix: None,
+            error_zh: None,
+        },
+        Err(err) => CachedMeteredVaultStatus {
+            saved: false,
+            masked_suffix: None,
+            error_zh: Some(format!("读取凭据库失败：{}", err.to_user_zh())),
+        },
+    }
+}
+
 /// Opaque runtime handle owned by foreign callers and freed via [`crate::tpm_runtime_free`].
 pub struct TpmRuntime {
     pub(crate) data_dir: PathBuf,
@@ -142,6 +322,7 @@ pub struct TpmRuntime {
     pub(crate) hookup_state: Mutex<HookupSessionStore>,
     pub(crate) last_agent_scan: Mutex<Option<InstallScanSnapshot>>,
     pub(crate) last_agent_updates: Mutex<Option<AgentUpdateCheckReport>>,
+    pub(crate) meta_cache: Mutex<Option<Arc<RuntimeMetaCache>>>,
     #[cfg(target_os = "macos")]
     pub(crate) instance_lock: Mutex<Option<tpm_core::sys_mac::instance_posix::PosixInstanceLock>>,
 }
@@ -184,9 +365,97 @@ impl TpmRuntime {
             hookup_state: Mutex::new(HookupSessionStore::default()),
             last_agent_scan: Mutex::new(None),
             last_agent_updates: Mutex::new(None),
+            meta_cache: Mutex::new(None),
             #[cfg(target_os = "macos")]
             instance_lock: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn invalidate_meta_cache(&self) {
+        if let Ok(mut guard) = self.meta_cache.lock() {
+            *guard = None;
+        }
+    }
+
+    pub(crate) fn get_or_build_meta_cache(&self) -> Arc<RuntimeMetaCache> {
+        let cur_vault_rev = vault_revision();
+        let cur_files_sig = meta_files_sig(&self.data_dir);
+        if let Ok(guard) = self.meta_cache.lock() {
+            if let Some(ref cached) = *guard {
+                if cached.vault_revision == cur_vault_rev && cached.files_sig == cur_files_sig {
+                    return Arc::clone(cached);
+                }
+            }
+        }
+        let mut prefs_warnings = Vec::new();
+        let cfg = read_pref_or_warn(
+            &self.data_dir.join("config.json"),
+            "config.json",
+            &mut prefs_warnings,
+            ConfigFile::from_json_tolerant,
+        );
+        let appearance = read_pref_or_warn(
+            &self.data_dir.join("appearance.json"),
+            "appearance.json",
+            &mut prefs_warnings,
+            AppearancePreferences::from_json_tolerant,
+        );
+        let agents_file = read_pref_or_warn(
+            &self.data_dir.join("agents.json"),
+            "agents.json",
+            &mut prefs_warnings,
+            |v| AgentsFile::from_json_with_migration(v).0,
+        );
+        let widget = read_pref_or_warn(
+            &self.data_dir.join("widget.json"),
+            "widget.json",
+            &mut prefs_warnings,
+            WidgetFile::from_json_tolerant,
+        );
+        let metered_prefs = read_pref_or_warn(
+            &self.data_dir.join("metered.json"),
+            "metered.json",
+            &mut prefs_warnings,
+            MeteredPreferences::from_json_tolerant,
+        );
+        let mut first_vault_error = None;
+        let mut plan_vault = HashMap::with_capacity(cfg.settings.accounts.len());
+        for acc in &cfg.settings.accounts {
+            let st = query_plan_vault(self.vault.as_ref(), &acc.provider, &acc.account_id);
+            if first_vault_error.is_none() {
+                first_vault_error.clone_from(&st.error_zh);
+            }
+            plan_vault.insert(acc.account_id.clone(), st);
+        }
+        let mut metered_vault = HashMap::with_capacity(metered_prefs.accounts.len());
+        for acc in &metered_prefs.accounts {
+            let st = query_metered_vault(self.vault.as_ref(), &acc.account_id);
+            if first_vault_error.is_none() {
+                first_vault_error.clone_from(&st.error_zh);
+            }
+            metered_vault.insert(acc.account_id.clone(), st);
+        }
+        let config_settings = sanitized_value(&cfg.settings);
+        let metered_prefs_value = sanitized_value(&metered_prefs);
+        let built = Arc::new(RuntimeMetaCache {
+            vault_revision: cur_vault_rev,
+            files_sig: cur_files_sig,
+            cfg,
+            appearance,
+            agents_file,
+            widget,
+            metered_prefs,
+            config_settings,
+            metered_prefs_value,
+            prefs_warning_zh: (!prefs_warnings.is_empty()).then(|| prefs_warnings.join("；")),
+            plan_vault,
+            metered_vault,
+            first_vault_error,
+        });
+        if let Ok(mut guard) = self.meta_cache.lock() {
+            *guard = Some(Arc::clone(&built));
+        }
+        built
     }
 
     pub(crate) fn bump_and_notify(&self, kind: u32) -> u64 {

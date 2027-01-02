@@ -185,7 +185,7 @@ struct SettingsSummaryPage: View {
                     Text("设置")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(theme.tokens.text.color)
-                    Text("套餐、按量、偏好与 Agent 监控在独立设置窗口（760×560pt）中配置，快捷键 ⌘,")
+                    Text("套餐、按量、偏好与 Agent 监控在独立设置窗口中配置，快捷键 ⌘,")
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(theme.tokens.sub.color)
                     Button("打开设置窗口", action: onOpenSettings)
@@ -198,7 +198,7 @@ struct SettingsSummaryPage: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(theme.tokens.text.color)
                     WellContainer(theme: theme) {
-                        Text("本地核心组件版本 v0.4.0")
+                        Text("本地核心组件版本 v\(AppVersionInfo.displayVersion())")
                             .font(.system(size: 11, weight: .medium).monospacedDigit())
                             .foregroundStyle(theme.tokens.text.color)
                     }

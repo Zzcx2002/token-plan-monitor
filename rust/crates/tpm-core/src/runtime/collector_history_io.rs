@@ -367,15 +367,31 @@ pub fn load_plan_history_filtered(
     load_plan_history_for_account(data_dir, cfg, account_hashes, None)
 }
 
-#[inline(never)]
 pub fn load_plan_history_for_account(
+    data_dir: &Path,
+    cfg: &ConfigFile,
+    hashes: &HashMap<String, String>,
+    filter: Option<&str>,
+) -> HistoryViewData {
+    load_plan_history_for_account_with_days(data_dir, cfg, hashes, filter, None, Utc::now())
+}
+
+/// Load plan history with optional `days` window (`24h`/`7d`/`30d`/`90d` for macOS `P1-3`).
+#[inline(never)]
+pub fn load_plan_history_for_account_with_days(
     data_dir: &Path,
     cfg: &ConfigFile,
     account_hashes: &HashMap<String, String>,
     account_filter: Option<&str>,
+    days: Option<i64>,
+    now: DateTime<Utc>,
 ) -> HistoryViewData {
     let mut seen_keys: HashSet<(PathBuf, Option<String>)> = HashSet::new();
     let mut all_samples: Vec<(String, f64, String, String, String)> = Vec::new();
+    let cutoff = days
+        .filter(|&d| d > 0)
+        .map(|d| (now - chrono::Duration::days(d)).to_rfc3339());
+    let max_per_account = if days.is_some_and(|d| d > 7) { 512 } else { 64 };
     let effective_filter = account_filter.filter(|f| {
         cfg.settings
             .accounts
@@ -411,7 +427,7 @@ pub fn load_plan_history_for_account(
         };
         let mut matched_for_acc = 0usize;
         for line in text.lines().rev() {
-            if matched_for_acc >= 64 {
+            if matched_for_acc >= max_per_account {
                 break;
             }
             let Ok(v) = serde_json::from_str::<Value>(line) else {
@@ -421,6 +437,16 @@ pub fn load_plan_history_for_account(
                 continue;
             }
             if let Some((sort_k, used, ts, rst)) = parse_history_line(&v) {
+                if let (Some(ref min_dt), Ok(parsed_dt)) = (
+                    &cutoff,
+                    DateTime::parse_from_rfc3339(&sort_k.replace('Z', "+00:00")),
+                ) {
+                    if let Ok(cut_dt) = DateTime::parse_from_rfc3339(min_dt) {
+                        if parsed_dt < cut_dt {
+                            continue;
+                        }
+                    }
+                }
                 all_samples.push((sort_k, used, ts, rst, acc.account_id.clone()));
                 matched_for_acc += 1;
             }
@@ -546,14 +572,14 @@ mod tests {
             }
         }
         let balanced = build_plan_cycles(many, 10.0);
-        let kept_accs: std::collections::HashSet<&str> = balanced
+        let kept: HashSet<_> = balanced
             .cycles
             .iter()
             .filter_map(|c| c.account_id.as_deref())
             .collect();
-        assert!(kept_accs.contains("acc_a"));
-        assert!(kept_accs.contains("acc_b"));
-        assert!(kept_accs.contains("acc_c"));
+        for id in ["acc_a", "acc_b", "acc_c"] {
+            assert!(kept.contains(id));
+        }
         assert!(
             balanced
                 .cycles

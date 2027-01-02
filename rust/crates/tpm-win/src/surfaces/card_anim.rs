@@ -27,8 +27,8 @@ pub const PRESET_CARD_QUOTA: SpringPreset = SpringPreset {
     eps_vel: 0.1,
 };
 
-pub const HOVER_IN_S: f32 = 0.055;
-pub const HOVER_OUT_S: f32 = 0.120;
+pub const HOVER_IN_S: f32 = 0.090;
+pub const HOVER_OUT_S: f32 = 0.140;
 pub const PRESS_OUT_S: f32 = 0.125;
 pub const SPINNER_DEG_PER_S: f32 = 420.0;
 pub const CARD_SPINNER_TAIL_S: f32 = 0.120;

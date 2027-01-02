@@ -218,7 +218,14 @@ pub fn inspect_qwen_document(text: &str) -> CoreResult<(Option<String>, Option<S
 fn is_tpm_entry(val: &Value) -> bool {
     let d = val.get("description").and_then(Value::as_str).unwrap_or("");
     let e = val.get("envKey").and_then(Value::as_str).unwrap_or("");
-    d.starts_with(QWEN_MANAGED_DESC_PREFIX) || e.starts_with(QWEN_MANAGED_ENV_PREFIX)
+    d.starts_with(QWEN_MANAGED_DESC_PREFIX)
+        || matches!(
+            e,
+            "TPM_VOLCENGINE_API_KEY"
+                | "TPM_BAILIAN_API_KEY"
+                | "TPM_MIMO_API_KEY"
+                | "TPM_CUSTOM_API_KEY"
+        )
 }
 
 fn ensure_obj<'a>(
@@ -295,8 +302,12 @@ pub fn plan_qwen_patch(
 
 pub fn plan_qwen_restore(doc: &Map<String, Value>) -> CoreResult<(Map<String, Value>, bool)> {
     let mut next = doc.clone();
-    let (mut removed, mut removed_in_bucket, mut rem) =
-        (HashSet::new(), [false, false], [false, false]);
+    let (mut removed, mut managed_env_keys, mut removed_in_bucket, mut rem) = (
+        HashSet::new(),
+        HashSet::new(),
+        [false, false],
+        [false, false],
+    );
     if let Some(mp) = next
         .get_mut("modelProviders")
         .and_then(Value::as_object_mut)
@@ -309,6 +320,11 @@ pub fn plan_qwen_restore(doc: &Map<String, Value>) -> CoreResult<(Map<String, Va
                         if let Some(id) = e.get("id").and_then(Value::as_str) {
                             removed.insert(id.to_string());
                         }
+                        if let Some(ek) = e.get("envKey").and_then(Value::as_str) {
+                            if ek.starts_with(QWEN_MANAGED_ENV_PREFIX) {
+                                managed_env_keys.insert(ek.to_string());
+                            }
+                        }
                         false
                     } else {
                         true
@@ -320,7 +336,7 @@ pub fn plan_qwen_restore(doc: &Map<String, Value>) -> CoreResult<(Map<String, Va
         }
     }
     if let Some(env) = next.get_mut("env").and_then(Value::as_object_mut) {
-        env.retain(|k, _| !k.starts_with(QWEN_MANAGED_ENV_PREFIX));
+        env.retain(|k, _| !managed_env_keys.contains(k));
     }
     if next
         .get("model")
@@ -422,4 +438,48 @@ pub fn restore_qwen_default(
             ..Default::default()
         })
     })
+}
+
+#[cfg(test)]
+mod h3_restore_tests {
+    use super::*;
+
+    #[test]
+    fn qwen_restore_deletes_only_registered_managed_env_keys() {
+        let doc: Map<String, Value> = serde_json::from_value(json!({
+            "$version": 4,
+            "modelProviders": {
+                "openai": [
+                    {
+                        "id": "ark-code-latest",
+                        "description": "TokenPlanMonitor (tpm-volcengine)",
+                        "envKey": "TPM_VOLCENGINE_KEY"
+                    },
+                    {
+                        "id": "user-model",
+                        "description": "Custom User Entry",
+                        "envKey": "TPM_CUSTOM_KEEP"
+                    }
+                ]
+            },
+            "env": {
+                "TPM_VOLCENGINE_KEY": "secret-remove",
+                "TPM_CUSTOM_KEEP": "user-keep",
+                "OTHER_KEY": "keep"
+            },
+            "model": { "name": "ark-code-latest" },
+            "security": { "auth": { "selectedType": "openai" } }
+        }))
+        .unwrap_or_default();
+        let (restored, changed) = plan_qwen_restore(&doc).unwrap_or_default();
+        assert!(changed);
+        let env = restored.get("env").and_then(Value::as_object);
+        assert!(env.is_some_and(|e| !e.contains_key("TPM_VOLCENGINE_KEY")));
+        assert!(
+            env.is_some_and(
+                |e| e.get("TPM_CUSTOM_KEEP").and_then(Value::as_str) == Some("user-keep")
+            )
+        );
+        assert!(env.is_some_and(|e| e.get("OTHER_KEY").and_then(Value::as_str) == Some("keep")));
+    }
 }

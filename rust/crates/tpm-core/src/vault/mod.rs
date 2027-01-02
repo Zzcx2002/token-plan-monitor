@@ -2,13 +2,29 @@
 
 pub mod slots;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::error::{CoreError, CoreResult};
 
 pub use slots::{
     default_plan_account_id, guard_mimo_metered_key, guard_mimo_plan_key,
     legacy_inference_key_slot, legacy_plan_credential_slots, validate_metered_account_id,
-    validate_plan_account_id, CredentialVault, Credentials,
+    validate_plan_account_id, CredentialVault, Credentials, MIMO_PLAN_KEY_PREFIXES,
 };
+
+static VAULT_REVISION: AtomicU64 = AtomicU64::new(1);
+
+/// Monotonic process-wide revision bumped on credential vault mutations for cache invalidation.
+pub fn vault_revision() -> u64 {
+    VAULT_REVISION.load(Ordering::Acquire)
+}
+
+/// Bump and return the process-wide credential vault revision.
+pub fn bump_vault_revision() -> u64 {
+    VAULT_REVISION
+        .fetch_add(1, Ordering::AcqRel)
+        .saturating_add(1)
+}
 
 /// Default production keyring service name (never mutated by tests).
 pub const KEYRING_SERVICE: &str = "TokenPlanMonitor";
@@ -157,7 +173,9 @@ impl<S: RawCredentialStore> WinVaultKeyring<S> {
                     .write_raw(&migrated_target, &existing_user, &migrated_blob)?;
             }
         }
-        self.store.write_raw(&self.service, username, &new_blob)
+        self.store.write_raw(&self.service, username, &new_blob)?;
+        bump_vault_revision();
+        Ok(())
     }
 
     /// Delete `(service, username)` from both bare `service` and `{username}@{service}`,
@@ -171,6 +189,9 @@ impl<S: RawCredentialStore> WinVaultKeyring<S> {
                     deleted = true;
                 }
             }
+        }
+        if deleted {
+            bump_vault_revision();
         }
         Ok(deleted)
     }

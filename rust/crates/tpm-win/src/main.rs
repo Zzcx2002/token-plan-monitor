@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 //! Zero-GUI fast-dispatch entrypoint for `tpm-win`.
@@ -70,8 +71,12 @@ mod gate_wave_h1_tests;
 #[cfg(all(test, windows))]
 mod gate_wave_h2_c3_tests;
 #[cfg(all(test, windows))]
+mod gate_wave_h3_c2_tests;
+#[cfg(all(test, windows))]
+#[allow(unsafe_code)]
 mod live_hwnd_invariants_tests;
 #[cfg(all(test, windows))]
+#[allow(unsafe_code)]
 mod live_hwnd_tray_tests;
 #[cfg(windows)]
 mod logging;
@@ -110,6 +115,10 @@ mod ui_snapshot_scenes_h1;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_h2;
 #[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot_scenes_h3;
+#[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot_scenes_h3_strips;
+#[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r10;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r10b;
@@ -130,6 +139,7 @@ mod ui_snapshot_scenes_r8_2;
 #[cfg(all(test, windows))]
 mod wave_r3b_tests;
 #[cfg(windows)]
+#[allow(unsafe_code)]
 mod win32_sys;
 
 use std::env;
@@ -142,6 +152,7 @@ use tpm_core::paths::data_directory;
 
 const SELF_CHECK_REPORT: &str = "self-check-result.txt";
 
+#[forbid(unsafe_code)]
 fn main() -> ExitCode {
     let args: Vec<String> = tpm_core::hook::lossy_os_args(env::args_os());
     if args.get(1).map(String::as_str) == Some("agent-hook") {
@@ -262,6 +273,24 @@ fn main() -> ExitCode {
             }
         };
     }
+    #[cfg(all(windows, feature = "ui-snapshot"))]
+    if let Some(pos) = args.iter().position(|a| a == "--export-h3-previews") {
+        let Some(out_arg) = args
+            .get(pos + 1)
+            .filter(|a| !a.starts_with('-'))
+            .map(PathBuf::from)
+        else {
+            eprintln!("export-h3-previews requires an output directory argument");
+            return ExitCode::FAILURE;
+        };
+        return match ui_snapshot_scenes_h3::run_export_h3_previews(out_arg) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("export-h3-previews failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     #[cfg(not(windows))]
     {
         ExitCode::SUCCESS
@@ -284,6 +313,7 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+#[forbid(unsafe_code)]
 mod tests {
     use super::*;
     use std::fs;

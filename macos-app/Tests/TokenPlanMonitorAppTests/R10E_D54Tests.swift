@@ -111,29 +111,19 @@ import Testing
 
     @MainActor
     @Test func d54ClockStopsAtIdleAndUnderReduceMotion() {
-        let clock = PhaseAnimationClock()
-        #expect(!clock.isRunning)
-        clock.update(activeAgentCount: 0, reduceMotion: false)
-        #expect(!clock.isRunning, "zero active agents must not schedule a timer")
-        #expect(clock.tickCount == 0)
+        #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .waiting, reduceMotion: false))
+        #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .completed, reduceMotion: false))
+        #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .running, reduceMotion: true))
+        #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .waitingApproval, reduceMotion: true))
+        #expect(PhaseIconSpec.snapU(for: .runningArc) == 0.25)
+        #expect(PhaseIconSpec.snapU(for: .waitingApprovalSonar) == 0.22)
+        #expect(PhaseIconSpec.snapU(for: .waitingCompact) == 0.45)
 
-        clock.update(activeAgentCount: 2, reduceMotion: true)
-        #expect(!clock.isRunning, "Reduce Motion must stop the clock")
-        #expect(clock.phaseU(for: .runningArc) == 0.25)
-        #expect(clock.phaseU(for: .waitingApprovalSonar) == 0.22)
-        #expect(clock.phaseU(for: .waitingCompact) == 0.45)
-
-        clock.update(activeAgentCount: 2, reduceMotion: false)
-        #expect(clock.isRunning)
-        let before = clock.phaseU(for: .runningArc)
-        clock.advance(by: 0.3)
-        #expect(clock.tickCount == 1)
-        let after = clock.phaseU(for: .runningArc)
+        #expect(PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .running, reduceMotion: false))
+        let before = PhaseIconSpec.normalizedPhase(0.0, kind: .runningArc)
+        let after = PhaseIconSpec.normalizedPhase(0.3, kind: .runningArc)
         #expect(before != after)
-        clock.stop()
-        #expect(!clock.isRunning)
-        clock.update(activeAgentCount: 0, reduceMotion: false)
-        #expect(!clock.isRunning)
+        #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .running, reduceMotion: false, forceStatic: true))
     }
 
     @MainActor

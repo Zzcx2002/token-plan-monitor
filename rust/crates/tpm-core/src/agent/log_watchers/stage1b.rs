@@ -21,6 +21,9 @@ use crate::agent::log_watchers::cursors::{
     sql_epoch_to_utc, SqlitePollOpen, SqliteRoPollCursor, TailCursor, MAX_TAIL_READ_BYTES,
     WATCHER_ACTIVE_LOOKBACK_SECS, WATCHER_COMPLETED_TTL_SECS,
 };
+use crate::agent::log_watchers::watcher_common::{
+    bounded_cutoff_secs, parse_ts_value, BoundedSeenSet, WATCHER_SQL_SESSION_LIMIT,
+};
 use crate::agent::models::AgentSession;
 use crate::agent::orca_sqlite::try_table_columns;
 use crate::atomic_io::is_unsafe_path;
@@ -29,22 +32,10 @@ use crate::metered::readers::{
 };
 use crate::schema::metered_ledger::MeteredLedgerEvent;
 
-fn parse_ts_value(v: Option<&Value>, fallback: DateTime<Utc>) -> DateTime<Utc> {
-    match v {
-        Some(Value::Number(n)) => n.as_i64().and_then(sql_epoch_to_utc).unwrap_or(fallback),
-        Some(Value::String(s)) => DateTime::parse_from_rfc3339(&s.trim().replace('Z', "+00:00"))
-            .map(|dt| dt.with_timezone(&Utc))
-            .ok()
-            .or_else(|| s.trim().parse::<i64>().ok().and_then(sql_epoch_to_utc))
-            .unwrap_or(fallback),
-        _ => fallback,
-    }
-}
-
 #[derive(Debug, Default)]
 pub struct QwenWatcherState {
     tail: TailCursor,
-    seen_ids: HashSet<String>,
+    seen_ids: BoundedSeenSet,
     states: BTreeMap<String, (String, String, DateTime<Utc>)>,
 }
 
@@ -56,9 +47,13 @@ impl QwenWatcherState {
     ) -> (Vec<AgentSession>, Vec<MeteredLedgerEvent>) {
         let projects = qwen_home.join("projects");
         if is_unsafe_path(qwen_home) || is_unsafe_path(&projects) || !projects.is_dir() {
+            self.tail.retain_paths(|_| false);
+            self.states.clear();
             return (Vec::new(), Vec::new());
         }
         let mut events = Vec::new();
+        let mut live_paths = HashSet::new();
+        let mut live_sids = HashSet::new();
         if let Ok(proj_dirs) = fs::read_dir(&projects) {
             for pd in proj_dirs.flatten() {
                 let chats = pd.path().join("chats");
@@ -78,6 +73,8 @@ impl QwenWatcherState {
                         .and_then(|s| s.to_str())
                         .unwrap_or("qwen")
                         .to_string();
+                    live_paths.insert(p.clone());
+                    live_sids.insert(sid.clone());
                     for line in self.tail.read_new_lines(&p) {
                         let Ok(val) = serde_json::from_str::<Value>(&line) else {
                             continue;
@@ -87,6 +84,8 @@ impl QwenWatcherState {
                 }
             }
         }
+        self.tail.retain_paths(|p| live_paths.contains(p));
+        self.states.retain(|sid, _| live_sids.contains(sid));
         let sessions = self
             .states
             .iter()
@@ -199,7 +198,7 @@ impl QwenWatcherState {
 pub struct GeminiWatcherState {
     tail: TailCursor,
     json_sigs: BTreeMap<PathBuf, (i64, u64)>,
-    seen_ids: HashSet<String>,
+    seen_ids: BoundedSeenSet,
     states: BTreeMap<String, (String, String, DateTime<Utc>)>,
 }
 
@@ -211,9 +210,14 @@ impl GeminiWatcherState {
     ) -> (Vec<AgentSession>, Vec<MeteredLedgerEvent>) {
         let tmp_dir = gemini_home.join("tmp");
         if is_unsafe_path(gemini_home) || is_unsafe_path(&tmp_dir) || !tmp_dir.is_dir() {
+            self.tail.retain_paths(|_| false);
+            self.json_sigs.clear();
+            self.states.clear();
             return (Vec::new(), Vec::new());
         }
         let mut events = Vec::new();
+        let mut live_paths = HashSet::new();
+        let mut live_sids = HashSet::new();
         if let Ok(hashes) = fs::read_dir(&tmp_dir) {
             for hd in hashes.flatten() {
                 let hname = hd.file_name().to_string_lossy().to_string();
@@ -237,6 +241,8 @@ impl GeminiWatcherState {
                         .unwrap_or("gemini")
                         .to_string();
                     if ext == "jsonl" {
+                        live_paths.insert(p.clone());
+                        live_sids.insert(sid.clone());
                         for line in self.tail.read_new_lines(&p) {
                             if let Ok(val) = serde_json::from_str::<Value>(&line) {
                                 self.ingest_value(&sid, &val, now, &mut events);
@@ -246,6 +252,8 @@ impl GeminiWatcherState {
                         let Some(sig) = file_sig_if_safe(&p) else {
                             continue;
                         };
+                        live_paths.insert(p.clone());
+                        live_sids.insert(sid.clone());
                         if self.json_sigs.get(&p) == Some(&sig) {
                             continue;
                         }
@@ -259,6 +267,9 @@ impl GeminiWatcherState {
                 }
             }
         }
+        self.tail.retain_paths(|p| live_paths.contains(p));
+        self.json_sigs.retain(|p, _| live_paths.contains(p));
+        self.states.retain(|sid, _| live_sids.contains(sid));
         let sessions = self
             .states
             .iter()
@@ -361,7 +372,7 @@ impl GeminiWatcherState {
 pub struct CopilotWatcherState {
     tail: TailCursor,
     db_cursor: SqliteRoPollCursor,
-    seen_ids: HashSet<String>,
+    seen_ids: BoundedSeenSet,
     states: BTreeMap<String, (String, String, DateTime<Utc>)>,
 }
 
@@ -372,15 +383,21 @@ impl CopilotWatcherState {
         now: DateTime<Utc>,
     ) -> (Vec<AgentSession>, Vec<MeteredLedgerEvent>) {
         if is_unsafe_path(copilot_home) || !copilot_home.is_dir() {
+            self.tail.retain_paths(|_| false);
+            self.states.clear();
             return (Vec::new(), Vec::new());
         }
         let mut events = Vec::new();
+        let mut live_paths = HashSet::new();
         let ss_dir = copilot_home.join("session-state");
         if !is_unsafe_path(&ss_dir) && ss_dir.is_dir() {
             if let Ok(dirs) = fs::read_dir(&ss_dir) {
                 for entry in dirs.flatten() {
                     let sid = entry.file_name().to_string_lossy().to_string();
                     let ev_path = entry.path().join("events.jsonl");
+                    if ev_path.is_file() {
+                        live_paths.insert(ev_path.clone());
+                    }
                     for line in self.tail.read_new_lines(&ev_path) {
                         if let Ok(val) = serde_json::from_str::<Value>(&line) {
                             self.ingest_event(&sid, &val, now, &mut events);
@@ -389,7 +406,15 @@ impl CopilotWatcherState {
                 }
             }
         }
+        self.tail.retain_paths(|p| live_paths.contains(p));
         self.poll_store_db(&copilot_home.join("session-store.db"), now);
+        self.states.retain(|_, (_, _, upd)| {
+            is_fresh_within(
+                now,
+                *upd,
+                WATCHER_ACTIVE_LOOKBACK_SECS.max(WATCHER_COMPLETED_TTL_SECS),
+            )
+        });
         let sessions = self
             .states
             .iter()
@@ -437,7 +462,12 @@ impl CopilotWatcherState {
                 } else {
                     "NULL"
                 };
-                let sql = format!("SELECT id, {ts_col} FROM sessions");
+                let cutoff = bounded_cutoff_secs(now);
+                let sql = if cols.contains("updated_at") {
+                    format!("SELECT id, {ts_col} FROM sessions WHERE updated_at IS NULL OR typeof(updated_at) = 'text' OR updated_at >= {cutoff} ORDER BY updated_at DESC LIMIT {WATCHER_SQL_SESSION_LIMIT}")
+                } else {
+                    format!("SELECT id, {ts_col} FROM sessions LIMIT {WATCHER_SQL_SESSION_LIMIT}")
+                };
                 if let Ok(mut stmt) = conn.prepare(&sql) {
                     if let Ok(rows) = stmt.query_map([], |r| {
                         Ok((r.get::<_, SqlValue>(0)?, r.get::<_, SqlValue>(1)?))

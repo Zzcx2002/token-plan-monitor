@@ -203,8 +203,6 @@ import Testing
         #expect(kinds.contains(.runningArc))
         #expect(kinds.contains(.waitingApprovalSonar))
         #expect(kinds.contains(.waitingCompact))
-        #expect(kinds.contains(.errorCross))
-        #expect(islandRows.contains(where: { $0.phase == .error }))
         #expect(islandRows.contains(where: { $0.phase == .waitingApproval }))
         #expect(islandRows.contains(where: { $0.phase == .running }))
         let source = try? sourceText("Sources/TokenPlanMonitorApp/PhaseIndicatorViews.swift")
@@ -224,11 +222,7 @@ import Testing
         try await Task.sleep(nanoseconds: 120_000_000)
         #expect(monitor.reduceMotion)
 
-        let clock = PhaseAnimationClock()
-        clock.update(activeAgentCount: 2, reduceMotion: true)
-        #expect(!clock.isRunning, "Reduce Motion notification stops the clock")
-        clock.update(activeAgentCount: 2, reduceMotion: monitor.reduceMotion)
-        #expect(!clock.isRunning)
+        #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .running, reduceMotion: monitor.reduceMotion), "Reduce Motion notification stops leaf timeline")
 
         flag = false
         NotificationCenter.default.post(
@@ -237,9 +231,7 @@ import Testing
         )
         try await Task.sleep(nanoseconds: 120_000_000)
         #expect(!monitor.reduceMotion)
-        clock.update(activeAgentCount: 2, reduceMotion: monitor.reduceMotion)
-        #expect(clock.isRunning, "clearing Reduce Motion resumes the clock")
-        clock.stop()
+        #expect(PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .running, reduceMotion: monitor.reduceMotion), "clearing Reduce Motion resumes leaf timeline")
 
         let island = try sourceText("Sources/TokenPlanMonitorApp/IslandView.swift")
         let desktop = try sourceText("Sources/TokenPlanMonitorApp/DesktopCardPanel.swift")

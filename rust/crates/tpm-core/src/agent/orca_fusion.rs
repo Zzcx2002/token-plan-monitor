@@ -109,11 +109,17 @@ fn match_merged_for_orca(
     orca_sess: &AgentSession,
     merged: &BTreeMap<String, AgentSession>,
 ) -> Option<String> {
+    if orca_sess.is_remote_session() {
+        return None;
+    }
     let orca_sid_attr = orca_sess.orca_session_id.as_deref().unwrap_or("").trim();
     let orca_root = orca_sess.key_suffix();
     let orca_sub = orca_sess.subagent_id.as_deref().unwrap_or("").trim();
 
     for (key, target) in merged {
+        if target.is_remote_session() {
+            continue;
+        }
         if !orca_sid_attr.is_empty()
             && target
                 .orca_session_id
@@ -422,5 +428,31 @@ mod tests {
                 "hook={hook_role} orca={orca_role}"
             );
         }
+    }
+
+    #[test]
+    fn merge_orca_sessions_never_fuses_remote_sessions() {
+        let mut merged = BTreeMap::new();
+        let local_key = "hook:claude_code:c-remote";
+        merged.insert(
+            local_key.to_string(),
+            mk_sess(local_key, "hook", false, "", "o-rem"),
+        );
+        let remote_orca = mk_sess("orca_remote:d-1", "orca_remote", false, "", "o-rem");
+        merge_orca_sessions(&[remote_orca], &BTreeMap::new(), &mut merged);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[local_key].source, "hook");
+        assert_eq!(merged["orca_remote:d-1"].source, "orca_remote");
+
+        let mut merged_remote = BTreeMap::new();
+        merged_remote.insert(
+            "orca_remote:d-2".to_string(),
+            mk_sess("orca_remote:d-2", "orca_remote", false, "", "o-loc"),
+        );
+        let local_orca = mk_sess("orca:claude_code:d-2", "orca_session", false, "", "o-loc");
+        merge_orca_sessions(&[local_orca], &BTreeMap::new(), &mut merged_remote);
+        assert_eq!(merged_remote.len(), 2);
+        assert_eq!(merged_remote["orca_remote:d-2"].source, "orca_remote");
+        assert_eq!(merged_remote["orca:claude_code:d-2"].source, "orca_session");
     }
 }

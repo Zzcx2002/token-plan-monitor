@@ -143,23 +143,33 @@ pub fn legacy_inference_key_slot(provider: &str) -> CoreResult<Option<&'static s
     }
 }
 
-/// Guard against mixing Xiaomi MiMo Token Plan (`tp-`/`ttp-`) and metered (`sk-`) keys.
+/// Allowed Xiaomi MiMo Token Plan key prefixes shared across vault, hookup matrix, and auth probe.
+pub const MIMO_PLAN_KEY_PREFIXES: &[&str] = &["tp-", "ttp-", "tpp-"];
+
+/// Guard against mixing Xiaomi MiMo Token Plan (`tp-`/`ttp-`/`tpp-`) and metered (`sk-`) keys.
 pub fn guard_mimo_plan_key(key: &str) -> CoreResult<()> {
     let lower = key.trim().to_ascii_lowercase();
-    if lower.starts_with("sk-") {
+    if !MIMO_PLAN_KEY_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
         return Err(CoreError::Validation(
-            "Xiaomi MiMo Token Plan requires tp-/ttp- key, not metered sk- key".to_string(),
+            "Xiaomi MiMo Token Plan requires tp-/ttp-/tpp- key, not metered sk- key".to_string(),
         ));
     }
     Ok(())
 }
 
-/// Guard against using Xiaomi MiMo Token Plan (`tp-`/`ttp-`) key in a metered `api_key` slot.
+/// Guard against using Xiaomi MiMo Token Plan (`tp-`/`ttp-`/`tpp-`) key in a metered `api_key` slot.
 pub fn guard_mimo_metered_key(key: &str) -> CoreResult<()> {
     let lower = key.trim().to_ascii_lowercase();
-    if lower.starts_with("tp-") || lower.starts_with("ttp-") {
+    if MIMO_PLAN_KEY_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
         return Err(CoreError::Validation(
-            "Xiaomi MiMo metered API requires sk- key, not Token Plan tp-/ttp- key".to_string(),
+            "Xiaomi MiMo metered API requires sk- key, not Token Plan tp-/ttp-/tpp- key"
+                .to_string(),
         ));
     }
     Ok(())
@@ -549,6 +559,24 @@ mod tests {
             Some("sk-right")
         );
         Ok(())
+    }
+
+    #[test]
+    fn mimo_plan_key_prefixes_enforce_unified_allowlist() {
+        for valid in ["tp-123", "TTP-456", "  tpp-789  "] {
+            assert!(guard_mimo_plan_key(valid).is_ok(), "plan reject: {valid}");
+            assert!(
+                guard_mimo_metered_key(valid).is_err(),
+                "metered accept: {valid}"
+            );
+        }
+        for invalid_plan in ["sk-payg", "SK-PAYG", "arbitrary-key", ""] {
+            assert!(
+                guard_mimo_plan_key(invalid_plan).is_err(),
+                "plan accept: {invalid_plan}"
+            );
+        }
+        assert!(guard_mimo_metered_key("sk-payg").is_ok());
     }
 
     #[test]

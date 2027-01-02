@@ -29,7 +29,7 @@ enum PhaseIconPalette {
             return PhaseIconSpec.d62Color(for: .completed, mode: resolvedMode)
         case .errorCross:
             if let errorOverride { return errorOverride }
-            return PhaseIconSpec.d62Color(for: .error, mode: resolvedMode)
+            return PhaseIconSpec.errorColor(for: resolvedMode)
         case .idleStatic:
             return PhaseIconSpec.d62Color(for: .idle, mode: resolvedMode)
         }
@@ -241,6 +241,15 @@ struct PhaseAnimatedIndicatorView: View {
     var compact: Bool = false
     var reduceMotion: Bool = false
     var forceStatic: Bool = false
+    var errorColorOverride: RGBA? = nil
+
+    static func pulsingAgentCount(in groups: [AgentGroupModel]) -> Int {
+        groups.reduce(0) { partial, group in
+            let parentPulsing = group.parent?.phase.isPulsing == true ? 1 : 0
+            let childPulsing = group.subagents.filter { $0.phase.isPulsing }.count
+            return partial + parentPulsing + childPulsing
+        }
+    }
 
     static func shouldMountTimeline(
         phase: AgentPhaseKind,
@@ -257,7 +266,13 @@ struct PhaseAnimatedIndicatorView: View {
                 let now = timeline.date.timeIntervalSinceReferenceDate
                 let u = PhaseIconSpec.normalizedPhase(now, kind: kind)
                 PhaseIndicatorView(
-                    kind: kind, size: size, u: u, isDark: mode.isDark, themeMode: mode, staticOnly: false
+                    kind: kind,
+                    size: size,
+                    u: u,
+                    isDark: mode.isDark,
+                    themeMode: mode,
+                    staticOnly: false,
+                    errorColorOverride: errorColorOverride
                 )
             }
         } else {
@@ -267,7 +282,8 @@ struct PhaseAnimatedIndicatorView: View {
                 u: PhaseIconSpec.snapU(for: kind),
                 isDark: mode.isDark,
                 themeMode: mode,
-                staticOnly: true
+                staticOnly: true,
+                errorColorOverride: errorColorOverride
             )
         }
     }

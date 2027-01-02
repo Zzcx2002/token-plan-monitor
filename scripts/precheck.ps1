@@ -1,7 +1,7 @@
 # Thin Windows PowerShell 5.1 wrapper for unified precheck (SSOT: scripts/precheck_policy.json + precheck_eval.py).
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/precheck.ps1 `
-#     [-WaveScope <dual-h2|dual-h1|win-only|macos-only|macos-m2|strict>] [-BaseRef <ref>] [-Mode <fast|full>] [-Blacklist <file|csv>] [-OutJson <path>]
+#     [-WaveScope <dual-h3|dual-h2|dual-h1|win-only|macos-only|macos-m2|strict>] [-BaseRef <ref>] [-Mode <fast|quick|full>] [-Blacklist <file|csv>] [-OutJson <path>]
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
@@ -50,6 +50,7 @@ while ($i -lt $args.Count) {
     $i++
 }
 
+if ($Mode -eq 'quick') { $Mode = 'fast' }
 if ($Mode -ne 'fast' -and $Mode -ne 'full') {
     [Console]::Error.WriteLine("Invalid --mode '$Mode' (expected 'fast' or 'full')")
     exit 1

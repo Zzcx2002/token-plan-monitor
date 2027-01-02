@@ -6,8 +6,10 @@ struct AgentRowGridView: View {
     let theme: ResolvedTheme
     let rowWidth: CGFloat
     let nested: Bool
-    let phaseU: CGFloat
+    var phaseU: CGFloat? = nil
     let elapsedTickSeconds: Int
+    var reduceMotion: Bool = false
+    var forceStaticPhases: Bool = false
     @Environment(\.tpmPaletteId) private var paletteId
 
     private var palette: SchemeAPalette {
@@ -94,23 +96,49 @@ struct AgentRowGridView: View {
                         .fill(R10DTokens.approvalGuard.color)
                         .frame(width: IslandGridMetrics.approvalGuardWidth, height: 16)
                 }
-                PhaseIndicatorView(
-                    kind: agent.phase.d62IconKind(compact: true),
-                    size: iconSize,
-                    u: phaseU,
-                    isDark: true,
-                    themeMode: .standardDark
-                )
-                .offset(x: IslandGridMetrics.phaseIconOffsetX)
+                if let fixedU = phaseU {
+                    PhaseIndicatorView(
+                        kind: agent.phase.d62IconKind(compact: true),
+                        size: iconSize,
+                        u: fixedU,
+                        isDark: true,
+                        themeMode: .standardDark,
+                        staticOnly: true
+                    )
+                    .offset(x: IslandGridMetrics.phaseIconOffsetX)
+                } else {
+                    PhaseAnimatedIndicatorView(
+                        phase: agent.phase,
+                        size: iconSize,
+                        mode: .standardDark,
+                        compact: true,
+                        reduceMotion: reduceMotion,
+                        forceStatic: forceStaticPhases
+                    )
+                    .offset(x: IslandGridMetrics.phaseIconOffsetX)
+                }
             } else {
-                PhaseIndicatorView(
-                    kind: agent.phase.d62IconKind(compact: nested),
-                    size: iconSize,
-                    u: phaseU,
-                    isDark: theme.isDark,
-                    themeMode: theme.mode,
-                    errorColorOverride: PhaseIconSpec.errorColor(for: theme.mode)
-                )
+                if let fixedU = phaseU {
+                    PhaseIndicatorView(
+                        kind: agent.phase.d62IconKind(compact: nested),
+                        size: iconSize,
+                        u: fixedU,
+                        isDark: theme.isDark,
+                        themeMode: theme.mode,
+                        staticOnly: true,
+                        errorColorOverride: PhaseIconSpec.errorColor(for: theme.mode)
+                    )
+                } else {
+                    PhaseAnimatedIndicatorView(
+                        phase: agent.phase,
+                        size: iconSize,
+                        mode: theme.mode,
+                        compact: nested,
+                        reduceMotion: reduceMotion,
+                        forceStatic: forceStaticPhases,
+                        errorColorOverride: PhaseIconSpec.errorColor(for: theme.mode)
+                    )
+                }
             }
         }
         .frame(
@@ -251,14 +279,20 @@ struct AgentRowGridView: View {
         let col3Width = layout.col3Rect.width
         return HStack(spacing: 0) {
             if nested {
-                HStack(spacing: 0) {
-                    Color.clear.frame(width: 2)
-                    RoundedRectangle(cornerRadius: 1, style: .continuous)
-                        .fill(R10DTokens.islandFooterHairline(highContrast: theme.isHighContrast).color)
-                        .frame(width: IslandGridMetrics.nestedRailWidth, height: R10DTokens.roleBadgeHeight)
-                    Spacer(minLength: 0)
+                Canvas { ctx, size in
+                    let x = min(size.width - 2, 4.0)
+                    let midY = size.height * 0.5
+                    var path = Path()
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: midY))
+                    path.addLine(to: CGPoint(x: size.width - 1, y: midY))
+                    ctx.stroke(
+                        path,
+                        with: .color(R10DTokens.islandFooterHairline(highContrast: theme.isHighContrast).color),
+                        style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round)
+                    )
                 }
-                .frame(width: IslandGridMetrics.nestedIndent)
+                .frame(width: IslandGridMetrics.nestedIndent, height: IslandGridMetrics.childRowHeight)
             }
             roleBadgeView(width: layout.roleBadgeWidth, islandStyle: true)
                 .frame(width: layout.roleSlotWidth, alignment: .leading)
@@ -306,13 +340,6 @@ struct AgentRowGridView: View {
                 )
             case .waitingApproval:
                 return SemanticTokens.offlinePillIsland
-            case .error:
-                return PillTokens(
-                    foreground: R10DTokens.islandStatusError(highContrast: theme.isHighContrast),
-                    backgroundBase: SemanticTokens.islandWell,
-                    backgroundTint: .clear,
-                    hasBorder: theme.isHighContrast
-                )
             case .waiting:
                 return PhaseIconSpec.waitingCapsuleStyle(for: .standardDark, islandSurface: true)
             default:
@@ -327,7 +354,7 @@ struct AgentRowGridView: View {
         switch agent.phase {
         case .running:
             return PillTokens(
-                foreground: theme.tokens.link,
+                foreground: palette.accentLink,
                 backgroundBase: palette.tierBadgeBg,
                 backgroundTint: .clear,
                 hasBorder: theme.isHighContrast
@@ -340,20 +367,6 @@ struct AgentRowGridView: View {
             return PillTokens(
                 foreground: palette.statusOkText,
                 backgroundBase: palette.statusOkTint,
-                backgroundTint: .clear,
-                hasBorder: theme.isHighContrast
-            )
-        case .error:
-            let backgroundBase: RGBA
-            switch theme.mode {
-            case .standardLight: backgroundBase = theme.tokens.well
-            case .standardDark: backgroundBase = SemanticTokens.islandShell
-            case .hcLight: backgroundBase = theme.tokens.card
-            case .hcDark: backgroundBase = theme.tokens.well
-            }
-            return PillTokens(
-                foreground: PhaseIconSpec.errorColor(for: theme.mode),
-                backgroundBase: backgroundBase,
                 backgroundTint: .clear,
                 hasBorder: theme.isHighContrast
             )
@@ -423,7 +436,7 @@ struct AgentGroupRowsView: View {
     let mode: AgentRowMode
     let theme: ResolvedTheme
     let rowWidth: CGFloat
-    let clock: PhaseAnimationClock?
+    var forceStaticPhases: Bool = false
     var staticReduceMotion: Bool = false
     var elapsedTickSeconds: Int = 0
 
@@ -485,23 +498,16 @@ struct AgentGroupRowsView: View {
                 remoteHost: agent.remoteHost
             )
         }
-        let kind = Self.resolvedIconKind(phase: model.phase, nested: nested, mode: mode)
-        let u: CGFloat
-        if staticReduceMotion {
-            u = PhaseIconSpec.snapU(for: kind)
-        } else if let clock = clock {
-            u = clock.phaseU(for: kind)
-        } else {
-            u = PhaseIconSpec.snapU(for: kind)
-        }
         return AgentRowGridView(
             agent: model,
             mode: mode,
             theme: theme,
             rowWidth: rowWidth,
             nested: nested,
-            phaseU: u,
-            elapsedTickSeconds: elapsedTickSeconds
+            phaseU: nil,
+            elapsedTickSeconds: elapsedTickSeconds,
+            reduceMotion: staticReduceMotion,
+            forceStaticPhases: forceStaticPhases
         )
     }
 }

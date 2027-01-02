@@ -17,7 +17,8 @@ use crate::main_window::bento_heatmap_fast::{
 };
 use crate::main_window::bento_overview::draw_bento_card;
 use crate::main_window::controls::{
-    draw_action_button, fit_dp, format_tokens_compact, push_text, HitAction, HitRegion, TextBufItem,
+    draw_action_button, estimate_text_width_dp, fit_dp, format_tokens_compact, push_text,
+    HitAction, HitRegion, TextBufItem,
 };
 use crate::render::canvas::{hex_color, stroke_rounded_rect};
 use crate::render::palette_presets::resolve_heatmap_colors;
@@ -30,11 +31,35 @@ pub(crate) const HEATMAP_CELL_DP: f32 = 10.0;
 pub(crate) const HEATMAP_GAP_DP: f32 = 3.0;
 pub(crate) const HEATMAP_RADIUS_DP: f32 = 2.5;
 pub(crate) const HEATMAP_BEFORE_NOTE: &str = "早于数据起始日的格子留空显示";
+pub(crate) const HEATMAP_GRID_W_DP: f32 =
+    HEATMAP_COLS as f32 * HEATMAP_CELL_DP + (HEATMAP_COLS as f32 - 1.0) * HEATMAP_GAP_DP;
+pub(crate) const HEATMAP_RIGHT_COL_OFFSET_DP: f32 = HEATMAP_GRID_W_DP + 24.0;
 
-/// Place heatmap hover tooltip cleanly above the card header, aligned left of right-side legend/summary.
+/// Place heatmap hover tooltip in the clean `62dp` band below the `12x7` grid,
+/// clear of the attribution summary line, `"近 12 周活跃热力"` header, grid, and right column.
+#[cfg(any(test, feature = "ui-snapshot"))]
 #[inline]
 pub(crate) fn heatmap_tooltip_anchor_above(gx: f32, header_bottom: f32) -> (f32, f32) {
-    ((gx - 12.0).max(8.0), header_bottom + 8.0)
+    ((gx - 12.0).max(8.0), header_bottom + 172.0)
+}
+
+/// Align heatmap hover tooltip horizontally with the hovered cell, clamped left of the right column.
+pub(crate) fn heatmap_tooltip_anchor_for_cell(
+    gx: f32,
+    header_bottom: f32,
+    hover_idx: usize,
+    lines: &[String],
+) -> (f32, f32) {
+    let col = (hover_idx / HEATMAP_ROWS).min(HEATMAP_COLS.saturating_sub(1));
+    let cell_x = gx + col as f32 * (HEATMAP_CELL_DP + HEATMAP_GAP_DP);
+    let tw = lines
+        .iter()
+        .map(|l| estimate_text_width_dp(l, 11.0))
+        .fold(40.0_f32, f32::max)
+        + 16.0;
+    let max_tx = (gx + HEATMAP_RIGHT_COL_OFFSET_DP - 4.0 - tw).max(gx);
+    let desired_tx = cell_x.clamp(gx, max_tx);
+    ((desired_tx - 12.0).max(8.0), header_bottom + 172.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,11 +295,23 @@ pub(crate) fn render_bento_heatmap_with_currency(
         HEATMAP_COLS as f32 * HEATMAP_CELL_DP + (HEATMAP_COLS as f32 - 1.0) * HEATMAP_GAP_DP;
     let rx = gx + grid_w + 24.0;
     let rw = (origin_x + content_w - 16.0 - rx).max(80.0);
+    let (sw_step, sw_w, sw_x0, hi_dx, leg_y) = if rw >= 120.0 {
+        (15.0_f32, cell_px, 22.0_f32, 100.0_f32, header_bottom + 12.0)
+    } else {
+        (
+            9.0_f32,
+            (7.0 * scale).min(cell_px),
+            18.0_f32,
+            18.0 + 5.0 * 9.0 + 3.0,
+            header_bottom + 12.0,
+        )
+    };
+    let sw_r = radius_px.min(sw_w * 0.35);
     push_text(
         texts,
         "低",
         rx,
-        header_bottom + 12.0,
+        leg_y,
         18.0,
         14.0,
         TextRole::BodyMedium,
@@ -282,14 +319,14 @@ pub(crate) fn render_bento_heatmap_with_currency(
         palette.muted,
     );
     for ti in 0..hm.len() {
-        let sx = rx + 22.0 + ti as f32 * 15.0;
+        let sx = rx + sw_x0 + ti as f32 * sw_step;
         fill_cached_rrect_exact(
             pm,
             sx * scale,
-            (header_bottom + 14.0) * scale,
-            cell_px,
-            cell_px,
-            radius_px,
+            (leg_y + 2.0) * scale,
+            sw_w,
+            sw_w,
+            sw_r,
             hm_colors_full[ti],
             hm_solids_full[ti],
         );
@@ -297,8 +334,8 @@ pub(crate) fn render_bento_heatmap_with_currency(
     push_text(
         texts,
         "高",
-        rx + 100.0,
-        header_bottom + 12.0,
+        rx + hi_dx,
+        leg_y,
         18.0,
         14.0,
         TextRole::BodyMedium,

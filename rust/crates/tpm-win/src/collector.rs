@@ -112,22 +112,24 @@ pub(crate) fn run_one_cycle(
         let _ = crate::win32_sys::tray_sys::post_wake_key(wake_hwnd_key);
     });
     let vault = tpm_core::runtime::MemorySecretBackend::new();
-    tpm_core::runtime::collector_cycle::run_one_cycle(
-        data_dir,
-        &wake_sink,
-        mailbox,
-        alerts,
-        evaluator,
-        spi,
-        watcher,
-        proxy_handle,
-        last_proxy_error,
-        cycle_state,
-        &vault,
-        true,
-        system_is_dark,
-        allow_live_credentials,
-        force_plan_poll,
-        stop_flag,
+    tpm_core::runtime::collector_cycle::run_one_cycle_with_ctx(
+        &mut tpm_core::runtime::collector_cycle::CycleCtx {
+            data_dir,
+            wake_sink: &wake_sink,
+            mailbox,
+            alerts,
+            evaluator,
+            spi,
+            watcher,
+            proxy_handle,
+            last_proxy_error,
+            cycle_state,
+            secret_backend: &vault,
+            default_island_show_idle: true,
+            system_is_dark,
+            allow_live_credentials,
+            force_plan_poll,
+            stop_flag,
+        },
     );
 }

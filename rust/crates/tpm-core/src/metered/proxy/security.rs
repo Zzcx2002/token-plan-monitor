@@ -9,7 +9,7 @@ use std::hint::black_box;
 
 use http::Uri;
 
-use crate::metered::proxy::router::{is_anthropic_protocol, ProxyAccountRoute, ProxyHttpError};
+use crate::metered::proxy::router::{is_anthropic_route_path, ProxyAccountRoute, ProxyHttpError};
 
 pub const BASE_HOP_BY_HOP_HEADERS: &[&str] = &[
     "connection",
@@ -228,10 +228,11 @@ pub fn build_upstream_headers(
                 .ok()
                 .and_then(|u| u.host().map(|h| h.to_ascii_lowercase()))
                 .unwrap_or_default();
-            let is_anthropic = is_anthropic_protocol(rest_path, &fwd)
-                || route.config.provider == "anthropic"
+            // Lock upstream auth scheme strictly to route config/path (never inbound client headers).
+            let is_anthropic = route.config.provider == "anthropic"
                 || upstream_host == "api.anthropic.com"
-                || upstream_host.ends_with(".anthropic.com");
+                || upstream_host.ends_with(".anthropic.com")
+                || (is_anthropic_route_path(rest_path) && !route.anthropic_upstream_url.is_empty());
             fwd.retain(|(k, _)| {
                 !k.eq_ignore_ascii_case("x-api-key") && !k.eq_ignore_ascii_case("authorization")
             });
@@ -289,4 +290,58 @@ pub fn extract_response_request_id(headers: &[(String, String)]) -> Option<Strin
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::metered::MeteredAccountConfig;
+
+    #[test]
+    fn proxy_auth_scheme_ignores_inbound_anthropic_version_header() {
+        let Ok(cfg) = MeteredAccountConfig::from_json_tolerant(&serde_json::json!({
+            "account_id": "m1",
+            "provider": "openai_compatible",
+            "label": "OAI",
+            "proxy_inject_key": true
+        })) else {
+            panic!("cfg");
+        };
+        let route = ProxyAccountRoute {
+            config: cfg,
+            upstream_url: "https://api.example.com/v1".to_string(),
+            anthropic_upstream_url: String::new(),
+            api_key: Some("sk-upstream-secret".to_string()),
+        };
+        let inbound = vec![("anthropic-version".to_string(), "2023-06-01".to_string())];
+        let fwd = build_upstream_headers(&route, "v1/chat/completions", &inbound);
+        assert!(fwd
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("authorization")
+                && v == "Bearer sk-upstream-secret"));
+        assert!(!fwd.iter().any(|(k, _)| k.eq_ignore_ascii_case("x-api-key")));
+
+        let Ok(mut ant_cfg) = MeteredAccountConfig::from_json_tolerant(&serde_json::json!({
+            "account_id": "m2",
+            "provider": "openai_compatible",
+            "label": "ANT",
+            "proxy_inject_key": true
+        })) else {
+            panic!("ant_cfg");
+        };
+        ant_cfg.provider = "anthropic".to_string();
+        let ant_route = ProxyAccountRoute {
+            config: ant_cfg,
+            upstream_url: "https://api.anthropic.com/v1".to_string(),
+            anthropic_upstream_url: "https://api.anthropic.com/v1".to_string(),
+            api_key: Some("sk-ant-secret".to_string()),
+        };
+        let ant_fwd = build_upstream_headers(&ant_route, "v1/messages", &[]);
+        assert!(ant_fwd
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("x-api-key") && v == "sk-ant-secret"));
+        assert!(ant_fwd
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("anthropic-version")));
+    }
 }

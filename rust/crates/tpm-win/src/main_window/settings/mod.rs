@@ -41,6 +41,8 @@ mod page_hookup_batch_banner;
 pub mod page_hookup_confirm;
 mod page_hookup_confirm_batch;
 mod page_hookup_confirm_draw;
+#[cfg(test)]
+pub(crate) use page_hookup_confirm_draw::wrap_zh_lines_dp;
 mod page_hookup_confirm_state;
 pub mod page_hookup_ide;
 pub(super) mod page_hookup_models;

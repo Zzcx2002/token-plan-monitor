@@ -146,13 +146,33 @@ pub fn extract_plan_tier(plan_name: Option<&str>, plan_type: &str) -> Option<Str
 }
 
 /// Sanitize a user-supplied `plan_tier_override` from `PlanAccountConfig.extra`.
+/// Collapses whitespace first before truncating to 16 chars (matching macOS `PlanTierBadge`).
 pub fn sanitize_plan_tier_override(raw: &str) -> Option<String> {
-    let collapsed = sanitize_bounded(raw, 16, true)
+    let collapsed = sanitize_bounded(raw, 128, true)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    if collapsed.is_empty() || collapsed == "_" || collapsed.contains('\u{2192}') {
+    let truncated: String = collapsed.chars().take(16).collect();
+    let final_str = truncated.trim_end().to_string();
+    if final_str.is_empty() || final_str == "_" || final_str.contains('\u{2192}') {
         return None;
     }
-    Some(canonical_plan_tier_token(&collapsed).map_or(collapsed, str::to_string))
+    Some(canonical_plan_tier_token(&final_str).map_or(final_str, str::to_string))
+}
+
+#[cfg(test)]
+mod h3_plan_tier_tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_plan_tier_override_collapses_whitespace_before_truncating() {
+        assert_eq!(
+            sanitize_plan_tier_override("   Team    Pro    EnterprisePlan"),
+            Some("Team Pro Enterpr".to_string())
+        );
+        assert_eq!(
+            sanitize_plan_tier_override("  max  "),
+            Some("Max".to_string())
+        );
+    }
 }

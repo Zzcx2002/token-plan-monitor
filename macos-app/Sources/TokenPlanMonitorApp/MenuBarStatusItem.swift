@@ -231,7 +231,11 @@ final class MenuBarStatusItemController: NSObject {
 
     static func statusState(for snapshot: DashboardSnapshot) -> MenuBarStatusState {
         let agents = allAgents(in: snapshot)
-        if agents.contains(where: { $0.phase == .error }) { return .error }
+        let hasError = (snapshot.vaultErrorZh?.isEmpty == false)
+            || snapshot.accounts.contains {
+                ($0.lastError?.isEmpty == false) || ($0.vaultErrorZh?.isEmpty == false)
+            }
+        if hasError { return .error }
         if agents.contains(where: { $0.phase == .waitingApproval }) { return .warning }
         if agents.contains(where: { $0.phase == .running }) { return .active }
         if snapshot.offline || snapshot.isStale { return .muted }
@@ -240,7 +244,9 @@ final class MenuBarStatusItemController: NSObject {
 
     static func statusSummary(for snapshot: DashboardSnapshot) -> String {
         let agents = allAgents(in: snapshot)
-        let errCount = agents.filter { $0.phase == .error }.count
+        let errCount = snapshot.accounts.filter {
+            ($0.lastError?.isEmpty == false) || ($0.vaultErrorZh?.isEmpty == false)
+        }.count + ((snapshot.vaultErrorZh?.isEmpty == false) ? 1 : 0)
         let warnCount = agents.filter { $0.phase == .waitingApproval }.count
         let activeCount = agents.filter { $0.phase == .running }.count
         let state = statusState(for: snapshot)

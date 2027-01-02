@@ -365,7 +365,7 @@ enum PreviewExporterH2 {
         )
         let ocAgent = AgentModel(
             id: "oc-\(mode.rawValue)", title: "OpenClaw · hc", brandId: "openclaw",
-            role: "执行", roleBadge: "执行", phase: .error,
+            role: "执行", roleBadge: "执行", phase: .waitingApproval,
             elapsedLabel: "00:00", elapsedBaseSecs: 0, isBot: true, isBotDirect: true
         )
         return VStack(alignment: .leading, spacing: 12) {
@@ -423,6 +423,7 @@ enum PreviewExporterH2 {
                 agent: agent, mode: .island, theme: theme,
                 rowWidth: IslandGridMetrics.expandedRowWidth, nested: false, phaseU: 0.2, elapsedTickSeconds: 0
             )
+            .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 12) {
                 Text("异常态 #FF9B95")
                     .font(.system(size: 10, weight: .semibold))

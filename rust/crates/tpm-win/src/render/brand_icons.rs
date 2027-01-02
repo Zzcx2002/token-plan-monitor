@@ -2,7 +2,7 @@
 
 //! Process-global zero-GDI brand icon pool (`Vec<tiny_skia::Pixmap>`).
 //!
-//! Lazily decodes all 42 embedded `assets/brand_icons/*.png` icons once via `OnceLock`,
+//! Lazily decodes all 48 embedded `assets/brand_icons/*.png` icons once via `OnceLock`,
 //! ensuring zero decoding and zero memory overhead on the `agent-hook` fast path.
 //! Supports all 16 light/dark adaptive pairs and the borderless circular Dynamic Island badge.
 
@@ -110,7 +110,7 @@ pub struct BrandIconPool {
 static POOL: OnceLock<BrandIconPool> = OnceLock::new();
 
 impl BrandIconPool {
-    /// Access the lazily initialized process-global pool of all 33 brand icons.
+    /// Access the lazily initialized process-global pool of all 48 brand icons.
     pub fn global() -> &'static Self {
         POOL.get_or_init(Self::decode_all)
     }

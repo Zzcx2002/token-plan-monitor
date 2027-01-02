@@ -163,7 +163,6 @@ fn read_data_version(conn: &Connection) -> i64 {
 }
 
 /// Read-only exact `Decimal` streaming scan over `ledger.sqlite3` without caching.
-#[allow(dead_code)]
 pub fn load_metered_aggregates(
     data_dir: &Path,
     prefs: &MeteredPreferences,

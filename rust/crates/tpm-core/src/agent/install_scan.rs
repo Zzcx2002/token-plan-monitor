@@ -261,7 +261,7 @@ pub fn extract_safe_pe_version(meta: &PeVersionMeta, prefer_product: bool) -> Op
         .map(normalize_version_display)
 }
 
-fn hookup_cli_id_for_agent(agent_id: &str) -> Option<&'static str> {
+pub fn hookup_cli_id_for_agent(agent_id: &str) -> Option<&'static str> {
     match agent_id {
         "claude_code" => Some("claude"),
         "codex" => Some("codex"),

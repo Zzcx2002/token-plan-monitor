@@ -15,8 +15,8 @@ use crate::atomic_io::{
     with_external_config_lock, BACKUP_KEEP_COUNT, MAX_CONFIG_FILE_BYTES,
 };
 use crate::error::{CoreError, CoreResult};
-pub use crate::hook::install_rollback::rollback_hook_journal;
 use crate::hook::install_rollback::{reverse_rollback_hook_states, CapturedHookPreState};
+pub use crate::hook::install_rollback::{rollback_hook_journal, uninstall_l1_hooks_atomic};
 use crate::hookup::claude_code::parse_settings_document;
 use crate::hookup::probe::HookupEnv;
 use crate::providers::signing::sha256_hex;
@@ -25,6 +25,9 @@ use crate::schema::read_json_value;
 pub const CLAUDE_HOOK_EVENTS: &[&str] = &["UserPromptSubmit", "Stop", "Notification"];
 pub const GEMINI_HOOK_EVENTS: &[&str] = &["BeforeTool", "AfterAgent", "Notification"];
 pub const COPILOT_HOOK_EVENTS: &[&str] = &["userPromptSubmitted", "preToolUse", "sessionEnd"];
+
+pub const HOOK_INSTALL_TARGET_IDS: &[&str] =
+    &["claude_code", "qwen_code", "gemini_cli", "copilot_cli"];
 
 /// Closed-source IDE / desktop agents where private config mutation is strictly forbidden (`D-40`).
 pub const CLOSED_SOURCE_IDE_AGENTS: &[&str] =
@@ -94,7 +97,7 @@ pub struct HookInstallReport {
 }
 
 impl HookInstallReport {
-    fn fail_preflight(agent_id: Option<&str>, msg: String) -> Self {
+    pub(crate) fn fail_preflight(agent_id: Option<&str>, msg: String) -> Self {
         Self {
             succeeded: false,
             installed_agents: Vec::new(),
@@ -302,7 +305,7 @@ pub fn merge_claude_hook_remove(doc: &mut Map<String, Value>) -> usize {
     merge_hook_remove_for_target(HookInstallTarget::ClaudeCode, doc)
 }
 
-fn hook_now_secs() -> f64 {
+pub(crate) fn hook_now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
@@ -311,7 +314,7 @@ fn hook_now_secs() -> f64 {
 
 type SettingsJsoncDoc = (Map<String, Value>, Option<Vec<u8>>);
 
-fn read_settings_jsonc_bytes(settings_path: &Path) -> CoreResult<SettingsJsoncDoc> {
+pub(crate) fn read_settings_jsonc_bytes(settings_path: &Path) -> CoreResult<SettingsJsoncDoc> {
     if !settings_path.exists() {
         return Ok((Map::new(), None));
     }

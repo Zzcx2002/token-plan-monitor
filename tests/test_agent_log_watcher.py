@@ -942,7 +942,8 @@ def test_antigravity_role_id_correlation_intermediate_planner_and_link_retention
     watcher = _watcher(tmp_path)
     parent_id = "conv-parent-early"
     sub_id = "conv-sub-late-999"
-    parent_path = tmp_path / "antigravity" / parent_id / ".system_generated" / "logs" / "transcript.jsonl"
+    agy_root = tmp_path / "antigravity"
+    parent_path = agy_root / parent_id / ".system_generated" / "logs" / "transcript.jsonl"
     _write_jsonl(
         parent_path,
         [
@@ -952,6 +953,7 @@ def test_antigravity_role_id_correlation_intermediate_planner_and_link_retention
         ],
         mtime=now - timedelta(seconds=2),
     )
+    os.utime(agy_root, (now.timestamp(), now.timestamp()))
     watcher.poll(prefs, now)
     assert watcher._agy_subagent_links.get(sub_id) == (parent_id, "Early Linker")
 
@@ -961,12 +963,13 @@ def test_antigravity_role_id_correlation_intermediate_planner_and_link_retention
         for _i in range(80):
             fh.write(json.dumps({"type": "GENERIC", "content": "x" * 1000}) + "\n")
     os.utime(parent_path, (t2.timestamp(), t2.timestamp()))
-    sub_path = tmp_path / "antigravity" / sub_id / ".system_generated" / "logs" / "transcript.jsonl"
+    sub_path = agy_root / sub_id / ".system_generated" / "logs" / "transcript.jsonl"
     _write_jsonl(
         sub_path,
         [{"type": "PLANNER_RESPONSE", "status": "RUNNING", "tool_calls": [{"name": "read_file"}]}],
         mtime=t2 - timedelta(seconds=1),
     )
+    os.utime(agy_root, (t2.timestamp(), t2.timestamp()))
     sessions = watcher.poll(prefs, t2)
     subs = [s for s in sessions if s.subagent_id == sub_id]
     assert len(subs) == 1

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::metered::clients::{
-    is_forbidden_host as base_is_forbidden_host, is_reserved_or_transitional_ipv6,
+    is_forbidden_host_base as base_is_forbidden_host, is_reserved_or_transitional_ipv6,
 };
 
 pub const DNS_CACHE_TTL: Duration = Duration::from_secs(45);
@@ -409,5 +409,12 @@ mod tests {
         }
         assert!(validate_upstream_url("https://[2606:4700:4700::1111]/v1").is_ok());
         assert!(!is_forbidden_host("[2606:4700:4700::1111]"));
+        assert!(crate::metered::clients::is_forbidden_host("fe80::1%eth0"));
+        assert!(crate::metered::clients::is_forbidden_host(
+            "metadata.google.internal"
+        ));
+        assert!(crate::metered::clients::is_forbidden_host(
+            "service.internal."
+        ));
     }
 }

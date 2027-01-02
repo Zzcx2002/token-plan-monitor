@@ -2,6 +2,7 @@
 //! (Apple `Security.framework`; zero OpenSSL/Homebrew dylibs).
 //! Enforces connect/total timeouts, response byte caps, and strict TLS verification.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -10,11 +11,47 @@ use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
 
 use crate::http::{
-    parse_and_validate_http_url, validate_request_headers, HttpError, HttpMethod, HttpRequest,
-    HttpResponse, HttpTransport,
+    is_loopback_host, parse_and_validate_http_url, validate_request_headers, HttpError, HttpMethod,
+    HttpRequest, HttpResponse, HttpTransport,
 };
+use crate::metered::proxy::env_proxy::{open_http_connect_tunnel, resolve_env_proxy};
 
 const DEFAULT_USER_AGENT: &str = "TokenPlanMonitor/1.0 (macOS)";
+
+static SHARED_MAC_HTTP_HANDLE: OnceLock<Result<tokio::runtime::Handle, String>> = OnceLock::new();
+
+fn shared_http_handle() -> Result<&'static tokio::runtime::Handle, HttpError> {
+    let entry = SHARED_MAC_HTTP_HANDLE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<tokio::runtime::Handle, String>>(1);
+        let spawn_res = std::thread::Builder::new()
+            .name("tpm-mac-http".to_string())
+            .spawn(move || {
+                let rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        let _ = tx.send(Err(format!("tokio runtime init failed: {e}")));
+                        return;
+                    }
+                };
+                if tx.send(Ok(rt.handle().clone())).is_err() {
+                    return;
+                }
+                rt.block_on(std::future::pending::<()>());
+            });
+        if let Err(e) = spawn_res {
+            return Err(format!("tokio runtime thread spawn failed: {e}"));
+        }
+        rx.recv()
+            .unwrap_or_else(|_| Err("tokio runtime init channel closed".to_string()))
+    });
+    match entry {
+        Ok(handle) => Ok(handle),
+        Err(msg) => Err(HttpError::Transport(msg.clone())),
+    }
+}
 
 /// Native macOS implementation of [`HttpTransport`].
 #[derive(Debug, Clone)]
@@ -100,12 +137,26 @@ impl HttpTransport for HttpMacTransport {
             false
         };
 
+        let proxy = if !req.bypass_proxy && !is_loopback_host(&parsed.host) {
+            req.url
+                .parse::<http::Uri>()
+                .ok()
+                .and_then(|uri| resolve_env_proxy(true, &uri, parsed.is_https))
+        } else {
+            None
+        };
+        let req_uri = if proxy.is_some() && !parsed.is_https {
+            req.url.as_str()
+        } else {
+            parsed.path_and_query.as_str()
+        };
+
         let mut builder = http::Request::builder()
             .method(match req.method {
                 HttpMethod::Get => http::Method::GET,
                 HttpMethod::Post => http::Method::POST,
             })
-            .uri(parsed.path_and_query.as_str());
+            .uri(req_uri);
         let mut has_host = false;
         let mut has_user_agent = false;
         for (name, value) in &req.headers {
@@ -150,22 +201,34 @@ impl HttpTransport for HttpMacTransport {
         let is_https = parsed.is_https;
         let max_bytes = req.max_response_bytes;
 
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| HttpError::Transport(format!("tokio runtime init failed: {e}")))?;
+        let handle = shared_http_handle()?;
+        let (res_tx, res_rx) = std::sync::mpsc::sync_channel::<Result<HttpResponse, HttpError>>(1);
 
-        runtime.block_on(async move {
+        handle.spawn(async move {
             let outer = tokio::time::timeout(Duration::from_millis(total_ms), async move {
+                let (dial_host, dial_port, use_connect_tunnel) = match proxy {
+                    Some(ref p) => (p.host.clone(), p.port, is_https),
+                    None => (host.clone(), port, false),
+                };
                 let connect = tokio::time::timeout(
                     Duration::from_millis(connect_ms),
-                    tokio::net::TcpStream::connect((host.as_str(), port)),
+                    tokio::net::TcpStream::connect((dial_host.as_str(), dial_port)),
                 )
                 .await
                 .map_err(|_| {
                     HttpError::Timeout(format!("connect timed out after {connect_ms} ms"))
                 })?;
-                let tcp = connect.map_err(map_io_error)?;
+                let mut tcp = connect.map_err(map_io_error)?;
+                if use_connect_tunnel {
+                    open_http_connect_tunnel(
+                        &mut tcp,
+                        &host,
+                        port,
+                        Duration::from_millis(connect_ms),
+                    )
+                    .await
+                    .map_err(HttpError::Transport)?;
+                }
 
                 let mut sender = if is_https {
                     let mut tls_builder = native_tls::TlsConnector::builder();
@@ -241,13 +304,18 @@ impl HttpTransport for HttpMacTransport {
                     })?
             })
             .await;
-            match outer {
+            let result = match outer {
                 Ok(result) => result,
                 Err(_) => Err(HttpError::Timeout(format!(
                     "total request timed out after {total_ms} ms"
                 ))),
-            }
-        })
+            };
+            let _ = res_tx.send(result);
+        });
+        res_rx
+            .recv()
+            .map_err(|_| HttpError::Transport("macOS HTTP runtime channel closed".to_string()))
+            .and_then(|res| res)
     }
 }
 

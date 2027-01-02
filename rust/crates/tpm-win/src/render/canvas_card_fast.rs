@@ -9,74 +9,9 @@ use std::cell::RefCell;
 use tiny_skia::{Color, FillRule, Mask, PixmapMut, Transform};
 
 use crate::render::canvas::rounded_rect_path;
+use crate::render::tiny_lowp::{blend_opaque_px, fill_solid_span_fast, in_bounds_card, TinySolid};
 
 const CARD_TEMPLATE_CACHE_CAP: usize = 16;
-
-#[derive(Debug, Clone, Copy)]
-struct FillSolid {
-    r: u16,
-    g: u16,
-    b: u16,
-    a: u16,
-    opaque_rgba: [u8; 4],
-}
-
-impl FillSolid {
-    fn from_opaque(color: Color) -> Self {
-        let pc = color.premultiply();
-        let u = pc.to_color_u8();
-        Self {
-            r: (pc.red() * 255.0 + 0.5) as u16,
-            g: (pc.green() * 255.0 + 0.5) as u16,
-            b: (pc.blue() * 255.0 + 0.5) as u16,
-            a: (pc.alpha() * 255.0 + 0.5) as u16,
-            opaque_rgba: [u.red(), u.green(), u.blue(), u.alpha()],
-        }
-    }
-}
-
-/// Exact match to `tiny-skia-0.11.4/src/pipeline/lowp.rs:828` (`div255`).
-#[inline(always)]
-const fn tiny_div255(v: u16) -> u16 {
-    (v + 255) >> 8
-}
-
-#[inline(always)]
-fn blend_opaque_fill_px(dst: &mut [u8], fc: u8, fill: FillSolid) {
-    if fc == 0 {
-        return;
-    }
-    if fc == 255 {
-        dst.copy_from_slice(&fill.opaque_rgba);
-        return;
-    }
-    // Opaque uniform color uses BlendMode::Source + Lerp1Float.
-    let c = u16::from(fc);
-    let inv = 255 - c;
-    dst[0] = tiny_div255(u16::from(dst[0]) * inv + fill.r * c) as u8;
-    dst[1] = tiny_div255(u16::from(dst[1]) * inv + fill.g * c) as u8;
-    dst[2] = tiny_div255(u16::from(dst[2]) * inv + fill.b * c) as u8;
-    dst[3] = tiny_div255(u16::from(dst[3]) * inv + fill.a * c) as u8;
-}
-
-/// Fill `count` opaque RGBA pixels starting at `off` via exponential `copy_within` doubling.
-#[inline]
-fn fill_solid_span_fast(data: &mut [u8], off: usize, count: usize, px: [u8; 4]) {
-    if count == 0 {
-        return;
-    }
-    let total = count * 4;
-    if off + total > data.len() {
-        return;
-    }
-    data[off..off + 4].copy_from_slice(&px);
-    let mut filled = 4usize;
-    while filled < total {
-        let chunk = filled.min(total - filled);
-        data.copy_within(off..off + chunk, off + filled);
-        filled += chunk;
-    }
-}
 
 struct FillTemplate {
     r_in_bits: u32,
@@ -113,7 +48,8 @@ fn stamp_fill_template(
     iw: i32,
     ih: i32,
     tpl: &FillTemplate,
-    fill: FillSolid,
+    fill: TinySolid,
+    op_px: [u8; 4],
 ) {
     let cx0 = ix.max(0);
     let cy0 = iy.max(0);
@@ -150,7 +86,12 @@ fn stamp_fill_template(
         for x in cx0..left_end {
             let tx = (x - ix) as usize;
             let off = dst_row_base + x as usize * 4;
-            blend_opaque_fill_px(&mut data[off..off + 4], tpl.fill_cov[row_t_off + tx], fill);
+            blend_opaque_px(
+                &mut data[off..off + 4],
+                tpl.fill_cov[row_t_off + tx],
+                op_px,
+                fill,
+            );
         }
 
         if mid_x0 < mid_x1 {
@@ -162,14 +103,14 @@ fn stamp_fill_template(
                 if let Some((src_off, src_bytes)) = cached_mid_row {
                     data.copy_within(src_off..src_off + src_bytes, off);
                 } else {
-                    fill_solid_span_fast(data, off, span_px, fill.opaque_rgba);
+                    fill_solid_span_fast(data, off, span_px, op_px);
                     cached_mid_row = Some((off, span_bytes));
                 }
             } else if fc == 255 {
-                fill_solid_span_fast(data, off, span_px, fill.opaque_rgba);
+                fill_solid_span_fast(data, off, span_px, op_px);
             } else if fc > 0 {
                 for dst in data[off..off + span_bytes].as_chunks_mut::<4>().0 {
-                    blend_opaque_fill_px(dst, fc, fill);
+                    blend_opaque_px(dst, fc, op_px, fill);
                 }
             }
         }
@@ -177,7 +118,12 @@ fn stamp_fill_template(
         for x in right_start..cx1 {
             let tx = tw - (iw - (x - ix)) as usize;
             let off = dst_row_base + x as usize * 4;
-            blend_opaque_fill_px(&mut data[off..off + 4], tpl.fill_cov[row_t_off + tx], fill);
+            blend_opaque_px(
+                &mut data[off..off + 4],
+                tpl.fill_cov[row_t_off + tx],
+                op_px,
+                fill,
+            );
         }
     }
 }
@@ -193,27 +139,8 @@ pub(crate) fn try_fill_card_fast(
     radius: f32,
     fill: Color,
 ) -> bool {
-    if !(x.is_finite()
-        && y.is_finite()
-        && w.is_finite()
-        && h.is_finite()
-        && radius.is_finite()
-        && x.fract() == 0.0
-        && y.fract() == 0.0
-        && w.fract() == 0.0
-        && h.fract() == 0.0
-        && x.abs() <= 65536.0
-        && y.abs() <= 65536.0
-        && w <= 65536.0
-        && h <= 65536.0
-        && fill.is_opaque()
-        && pm.width() < 8192
-        && pm.height() < 8192)
-    {
-        return false;
-    }
     let r_in = (radius - 0.5).max(0.0);
-    if r_in <= 0.01 || r_in > 128.0 || r_in > ((w - 1.0) * 0.5).min((h - 1.0) * 0.5) {
+    if !fill.is_opaque() || !in_bounds_card(x, y, w, h, r_in, pm.width(), pm.height()) {
         return false;
     }
     let pad = (r_in.ceil() as i32 + 2).max(2);
@@ -221,19 +148,44 @@ pub(crate) fn try_fill_card_fast(
     if iw < 2 * pad + 2 || ih < 2 * pad + 2 {
         return false;
     }
-    let fill_s = FillSolid::from_opaque(fill);
+    let fill_s = TinySolid::from_color(fill);
+    let Some(op_px) = fill_s.opaque_rgba else {
+        return false;
+    };
     let (pm_w, pm_h) = (pm.width() as usize, pm.height() as usize);
     let key = r_in.to_bits();
     FILL_TEMPLATE_CACHE.with(|cache| {
         let mut list = cache.borrow_mut();
         if let Some(tpl) = list.iter().find(|t| t.r_in_bits == key) {
-            stamp_fill_template(pm.data_mut(), pm_w, pm_h, ix, iy, iw, ih, tpl, fill_s);
+            stamp_fill_template(
+                pm.data_mut(),
+                pm_w,
+                pm_h,
+                ix,
+                iy,
+                iw,
+                ih,
+                tpl,
+                fill_s,
+                op_px,
+            );
             return true;
         }
         let Some(tpl) = build_fill_template(r_in, pad as usize) else {
             return false;
         };
-        stamp_fill_template(pm.data_mut(), pm_w, pm_h, ix, iy, iw, ih, &tpl, fill_s);
+        stamp_fill_template(
+            pm.data_mut(),
+            pm_w,
+            pm_h,
+            ix,
+            iy,
+            iw,
+            ih,
+            &tpl,
+            fill_s,
+            op_px,
+        );
         if list.len() >= CARD_TEMPLATE_CACHE_CAP {
             list.remove(0);
         }

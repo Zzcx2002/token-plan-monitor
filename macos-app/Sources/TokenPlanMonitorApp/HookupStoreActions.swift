@@ -89,7 +89,8 @@ extension HookupStore {
                 }
             }
             lastAppliedPaths = paths
-            resultBannerText = "已按固定锁序写入所选 CLI 配置"
+            _ = savePrefs(cliTargets: appliedClis)
+            resultBannerText = "已按安全顺序写入所选 CLI 配置"
             resultBannerTone = "ok"
             return true
         }

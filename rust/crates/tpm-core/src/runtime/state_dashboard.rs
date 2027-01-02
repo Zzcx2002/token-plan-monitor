@@ -37,14 +37,12 @@ impl DashboardDensity {
             _ => Self::Bento,
         }
     }
-    #[allow(dead_code)] // Wired in Wave R11 Stage 2
     pub const fn slug(self) -> &'static str {
         match self {
             Self::Bento => "bento",
             Self::Classic => "classic",
         }
     }
-    #[allow(dead_code)] // Wired in Wave R11 Stage 2
     pub const fn label(self) -> &'static str {
         match self {
             Self::Bento => "Bento 看板",
@@ -52,7 +50,6 @@ impl DashboardDensity {
         }
     }
     /// Derive effective layout without mutating the persisted density preference.
-    #[allow(dead_code)] // Wired in Wave R11 Stage 2
     pub fn effective_bento(self, content_w_dp: f32) -> bool {
         self == Self::Bento && content_w_dp >= BENTO_MIN_CONTENT_W_DP
     }
@@ -70,7 +67,6 @@ pub enum PaletteId {
 }
 
 impl PaletteId {
-    #[allow(dead_code)] // Wired in Wave R11 Stage 2 and tests
     pub const ALL: [Self; 6] = [
         Self::Blue,
         Self::Graphite,
@@ -89,7 +85,6 @@ impl PaletteId {
             _ => Self::Blue,
         }
     }
-    #[allow(dead_code)] // Wired in Wave R11 Stage 2
     pub const fn slug(self) -> &'static str {
         match self {
             Self::Blue => "blue",
@@ -100,7 +95,6 @@ impl PaletteId {
             Self::Hc => "hc",
         }
     }
-    #[allow(dead_code)] // Wired in Wave R11 Stage 2
     pub const fn label(self) -> &'static str {
         match self {
             Self::Blue => "晴空蓝（默认）",
@@ -156,7 +150,6 @@ pub fn compute_period_delta_pct(cur: f64, prev: f64, has_prev_coverage: bool) ->
     pct.is_finite().then_some(pct as f32)
 }
 
-#[allow(dead_code)] // Wired in Wave R11 Stage 2
 pub fn compute_window_delta_pct(
     range: TokenRange,
     cur: f64,
@@ -389,7 +382,6 @@ impl DashboardViewData {
         }
     }
 
-    #[allow(dead_code)] // Wired in Wave R11 Stage 2
     pub fn effective_bento(&self, content_w_dp: f32) -> bool {
         self.ui_prefs.density.effective_bento(content_w_dp)
     }
@@ -470,7 +462,6 @@ impl DashboardViewData {
     }
 
     /// Pure-memory linear scan cross-filter (`< 0.03 ms` at hard-capped 2048 cells).
-    #[allow(dead_code)] // Wired in Wave R11 Stage 2
     pub fn cross_filter(
         &self,
         range: TokenRange,

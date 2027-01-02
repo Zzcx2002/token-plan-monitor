@@ -65,7 +65,7 @@ impl HttpRequest {
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             allow_localhost_insecure: false,
             bypass_proxy: false,
-            disable_cookies: false,
+            disable_cookies: true,
         }
     }
 
@@ -80,7 +80,7 @@ impl HttpRequest {
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             allow_localhost_insecure: false,
             bypass_proxy: false,
-            disable_cookies: false,
+            disable_cookies: true,
         }
     }
 
@@ -575,6 +575,11 @@ mod tests {
         )))
         .is_ok());
         assert_eq!(mock.recorded_requests().len(), 2);
+        let url = "https://example.com";
+        assert!(HttpRequest::get(url).disable_cookies);
+        assert!(HttpRequest::post(url, vec![]).disable_cookies);
+        let with_ck = HttpRequest::get(url).with_disable_cookies(false);
+        assert!(!with_ck.disable_cookies);
     }
 
     #[test]
@@ -582,16 +587,9 @@ mod tests {
         let now = DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
             .map(|d| d.with_timezone(&Utc))
             .unwrap_or_else(|_| Utc::now());
-        assert_eq!(
-            parse_retry_after(&[("Retry-After".into(), "42".into())], now),
-            Some(42.0)
-        );
-        assert_eq!(
-            parse_retry_after(
-                &[("retry-after".into(), "Mon, 01 Jun 2026 12:01:30 GMT".into())],
-                now
-            ),
-            Some(90.0)
-        );
+        let h1 = [("Retry-After".into(), "42".into())];
+        let h2 = [("retry-after".into(), "Mon, 01 Jun 2026 12:01:30 GMT".into())];
+        assert_eq!(parse_retry_after(&h1, now), Some(42.0));
+        assert_eq!(parse_retry_after(&h2, now), Some(90.0));
     }
 }

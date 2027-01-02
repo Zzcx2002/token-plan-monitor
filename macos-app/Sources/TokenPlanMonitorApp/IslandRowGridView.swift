@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum IslandGridMetrics {
-    static let expandedWidth: CGFloat = 368
+    static let expandedWidth: CGFloat = 384
     static let expandedHeight: CGFloat = 228
     static let collapsedHeight: CGFloat = 34
     static let outerPadding: CGFloat = 10

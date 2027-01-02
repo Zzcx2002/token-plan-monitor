@@ -418,28 +418,28 @@ pub fn render_hookup_page(
         HitAction::SettingsToggleHookupModelDropdown,
         palette,
     );
-    draw_action_button(
-        pm,
-        texts,
-        hits,
-        ix + model_w + dd_w + 12.0,
-        fy + 18.0,
-        ref_w,
-        29.0,
-        scale,
-        if st.hookup_models_in_flight {
-            "刷新中…"
-        } else {
-            "刷新模型"
-        },
-        false,
-        if st.hookup_models_in_flight {
-            HitAction::None
-        } else {
-            HitAction::SettingsFetchHookupModels
-        },
-        palette,
-    );
+    if st.hookup_models_in_flight {
+        crate::main_window::render_ctx::RenderCtx::new(pm, texts, hits, scale, palette)
+            .draw_disabled_button(
+                [ix + model_w + dd_w + 12.0, fy + 18.0, ref_w, 29.0],
+                "刷新中…",
+            );
+    } else {
+        draw_action_button(
+            pm,
+            texts,
+            hits,
+            ix + model_w + dd_w + 12.0,
+            fy + 18.0,
+            ref_w,
+            29.0,
+            scale,
+            "刷新模型",
+            false,
+            HitAction::SettingsFetchHookupModels,
+            palette,
+        );
+    }
     fy += model_h;
     let dd_prog = st.dropdown_progress();
     let dd_animating = dd_prog > 0.0 && dd_prog < 1.0;

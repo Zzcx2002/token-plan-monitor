@@ -6,10 +6,10 @@ import Testing
 
 @Suite struct R10D_D53Tests {
     @Test func islandFiveColumnFixedGridGeometry() {
-        #expect(IslandGridMetrics.expandedWidth == 368)
+        #expect(IslandGridMetrics.expandedWidth == 384)
         #expect(IslandGridMetrics.outerPadding == 10)
         #expect(IslandGridMetrics.rowPadding == 6)
-        #expect(IslandGridMetrics.expandedRowWidth == 348)
+        #expect(IslandGridMetrics.expandedRowWidth == 364)
         #expect(IslandGridMetrics.expandedHeight == 228)
         #expect(IslandGridMetrics.columnCount == 5)
         #expect(IslandGridMetrics.phaseSlotWidth == 16.0)
@@ -233,13 +233,13 @@ import Testing
         #expect(behavior.contains(.canJoinAllSpaces))
         #expect(behavior.contains(.fullScreenAuxiliary))
         #expect(behavior.contains(.ignoresCycle))
-        #expect(NotchWindowController.expandedSize.width == 368)
-        #expect(NotchWindowController.expandedSize.height == 162)
+        #expect(NotchWindowController.expandedSize.width == 384)
+        #expect(NotchWindowController.expandedSize.height == 180)
         #expect(NotchWindowController.windowLevel.rawValue == NSWindow.Level.statusBar.rawValue + 3)
         #expect(IslandExpandedMetrics.topContentInset(hasNotch: true, notchHeight: 32) == 38)
         #expect(IslandExpandedMetrics.topContentInset(hasNotch: false, notchHeight: 0) == 12)
-        #expect(IslandExpandedMetrics.totalHeight(for: .empty, hasNotch: true, notchHeight: 32) == 162)
-        #expect(IslandExpandedMetrics.totalHeight(for: .empty, hasNotch: false, notchHeight: 0) == 136)
+        #expect(IslandExpandedMetrics.totalHeight(for: .empty, hasNotch: true, notchHeight: 32) == 180)
+        #expect(IslandExpandedMetrics.totalHeight(for: .empty, hasNotch: false, notchHeight: 0) == 154)
         #expect(NotchWindowController.floatingCapsuleSize == CGSize(width: 220, height: 34))
         let frame = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let origin = NotchWindowController.contentOrigin(

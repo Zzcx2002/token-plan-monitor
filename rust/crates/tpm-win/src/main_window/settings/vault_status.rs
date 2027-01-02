@@ -319,15 +319,7 @@ pub(crate) fn can_touch_real_vault() -> bool {
 
 /// Canonical 5-scope Vault slot slug distinguishing Personal vs Team (`D-51` / `H-2`).
 pub(crate) fn vault_scope_slug(scope: tpm_core::hookup::matrix::PlanScopeKind) -> &'static str {
-    use tpm_core::hookup::matrix::PlanScopeKind;
-    match scope {
-        PlanScopeKind::VolcCodingPersonal => "coding_plan",
-        PlanScopeKind::VolcCodingTeam => "coding_plan_team",
-        PlanScopeKind::VolcAgentPersonal => "agent_plan",
-        PlanScopeKind::VolcAgentTeam => "agent_plan_team",
-        PlanScopeKind::BailianCoding => "coding_plan",
-        PlanScopeKind::BailianToken | PlanScopeKind::MimoToken => "token_plan",
-    }
+    tpm_core::hookup::matrix::scope_slug_for_kind(scope)
 }
 
 pub(crate) fn current_hookup_clear_target(st: &SettingsState) -> Option<ClearSecretTarget> {

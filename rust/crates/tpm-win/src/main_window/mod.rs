@@ -53,6 +53,7 @@ mod r12a_dashboard_v2_tests;
 mod r12a_snapshot_tests;
 #[cfg(all(test, feature = "ui-snapshot"))]
 mod r12b_snapshot_tests;
+pub(crate) mod render_ctx;
 pub(crate) mod render_sync;
 pub(crate) mod scroll_anim;
 pub mod settings;

@@ -118,7 +118,6 @@ impl JobGuard {
         self.child.try_wait()
     }
 
-    #[allow(dead_code)]
     pub fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
         self.child.wait()
     }

@@ -10,7 +10,12 @@ use crate::render::surface_tokens::{
 use crate::state_dashboard::PaletteId;
 
 const SIDEBAR_LIGHT_PRESETS: [SidebarSurfaceTokens; 6] = [
-    SIDEBAR_LIGHT,
+    SidebarSurfaceTokens {
+        active_icon: [0x00, 0x60, 0xD1, 255],
+        indicator: [0x00, 0x60, 0xD1, 255],
+        focus: [0x00, 0x60, 0xD1, 255],
+        ..SIDEBAR_LIGHT
+    },
     SidebarSurfaceTokens {
         bg: [0xEC, 0xEE, 0xF2, 255],
         hover_bg: [0xE3, 0xE7, 0xEE, 255],

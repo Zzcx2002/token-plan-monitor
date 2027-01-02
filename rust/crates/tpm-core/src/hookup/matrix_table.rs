@@ -60,7 +60,7 @@ pub fn bailian_coding_endpoint_from_base_url(base_url: &str) -> Option<&'static 
 }
 
 const KEY_PREFIX_BAILIAN_CODING: &[&str] = &["sk-sp-"];
-const KEY_PREFIX_MIMO_TOKEN: &[&str] = &["tp-", "ttp-", "tpp-"];
+const KEY_PREFIX_MIMO_TOKEN: &[&str] = crate::vault::MIMO_PLAN_KEY_PREFIXES;
 
 const VOLC_CODING_PERSONAL_HINT: &str =
     "扣额核验：个人版与按量共用普通密钥池，已锁定专属路径，请勿改填按量地址。";

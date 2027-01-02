@@ -39,6 +39,9 @@
   ],
   "wave_scopes": {
     "dual-h2": [],
+    "dual-h3": [
+      "assets/**"
+    ],
     "dual-h1": [
       "assets/**"
     ],
@@ -66,6 +69,11 @@
   },
   "scope_aliases": {
     "win": "win-only"
+  },
+  "wave_scope_exemptions": {
+    "dual-h3": [
+      "rust/crates/tpm-core/src/vault/slots.rs"
+    ]
   },
   "authorized_ignores": [
     {

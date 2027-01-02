@@ -21,7 +21,7 @@ enum DesktopCardMetrics {
     }
 }
 
-/// Non-activating borderless panel for the desktop card (Liquid Glass outer chrome).
+/// Non-activating borderless resizable panel for the desktop card (Liquid Glass outer chrome).
 final class DesktopCardPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -30,11 +30,26 @@ final class DesktopCardPanel: NSPanel {
 struct DesktopCardView: View {
     let snapshot: DashboardSnapshot
     var forceStaticPhases: Bool = false
+    var layoutOverride: DesktopCardLayoutKind? = nil
+    var cardSize: CGSize? = nil
+    var isRefreshing: Bool = false
+    var onSelectLayout: (DesktopCardLayoutKind) -> Void = { _ in }
+    var onRefresh: () -> Void = {}
     var onOpenMainWindow: () -> Void = {}
     var onOpenSettings: () -> Void = {}
     var onHideCard: () -> Void = {}
     @TPMTheme private var theme
+    @Environment(\.tpmPreviewRendering) private var previewRendering
     @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
+    @StateObject private var elapsedTicker = ActiveElapsedTicker()
+
+    private var palette: SchemeAPalette {
+        SchemeAPalette.resolve(selected: snapshot.appearancePalette, theme: theme)
+    }
+
+    private var activeLayout: DesktopCardLayoutKind {
+        layoutOverride ?? snapshot.widgetConfig.layout
+    }
 
     private var motionReduced: Bool {
         forceStaticPhases
@@ -64,21 +79,41 @@ struct DesktopCardView: View {
         return DesktopCardRowSelector.preferredRows(rows, limit: 3)
     }
 
+    private var computedMinSize: CGSize {
+        DesktopCardMetrics.minSize(
+            for: activeLayout,
+            accountCount: snapshot.accounts.count,
+            meteredCount: snapshot.metered?.accountDetails.count ?? 0,
+            hasAgents: !agentRows.isEmpty
+        )
+    }
+
+    private var targetPreviewSize: CGSize {
+        let minS = computedMinSize
+        if activeLayout == .bar {
+            return CGSize(
+                width: max(DesktopCardMetrics.width, minS.width),
+                height: max(DesktopCardMetrics.height, minS.height)
+            )
+        }
+        return CGSize(
+            width: max(DesktopCardMetrics.width, minS.width),
+            height: minS.height
+        )
+    }
+
     var body: some View {
-        FloatingPanelChrome(
+        let p = palette
+        let content = FloatingPanelChrome(
             kind: .hud,
             cornerRadius: DesktopCardMetrics.outerCornerRadius,
             theme: theme
         ) {
             VStack(alignment: .leading, spacing: 6) {
-                header
-                HStack(spacing: 8) {
-                    ForEach(TokenCategory.allCases) { category in
-                        hudSlot(category)
-                    }
-                }
+                header(palette: p)
+                layoutBody(palette: p)
                 if !agentRows.isEmpty {
-                    agentFooter
+                    agentFooter(palette: p)
                 }
             }
             .padding(DesktopCardMetrics.contentPadding)
@@ -88,28 +123,56 @@ struct DesktopCardView: View {
                     cornerRadius: DesktopCardMetrics.innerCornerRadius,
                     style: .continuous
                 )
-                .fill(theme.tokens.card.color)
+                .fill(p.card.color)
             )
             .overlay(
                 RoundedRectangle(
                     cornerRadius: DesktopCardMetrics.innerCornerRadius,
                     style: .continuous
                 )
-                .strokeBorder(theme.tokens.cardBorder.color, lineWidth: 1)
+                .strokeBorder(
+                    (p.isHighContrast ? p.border : p.cardOuterBorder).color,
+                    lineWidth: 1
+                )
             )
             .padding(DesktopCardMetrics.outerInset)
         }
-        .frame(width: DesktopCardMetrics.width, height: DesktopCardMetrics.height)
+
+        Group {
+            if let cardSize {
+                content.frame(width: cardSize.width, height: cardSize.height)
+            } else {
+                content.frame(width: targetPreviewSize.width, height: targetPreviewSize.height)
+            }
+        }
         .contentShape(RoundedRectangle(cornerRadius: DesktopCardMetrics.outerCornerRadius, style: .continuous))
         .onTapGesture(count: 2) {
             onOpenMainWindow()
         }
         .contextMenu {
+            Menu("切换布局") {
+                ForEach(DesktopCardLayoutKind.allCases) { kind in
+                    Button {
+                        onSelectLayout(kind)
+                    } label: {
+                        if kind == activeLayout {
+                            Label(kind.label, systemImage: "checkmark")
+                        } else {
+                            Label(kind.label, systemImage: kind.symbolName)
+                        }
+                    }
+                }
+            }
+            Button("刷新数据", action: onRefresh)
+            Divider()
             Button("打开主窗口", action: onOpenMainWindow)
             Button("打开设置…", action: onOpenSettings)
             Divider()
             Button("隐藏桌面悬浮卡", action: onHideCard)
         }
+        .onAppear { elapsedTicker.sync(snapshot: snapshot, forceStatic: forceStaticPhases) }
+        .onDisappear { elapsedTicker.stop() }
+        .onChange(of: snapshot) { _, next in elapsedTicker.sync(snapshot: next, forceStatic: forceStaticPhases) }
         .onReceive(
             NotificationCenter.default.publisher(
                 for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
@@ -119,20 +182,33 @@ struct DesktopCardView: View {
         }
     }
 
-    private var header: some View {
-        let palette = SchemeAPalette.resolve(selected: snapshot.appearancePalette, theme: theme)
-        return HStack(spacing: 6) {
-            AppIconView(size: 16, dark: theme.isDark)
+    @ViewBuilder
+    private func layoutBody(palette p: SchemeAPalette) -> some View {
+        switch activeLayout {
+        case .bar:
+            DesktopCardBarBody(snapshot: snapshot, palette: p)
+        case .ring:
+            DesktopCardRingBody(snapshot: snapshot, palette: p)
+        case .stackedPlans:
+            DesktopCardStackedPlansBody(snapshot: snapshot, theme: theme, palette: p)
+        case .stackedMetered:
+            DesktopCardStackedMeteredBody(snapshot: snapshot, theme: theme, palette: p)
+        }
+    }
+
+    private func header(palette p: SchemeAPalette) -> some View {
+        HStack(spacing: 4) {
+            AppIconView(size: 16, dark: p.isDark)
             Text("Token Plan Monitor")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(theme.tokens.text.color)
+                .foregroundStyle(p.text.color)
                 .lineLimit(1)
             if let acc = snapshot.primaryAccount,
                let tier = PlanTierClassifier.visibleTier(for: acc)
             {
-                PlanTierBadgeView(tier: tier, palette: palette, height: 15, fontSize: 10)
+                PlanTierBadgeView(tier: tier, palette: p, height: 15, fontSize: 10)
             }
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
             if snapshot.isStale || snapshot.offline {
                 CacheStatusPill(
                     text: snapshot.desktopCacheLabel,
@@ -149,10 +225,54 @@ struct DesktopCardView: View {
                     fontSize: 10
                 )
             }
+            if previewRendering {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(p.textSecondary.color)
+                    .frame(width: 24, height: 24)
+            } else {
+                Menu {
+                    ForEach(DesktopCardLayoutKind.allCases) { kind in
+                        Button {
+                            onSelectLayout(kind)
+                        } label: {
+                            if kind == activeLayout {
+                                Label(kind.label, systemImage: "checkmark")
+                            } else {
+                                Label(kind.label, systemImage: kind.symbolName)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(p.textSecondary.color)
+                        .frame(minWidth: 24, minHeight: 24)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 24, height: 24)
+                .help("切换布局（当前：\(activeLayout.label)）")
+                .accessibilityLabel("切换桌面卡布局")
+                .accessibilityValue(activeLayout.label)
+            }
+
+            Button(action: onRefresh) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(isRefreshing ? p.muted.color : p.textSecondary.color)
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isRefreshing)
+            .help(isRefreshing ? "刷新中…" : "刷新数据")
+            .accessibilityLabel("刷新数据")
         }
     }
 
-    private var agentFooter: some View {
+    private func agentFooter(palette p: SchemeAPalette) -> some View {
         HStack(spacing: 8) {
             ForEach(agentRows.prefix(3)) { agent in
                 let chipTitle = Self.chipDisplayTitle(for: agent)
@@ -171,25 +291,25 @@ struct DesktopCardView: View {
                     } else {
                         Image(systemName: "globe")
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(theme.tokens.sub.color)
+                            .foregroundStyle(p.muted.color)
                     }
                     if let host = RemotePillMetrics.normalizedHost(agent.remoteHost) {
                         RemotePillView(
                             host: host,
-                            isDark: theme.isDark,
-                            isHighContrast: theme.isHighContrast,
+                            isDark: p.isDark,
+                            isHighContrast: p.isHighContrast,
                             compactSurface: true
                         )
                     }
                     Text(chipTitle.isEmpty ? agent.roleBadge : chipTitle)
                         .font(.system(size: DesktopCardMetrics.footerFontSize, weight: .semibold))
-                        .foregroundStyle(theme.tokens.text.color)
+                        .foregroundStyle(p.text.color)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Text(AgentElapsedFormatter.liveLabel(for: agent, tickDeltaSeconds: 0))
+                    Text(AgentElapsedFormatter.liveLabel(for: agent, tickDeltaSeconds: elapsedTicker.tickDeltaSeconds))
                         .font(.system(size: DesktopCardMetrics.footerFontSize, weight: .medium).monospacedDigit())
                         .foregroundStyle(
-                            agent.phase.isTicking ? theme.tokens.text.color : theme.tokens.sub.color
+                            agent.phase.isTicking ? p.text.color : p.muted.color
                         )
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -200,28 +320,6 @@ struct DesktopCardView: View {
             }
             Spacer(minLength: 0)
         }
-    }
-
-    private func hudSlot(_ category: TokenCategory) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(category.title)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(theme.tokens.sub.color)
-            Text(TokenFormat.compact(category.value(in: snapshot.tokens)))
-                .font(.system(size: 12, weight: .bold).monospacedDigit())
-                .foregroundStyle(theme.tokens.text.color)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: DesktopCardMetrics.hudSlotCornerRadius, style: .continuous)
-                .fill(theme.tokens.hudSlot.color)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DesktopCardMetrics.hudSlotCornerRadius, style: .continuous)
-                .strokeBorder(theme.tokens.wellBorder.color, lineWidth: 1)
-        )
     }
 }
 
@@ -244,178 +342,5 @@ enum DesktopCardRowSelector {
             }
         }
         return selected
-    }
-}
-
-@MainActor
-private struct LiveDesktopCardRootView: View {
-    @ObservedObject var store: RuntimeStore
-    let onOpenMainWindow: () -> Void
-    let onOpenSettings: () -> Void
-    let onHideCard: () -> Void
-
-    var body: some View {
-        DesktopCardView(
-            snapshot: store.snapshot,
-            onOpenMainWindow: onOpenMainWindow,
-            onOpenSettings: onOpenSettings,
-            onHideCard: onHideCard
-        )
-    }
-}
-
-@MainActor
-final class DesktopCardController: NSWindowController {
-    private var cancellables: Set<AnyCancellable> = []
-    private var moveObserver: NSObjectProtocol?
-
-    var isCardVisible: Bool { window?.isVisible == true }
-
-    static func restoredOrigin(size: CGSize) -> CGPoint {
-        let fallback = CGPoint(x: 120, y: 120)
-        guard let raw = UserDefaults.standard.array(forKey: DesktopCardMetrics.originDefaultsKey) as? [Double],
-              raw.count == 2
-        else { return fallback }
-        let saved = CGPoint(x: raw[0], y: raw[1])
-        let rect = CGRect(origin: saved, size: size)
-        if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) {
-            return saved
-        }
-        return fallback
-    }
-
-    private func persistOrigin(_ origin: CGPoint) {
-        UserDefaults.standard.set([Double(origin.x), Double(origin.y)], forKey: DesktopCardMetrics.originDefaultsKey)
-    }
-
-    init(
-        store: RuntimeStore,
-        onOpenMainWindow: @escaping () -> Void = {},
-        onOpenSettings: @escaping () -> Void = {},
-        onHideCard: @escaping () -> Void = {}
-    ) {
-        let size = CGSize(width: DesktopCardMetrics.width, height: DesktopCardMetrics.height)
-        let frame = CGRect(origin: Self.restoredOrigin(size: size), size: size)
-        let panel = DesktopCardPanel(
-            contentRect: frame,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.hidesOnDeactivate = false
-        panel.becomesKeyOnlyIfNeeded = true
-        panel.isFloatingPanel = true
-        panel.isMovableByWindowBackground = true
-        panel.level = .floating
-        panel.collectionBehavior = [
-            .stationary, .canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle
-        ]
-        let host = NSHostingView(
-            rootView: LiveDesktopCardRootView(
-                store: store,
-                onOpenMainWindow: onOpenMainWindow,
-                onOpenSettings: onOpenSettings,
-                onHideCard: onHideCard
-            )
-        )
-        host.frame = CGRect(origin: .zero, size: size)
-        panel.contentView = host
-        super.init(window: panel)
-
-        moveObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didMoveNotification,
-            object: panel,
-            queue: .main
-        ) { [weak self, weak panel] _ in
-            guard let origin = panel?.frame.origin else { return }
-            Task { @MainActor in self?.persistOrigin(origin) }
-        }
-
-        store.$snapshot
-            .sink { [weak self] next in
-                self?.syncVisibility(visible: next.widgetVisible)
-            }
-            .store(in: &cancellables)
-    }
-
-    init(
-        snapshot: DashboardSnapshot,
-        onOpenMainWindow: @escaping () -> Void = {},
-        onOpenSettings: @escaping () -> Void = {},
-        onHideCard: @escaping () -> Void = {}
-    ) {
-        let size = CGSize(width: DesktopCardMetrics.width, height: DesktopCardMetrics.height)
-        let frame = CGRect(origin: Self.restoredOrigin(size: size), size: size)
-        let panel = DesktopCardPanel(
-            contentRect: frame,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.hidesOnDeactivate = false
-        panel.becomesKeyOnlyIfNeeded = true
-        panel.isFloatingPanel = true
-        panel.isMovableByWindowBackground = true
-        panel.level = .floating
-        panel.collectionBehavior = [
-            .stationary, .canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle
-        ]
-        let appearance = NSApp.effectiveAppearance
-        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let resolved = ResolvedTheme.resolve(
-            colorScheme: isDark ? .dark : .light,
-            increaseContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
-            reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
-            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        )
-        let overrides = TPMEnvironmentOverrides(
-            mode: resolved.mode,
-            reduceTransparency: resolved.reduceTransparency,
-            reduceMotion: resolved.reduceMotion
-        )
-        let host = NSHostingView(
-            rootView: DesktopCardView(
-                snapshot: snapshot,
-                onOpenMainWindow: onOpenMainWindow,
-                onOpenSettings: onOpenSettings,
-                onHideCard: onHideCard
-            )
-            .environment(\.tpmOverrides, overrides)
-        )
-        host.frame = CGRect(origin: .zero, size: size)
-        panel.contentView = host
-        super.init(window: panel)
-    }
-
-    deinit {
-        if let moveObserver {
-            NotificationCenter.default.removeObserver(moveObserver)
-        }
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    func showNonActivating() {
-        guard let window = window else { return }
-        if !window.isVisible {
-            window.orderFront(nil)
-        }
-    }
-
-    func syncVisibility(visible: Bool) {
-        guard let window = window else { return }
-        if visible {
-            showNonActivating()
-        } else if window.isVisible {
-            window.orderOut(nil)
-        }
     }
 }

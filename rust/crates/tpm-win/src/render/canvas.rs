@@ -507,6 +507,10 @@ pub use super::canvas_chrome::{draw_theme_button_only, draw_titlebar_controls};
 pub use super::canvas_chrome::{draw_window_caption_buttons, ControlState};
 
 /// Computed rectangle in physical or logical pixels for vertical stack layout.
+#[path = "canvas_status_cues.rs"]
+mod status_cues;
+pub use self::status_cues::{draw_status_diamond, draw_status_ring, draw_status_triangle};
+
 #[cfg(feature = "bench-harness")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutBox {

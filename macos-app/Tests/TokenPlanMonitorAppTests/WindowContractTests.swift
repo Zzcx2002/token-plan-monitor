@@ -11,7 +11,7 @@ import Testing
         #expect(MainWindowMetrics.minWidth == 640)
         #expect(MainWindowMetrics.minHeight == 520)
         #expect(MainWindowMetrics.dashboardMaxWidth == 1440)
-        #expect(MainWindowMetrics.hookupMaxWidth == 1040)
+        #expect(MainWindowMetrics.hookupMaxWidth == 1080)
         #expect(SidebarWidthPolicy.expandedWidth == 184)
         #expect(SidebarWidthPolicy.collapsedWidth == 56)
         #expect(SidebarWidthPolicy.collapseThreshold == 800)
@@ -37,7 +37,7 @@ import Testing
     }
 
     @Test func islandGridAndPanelContract() {
-        #expect(IslandGridMetrics.expandedWidth == 368)
+        #expect(IslandGridMetrics.expandedWidth == 384)
         #expect(IslandGridMetrics.statusPillWidth == 52)
         #expect(IslandGridMetrics.elapsedWidth == 42)
         #expect(IslandGridMetrics.botBadgeWidth == 34)

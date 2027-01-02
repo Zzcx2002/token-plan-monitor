@@ -524,7 +524,7 @@ pub(super) fn clip_body_buffers(
         r.w = (clipped_right - clipped_left).max(0.0);
         r.y = clipped_top;
         r.h = (clipped_bot - clipped_top).max(0.0);
-        r.h > 0.5 && r.w > 0.5
+        r.h >= 8.0 && r.w >= 8.0
     });
 }
 

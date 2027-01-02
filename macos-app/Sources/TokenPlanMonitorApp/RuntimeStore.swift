@@ -22,10 +22,12 @@ extension DashboardSnapshot {
 }
 
 /// Live `tpm-ffi` v2 runtime store. Holds the owned runtime handle, coalesces
-/// C event callbacks off the callback stack on a background serial queue with
-/// monotonic `revision` protection, and publishes snapshots on `@MainActor`.
+/// C event callbacks and decodes `SnapshotDto` on `coalescerQueue`, then performs
+/// a single `@MainActor` write to `@Published snapshot` with monotonic `revision` guard (`DC-4`).
 @MainActor
 final class RuntimeStore: ObservableObject {
+    typealias SnapshotFetcher = @Sendable () -> String?
+
     nonisolated static let observedEventKinds: Set<UInt32> = [
         TpmEventKind.snapshotUpdated.rawValue,
         TpmEventKind.configChanged.rawValue,
@@ -35,16 +37,19 @@ final class RuntimeStore: ObservableObject {
     private final class CoalesceState: @unchecked Sendable {
         let lock = NSLock()
         let coalesceDelayMs: Int
+        let snapshotFetcher: SnapshotFetcher
         var isShutDown = false
         var pendingRevision: UInt64 = 0
         var pendingWorkItem: DispatchWorkItem?
+        var backgroundFetchCount: Int = 0
 
-        init(coalesceDelayMs: Int) {
+        init(coalesceDelayMs: Int, snapshotFetcher: @escaping SnapshotFetcher) {
             self.coalesceDelayMs = max(1, coalesceDelayMs)
+            self.snapshotFetcher = snapshotFetcher
         }
     }
 
-    let runtime: FFIBridge.Runtime?
+    nonisolated let runtime: FFIBridge.Runtime?
     private let callbackBox = FFIBridge.CallbackBox()
     private let coalescerQueue = DispatchQueue(
         label: "com.tpm.runtime.coalescer",
@@ -64,15 +69,30 @@ final class RuntimeStore: ObservableObject {
 
     var callbackBoxRef: FFIBridge.CallbackBox { callbackBox }
 
-    init(dataDir: String, autoStart: Bool = false, coalesceDelayMs: Int = 75) {
-        coalesceState = CoalesceState(coalesceDelayMs: coalesceDelayMs)
+    var coalescedBackgroundFetchCount: Int {
+        coalesceState.lock.lock()
+        defer { coalesceState.lock.unlock() }
+        return coalesceState.backgroundFetchCount
+    }
+
+    init(
+        dataDir: String,
+        autoStart: Bool = false,
+        coalesceDelayMs: Int = 75,
+        snapshotFetcher: SnapshotFetcher? = nil
+    ) {
         let rt = FFIBridge.Runtime(dataDir: dataDir)
         runtime = rt
+        let fetcher: SnapshotFetcher = snapshotFetcher ?? { [weak rt] in
+            try? rt?.snapshotJSON()
+        }
+        coalesceState = CoalesceState(coalesceDelayMs: coalesceDelayMs, snapshotFetcher: fetcher)
         abiVersion = tpm_ffi_abi_version()
         guard let rt = rt else {
             lastError = "无法创建 tpm-ffi 运行时"
             return
         }
+        _ = AgentCatalogRegistry.hydrate(runtime: rt)
         callbackBox.setStore(self)
         _ = rt.registerCallback(box: callbackBox)
         scopeHash = (try? rt.scopeHash()) ?? ""
@@ -100,7 +120,7 @@ final class RuntimeStore: ObservableObject {
         reloadFromSnapshot(minimumRevision: lastAppliedRevision)
     }
 
-    /// Schedules an off-callback-stack debounced snapshot read on `coalescerQueue`.
+    /// Hop 1 (`coalescerQueue`): debounce callback events and fetch/decode off the main thread.
     nonisolated func enqueueCoalescedReload(kind: UInt32, revision: UInt64) {
         guard Self.observedEventKinds.contains(kind) else { return }
         coalesceState.lock.lock()
@@ -120,6 +140,7 @@ final class RuntimeStore: ObservableObject {
         coalescerQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: item)
     }
 
+    /// Executes directly on `coalescerQueue`, then performs Hop 2: a single `@MainActor` publish.
     nonisolated private func performBackgroundSnapshotRead(targetRevision: UInt64) {
         coalesceState.lock.lock()
         guard !coalesceState.isShutDown else {
@@ -127,40 +148,30 @@ final class RuntimeStore: ObservableObject {
             return
         }
         let latestRequested = max(targetRevision, coalesceState.pendingRevision)
+        let fetcher = coalesceState.snapshotFetcher
         coalesceState.pendingWorkItem = nil
+        coalesceState.backgroundFetchCount += 1
         coalesceState.lock.unlock()
 
-        Task { @MainActor [weak self] in
-            self?.readAndPublishSnapshot(requestedRevision: latestRequested)
-        }
-    }
+        let json = fetcher() ?? ""
+        let parsed = FFIModelAdapter.snapshot(fromJSON: json)
 
-    @MainActor
-    private func readAndPublishSnapshot(requestedRevision: UInt64) {
-        guard !isShutDownMain, let runtime = runtime else { return }
-        let queue = coalescerQueue
-        let state = coalesceState
-        queue.async { [weak self, runtime] in
-            state.lock.lock()
-            let stopped = state.isShutDown
-            state.lock.unlock()
-            guard !stopped else { return }
-            let json = (try? runtime.snapshotJSON()) ?? ""
-            guard let parsed = FFIModelAdapter.snapshot(fromJSON: json) else {
-                Task { @MainActor [weak self] in
-                    guard let self, !self.isShutDownMain else { return }
-                    self.lastError = "快照 JSON 解析失败"
-                }
-                return
-            }
-            let effectiveRev = max(requestedRevision, parsed.revision)
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+        coalesceState.lock.lock()
+        let stopped = coalesceState.isShutDown
+        coalesceState.lock.unlock()
+        guard !stopped else { return }
+
+        Task { @MainActor [weak self] in
+            guard let self, !self.isShutDownMain else { return }
+            if let parsed {
+                let effectiveRev = max(latestRequested, parsed.revision)
                 _ = self.applyParsedSnapshot(
                     parsed,
                     revision: effectiveRev,
                     allowEqualRevision: false
                 )
+            } else {
+                self.lastError = "快照 JSON 解析失败"
             }
         }
     }

@@ -12,8 +12,8 @@ struct OverviewPage: View {
     var onSwitchToTokens: () -> Void = {}
     var onOpenAgents: () -> Void = {}
     @TPMTheme private var theme
-    @StateObject private var clock = PhaseAnimationClock()
     @StateObject private var reduceMotionMonitor = ReduceMotionMonitor()
+    @StateObject private var elapsedTicker = ActiveElapsedTicker()
     @State private var localDensity: DashboardDensityKind = .bento
 
     private var palette: SchemeAPalette {
@@ -33,10 +33,6 @@ struct OverviewPage: View {
 
     private var totalsMax: Int {
         max(1, [snapshot.tokens.input, snapshot.tokens.output, snapshot.tokens.cacheRead].max() ?? 1)
-    }
-
-    private var pulsingCount: Int {
-        PhaseAnimationClock.pulsingAgentCount(in: snapshot.effectiveAgentGroups)
     }
 
     var body: some View {
@@ -65,10 +61,11 @@ struct OverviewPage: View {
             } else {
                 HStack(alignment: .top, spacing: 16) {
                     quotaCard
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     tokenUsageCard
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             agentCard
@@ -78,16 +75,16 @@ struct OverviewPage: View {
         .tpmNoAnimationOnPaletteChange(palette.id)
         .onAppear {
             localDensity = selectedDensity
-            updateClock()
+            elapsedTicker.sync(snapshot: snapshot, forceStatic: forceStaticPhases)
+        }
+        .onDisappear {
+            elapsedTicker.stop()
+        }
+        .onChange(of: snapshot) { _, next in
+            elapsedTicker.sync(snapshot: next, forceStatic: forceStaticPhases)
         }
         .onChange(of: selectedDensity) { _, next in
             localDensity = next
-        }
-        .onChange(of: snapshot) { _, _ in
-            updateClock()
-        }
-        .onDisappear {
-            clock.stop()
         }
         .onReceive(
             NotificationCenter.default.publisher(
@@ -95,13 +92,7 @@ struct OverviewPage: View {
             )
         ) { _ in
             reduceMotionMonitor.refresh()
-            updateClock()
         }
-    }
-
-    private func updateClock() {
-        let reduced = motionReduced
-        clock.update(activeAgentCount: reduced ? 0 : pulsingCount, reduceMotion: reduced)
     }
 
     private var quotaCard: some View {
@@ -112,7 +103,7 @@ struct OverviewPage: View {
                     HStack(spacing: 8) {
                         Text(snapshot.planName)
                             .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(theme.tokens.text.color)
+                            .foregroundStyle(palette.text.color)
                             .lineLimit(1)
                         if let acc = snapshot.primaryAccount,
                            let tier = PlanTierClassifier.visibleTier(for: acc)
@@ -131,17 +122,17 @@ struct OverviewPage: View {
                     }
                     Text("服务商 \(ProviderDisplay.localizedName(snapshot.provider))")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(theme.tokens.sub.color)
+                        .foregroundStyle(palette.muted.color)
                     Text(snapshot.updatedLineLabel)
                         .font(.system(size: 11, weight: .regular).monospacedDigit())
-                        .foregroundStyle(theme.tokens.sub.color)
+                        .foregroundStyle(palette.muted.color)
                     Text(String(format: "已用 %.2f / %.2f", snapshot.quotaUsed, snapshot.quotaTotal))
                         .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(theme.tokens.text.color)
+                        .foregroundStyle(palette.text.color)
                     if snapshot.isStale {
                         Text(snapshot.staleDetail)
                             .font(.system(size: 10))
-                            .foregroundStyle(theme.tokens.sub.color)
+                            .foregroundStyle(palette.muted.color)
                             .lineLimit(2)
                             .help(snapshot.staleDetail)
                     }
@@ -156,7 +147,7 @@ struct OverviewPage: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Token 用量")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(theme.tokens.text.color)
+                    .foregroundStyle(palette.text.color)
                 WellContainer(theme: theme) {
                     VStack(alignment: .leading, spacing: 9) {
                         ForEach(TokenCategory.allCases) { category in
@@ -165,8 +156,8 @@ struct OverviewPage: View {
                                 value: category.value(in: snapshot.tokens),
                                 maxValue: totalsMax,
                                 barColor: category == .cacheRead
-                                    ? theme.tokens.link
-                                    : theme.tokens.accentNonText,
+                                    ? palette.accentLink
+                                    : palette.accent,
                                 theme: theme
                             )
                         }
@@ -206,9 +197,9 @@ struct OverviewPage: View {
                         mode: .overview,
                         theme: theme,
                         rowWidth: rowWidth,
-                        clock: forceStaticPhases ? nil : clock,
+                        forceStaticPhases: forceStaticPhases,
                         staticReduceMotion: motionReduced,
-                        elapsedTickSeconds: 0
+                        elapsedTickSeconds: elapsedTicker.tickDeltaSeconds
                     )
                 }
                 .frame(height: agentGridHeight)

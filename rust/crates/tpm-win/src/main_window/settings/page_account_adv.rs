@@ -80,7 +80,8 @@ pub(super) fn render_account_advanced_section(
             palette,
         );
         let num_w = ((gw - 12.0) * 0.5).clamp(96.0, 128.0);
-        let h1 = draw_edit_field(
+        let lbl_w = ((gw - 16.0) * 0.5).max(num_w);
+        let h1 = crate::main_window::settings::components::draw_edit_field_with_label_w(
             pm,
             texts,
             hits,
@@ -92,6 +93,7 @@ pub(super) fn render_account_advanced_section(
             gx,
             y,
             num_w,
+            lbl_w,
             false,
             false,
             st.field_error(EDIT_ACC_INTERVAL),
@@ -101,7 +103,7 @@ pub(super) fn render_account_advanced_section(
             scale,
             palette,
         );
-        let h2 = draw_edit_field(
+        let h2 = crate::main_window::settings::components::draw_edit_field_with_label_w(
             pm,
             texts,
             hits,
@@ -113,6 +115,7 @@ pub(super) fn render_account_advanced_section(
             gx + num_w + 16.0,
             y,
             num_w,
+            lbl_w,
             false,
             false,
             st.field_error(EDIT_ACC_THRESH),

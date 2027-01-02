@@ -153,12 +153,13 @@ pub fn draw_edit_field_with_label_w(
 ) -> f32 {
     let sx = x + shake_dx_dp;
     if !label.is_empty() {
+        let lw = label_max_w.max(w);
         push_text(
             texts,
-            label,
+            fit_dp(label, lw, 11.0),
             sx,
             y,
-            label_max_w.max(w),
+            lw,
             16.0,
             TextRole::Body,
             11.0,
@@ -473,27 +474,43 @@ pub fn draw_vault_edit_field(
             }
 
             if let Some(kind) = meta.clear_slot_kind.filter(|_| !meta.clear_armed) {
-                let clear_bg = if is_dark {
-                    hex_color(palette.card_elevated, 255)
+                let clear_act = HitAction::SettingsArmClearSecret(kind);
+                let (ht, pt) = crate::main_window::anim::frame_hover_press(&clear_act);
+                let base_bg = if is_dark {
+                    tpm_core::presentation::parse_hex_rgb(palette.card_elevated)
+                        .unwrap_or((42, 46, 56))
                 } else {
-                    hex_color(palette.well_inset, 255)
+                    tpm_core::presentation::parse_hex_rgb(palette.well_inset)
+                        .unwrap_or((234, 238, 245))
                 };
+                let hov_rgb =
+                    tpm_core::presentation::parse_hex_rgb(palette.hover).unwrap_or((229, 231, 235));
+                let prs_rgb = tpm_core::presentation::parse_hex_rgb(palette.pressed)
+                    .unwrap_or((216, 220, 227));
+                let bg_rgb = if pt > 0.05 {
+                    tpm_core::presentation::mix_rgb(base_bg, prs_rgb, pt.min(1.0))
+                } else if ht > 0.01 {
+                    tpm_core::presentation::mix_rgb(base_bg, hov_rgb, ht)
+                } else {
+                    base_bg
+                };
+                let ins = crate::main_window::anim::press_inset_px(pt, scale);
                 fill_rounded_rect(
                     pm,
-                    clear_x * scale,
-                    py * scale,
-                    clear_w * scale,
-                    22.0 * scale,
-                    6.0 * scale,
-                    clear_bg,
+                    clear_x * scale + ins,
+                    py * scale + ins,
+                    (clear_w * scale - ins * 2.0).max(2.0),
+                    (22.0 * scale - ins * 2.0).max(2.0),
+                    (6.0 * scale - ins).max(2.0),
+                    crate::render::canvas::rgb_color(bg_rgb, 255),
                 );
                 stroke_rounded_rect(
                     pm,
-                    clear_x * scale,
-                    py * scale,
-                    clear_w * scale,
-                    22.0 * scale,
-                    6.0 * scale,
+                    clear_x * scale + ins,
+                    py * scale + ins,
+                    (clear_w * scale - ins * 2.0).max(2.0),
+                    (22.0 * scale - ins * 2.0).max(2.0),
+                    (6.0 * scale - ins).max(2.0),
                     1.0,
                     rgba_color(soft.sec_btn_border),
                 );
@@ -513,7 +530,7 @@ pub fn draw_vault_edit_field(
                     y: py,
                     w: clear_w,
                     h: 22.0,
-                    action: HitAction::SettingsArmClearSecret(kind),
+                    action: clear_act,
                     tooltip: None,
                 });
             }

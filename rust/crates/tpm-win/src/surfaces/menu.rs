@@ -5,10 +5,7 @@
 //! keyboard (`Up`/`Down`/`Home`/`End`/`Enter`/`Space`/`Esc`), `Right/Above` & `Left/Below`
 //! anchor alignment, adaptive width `252..=296dp`, and immediate backing release on hide.
 
-use std::time::Instant;
-
-use tpm_core::presentation::{EaseKind, Tween1D};
-
+use super::layered_popup_fade::{LayeredPopupFade, LayeredPopupFadeConfig};
 use super::layered_shadow::{
     pad_px as shadow_pad_px, window_pos_from_content, POPUP_SHADOW_PAD_DP,
 };
@@ -26,22 +23,14 @@ const MENU_FADE_IN_S: f32 = 0.110;
 pub(super) const MENU_FADE_OUT_S: f32 = 0.085;
 pub(super) const MENU_SHIFT_DP: f32 = 4.0;
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct MenuFadeAnim {
-    pub(super) alpha: Tween1D,
-    pub(super) shift_dir_y: i8,
-    pub(super) fading_out: bool,
-}
-
-impl MenuFadeAnim {
-    pub(super) const fn new() -> Self {
-        Self {
-            alpha: Tween1D::new(0.0),
-            shift_dir_y: 1,
-            fading_out: false,
-        }
-    }
-}
+pub(super) const MENU_FADE_CFG: LayeredPopupFadeConfig = LayeredPopupFadeConfig {
+    timer_id: MENU_ANIM_TIMER_ID,
+    tick_ms: MENU_ANIM_TICK_MS,
+    shift_dp: MENU_SHIFT_DP,
+    fade_in_s: MENU_FADE_IN_S,
+    fade_out_s: MENU_FADE_OUT_S,
+    log_tag: "fluent_menu",
+};
 
 pub const VK_RETURN: u16 = 0x0D;
 pub const VK_ESCAPE: u16 = 0x1B;
@@ -129,12 +118,7 @@ pub struct FluentMenuSurface {
     pub(super) visible: bool,
     pub(super) pos: (i32, i32),
     pub(super) scale: f64,
-    pub(super) fade: MenuFadeAnim,
-    pub(super) anim_timer_armed: bool,
-    pub(super) last_anim_tick: Option<Instant>,
-    pub(super) reduce_motion: bool,
-    #[cfg(test)]
-    pub(super) allow_motion_in_test: bool,
+    pub(super) fade: LayeredPopupFade,
     pub(super) items: Vec<MenuEntry>,
     pub(super) selected_idx: Option<usize>,
     pub(super) pressed_idx: Option<usize>,
@@ -176,12 +160,7 @@ impl FluentMenuSurface {
             visible: false,
             pos: (0, 0),
             scale,
-            fade: MenuFadeAnim::new(),
-            anim_timer_armed: false,
-            last_anim_tick: None,
-            reduce_motion: false,
-            #[cfg(test)]
-            allow_motion_in_test: false,
+            fade: LayeredPopupFade::new(MENU_FADE_CFG, 1),
             items: Vec::new(),
             selected_idx: None,
             pressed_idx: None,
@@ -401,33 +380,18 @@ impl FluentMenuSurface {
         self.dpi_w = dp_to_px(self.width_dp, self.scale);
         self.dpi_h = dp_to_px(self.total_height_dp(), self.scale);
         self.pos = compute_menu_pos_rect(rect, (self.dpi_w, self.dpi_h), work_area, align);
-        self.fade.shift_dir_y = if self.pos.1 >= rect.3 { -1 } else { 1 };
-        let instant = self.motion_bypass();
+        let shift_dir = if self.pos.1 >= rect.3 { -1 } else { 1 };
+        let instant = self.fade.motion_bypass();
         let interrupting = self.visible && self.fade.fading_out && !instant;
-        self.fade.fading_out = false;
+        let start_alpha = interrupting.then(|| self.fade.alpha.value().clamp(0.06, 1.0));
+        let (init_alpha, instant) = self.fade.prepare_show(shift_dir, start_alpha);
         self.pressed_idx = None;
         self.pressed_summary = false;
-        let init_alpha = if instant {
-            self.fade.alpha.snap(1.0);
-            255u8
-        } else if interrupting {
-            let live = self.fade.alpha.value().clamp(0.06, 1.0);
-            self.fade.alpha.snap(live);
-            self.fade
-                .alpha
-                .animate_to(1.0, MENU_FADE_IN_S, EaseKind::Enter, false);
-            (live * 255.0).round().clamp(1.0, 255.0) as u8
-        } else {
-            self.fade.alpha.snap(0.06);
-            self.fade
-                .alpha
-                .animate_to(1.0, MENU_FADE_IN_S, EaseKind::Enter, false);
-            16u8
-        };
         self.selected_idx = self.selectable_indices().into_iter().next();
         self.visible = true;
         let pad = shadow_pad_px(POPUP_SHADOW_PAD_DP, self.scale);
-        let (wx, wy) = window_pos_from_content(self.current_shift_pos(), pad);
+        let (wx, wy) =
+            window_pos_from_content(self.fade.current_shift_pos(self.pos, self.scale), pad);
         self.win
             .set_position(wx, wy, self.dpi_w + pad * 2, self.dpi_h + pad * 2);
         if let Err(err) = self.render_with_opacity(state, renderer, init_alpha) {
@@ -438,10 +402,8 @@ impl FluentMenuSurface {
         if activate {
             self.win.focus();
         }
-        if !instant && !self.anim_timer_armed {
-            self.win.set_timer(MENU_ANIM_TIMER_ID, MENU_ANIM_TICK_MS);
-            self.anim_timer_armed = true;
-            self.last_anim_tick = Some(Instant::now());
+        if !instant {
+            self.fade.arm_timer(Some(&self.win), true);
         }
         Ok(())
     }
@@ -496,9 +458,7 @@ impl FluentMenuSurface {
 
     /// Hide menu immediately (`0ms`), kill fade timer, and free backing buffers.
     pub fn hide(&mut self) {
-        self.kill_anim_timer();
-        self.fade.alpha.snap(0.0);
-        self.fade.fading_out = false;
+        self.fade.reset_hidden(Some(&self.win));
         self.selected_idx = None;
         self.pressed_idx = None;
         self.pressed_summary = false;
@@ -514,11 +474,7 @@ impl FluentMenuSurface {
     }
 
     pub fn render(&mut self, state: &ViewState, renderer: &SharedRenderer) -> Result<(), String> {
-        let opacity = if self.fade.alpha.is_active() {
-            (self.fade.alpha.value() * 255.0).round().clamp(1.0, 255.0) as u8
-        } else {
-            255
-        };
+        let opacity = self.fade.active_opacity();
         self.render_with_opacity(state, renderer, opacity)
     }
 
@@ -531,11 +487,7 @@ impl FluentMenuSurface {
         if !self.visible {
             return Ok(());
         }
-        let present_pos = if self.fade.alpha.is_active() {
-            self.current_shift_pos()
-        } else {
-            self.pos
-        };
+        let present_pos = self.fade.present_pos(self.pos, self.scale);
         render_menu_frame_opacity(
             &self.win,
             &mut self.backing,
@@ -555,12 +507,12 @@ impl FluentMenuSurface {
 
     #[cfg(test)]
     pub(crate) fn anim_timer_armed(&self) -> bool {
-        self.anim_timer_armed
+        self.fade.is_timer_armed()
     }
 
     #[cfg(test)]
     pub(crate) fn set_test_allow_motion(&mut self, allow: bool) {
-        self.allow_motion_in_test = allow;
+        self.fade.allow_motion_in_test = allow;
     }
 
     #[cfg(test)]

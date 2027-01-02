@@ -275,11 +275,9 @@ fn check_key_pool_prefix(kind: PlanScopeKind, key: &str) -> Result<(), &'static 
             Err("密钥池不匹配：百炼 Token Plan 不能混用 Coding Plan 的 sk-sp- 密钥")
         }
         PlanScopeKind::MimoToken
-            if lower.starts_with("sk-")
-                || !matches!(
-                    lower.as_str(),
-                    s if s.starts_with("tp-") || s.starts_with("ttp-") || s.starts_with("tpp-")
-                ) =>
+            if !crate::vault::MIMO_PLAN_KEY_PREFIXES
+                .iter()
+                .any(|prefix| lower.starts_with(prefix)) =>
         {
             Err("密钥池不匹配：小米 MiMo 套餐须使用 tp-/ttp-/tpp- 前缀密钥，严禁混用按量 sk- 密钥")
         }

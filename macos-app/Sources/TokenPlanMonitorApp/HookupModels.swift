@@ -28,8 +28,31 @@ struct ResolvedHookupTargetModel: Equatable, Identifiable {
     let baseUrl: String
     let envOverrideUsed: String?
     let supportsRestoreDefault: Bool
+    let savedPref: HookupSavedTargetPref?
 
     var id: String { cliTarget }
+
+    init(
+        cliTarget: String,
+        configPath: String,
+        authProfilesPath: String? = nil,
+        modelsPath: String? = nil,
+        apiMode: String,
+        baseUrl: String,
+        envOverrideUsed: String? = nil,
+        supportsRestoreDefault: Bool,
+        savedPref: HookupSavedTargetPref? = nil
+    ) {
+        self.cliTarget = cliTarget
+        self.configPath = configPath
+        self.authProfilesPath = authProfilesPath
+        self.modelsPath = modelsPath
+        self.apiMode = apiMode
+        self.baseUrl = baseUrl
+        self.envOverrideUsed = envOverrideUsed
+        self.supportsRestoreDefault = supportsRestoreDefault
+        self.savedPref = savedPref
+    }
 }
 
 struct HookupResolvedContextModel: Equatable {
@@ -46,6 +69,30 @@ struct HookupResolvedContextModel: Equatable {
     let defaultModel: String
     let knownAllowlist: [String]
     let resolvedTargets: [ResolvedHookupTargetModel]
+    let savedPrefsPresent: Bool
+
+    init(
+        canonicalScopeSlug: String, keyPoolHint: String, keyPlaceholder: String,
+        vaultSaved: Bool, vaultMaskedSuffix: String?, vaultReadError: String?,
+        vaultErrorZh: String?, prefsWarningZh: String?, bailianCodingEndpoint: String?,
+        quotaRegionHintZh: String?, defaultModel: String, knownAllowlist: [String],
+        resolvedTargets: [ResolvedHookupTargetModel], savedPrefsPresent: Bool = false
+    ) {
+        self.canonicalScopeSlug = canonicalScopeSlug
+        self.keyPoolHint = keyPoolHint
+        self.keyPlaceholder = keyPlaceholder
+        self.vaultSaved = vaultSaved
+        self.vaultMaskedSuffix = vaultMaskedSuffix
+        self.vaultReadError = vaultReadError
+        self.vaultErrorZh = vaultErrorZh
+        self.prefsWarningZh = prefsWarningZh
+        self.bailianCodingEndpoint = bailianCodingEndpoint
+        self.quotaRegionHintZh = quotaRegionHintZh
+        self.defaultModel = defaultModel
+        self.knownAllowlist = knownAllowlist
+        self.resolvedTargets = resolvedTargets
+        self.savedPrefsPresent = savedPrefsPresent
+    }
 }
 
 struct HookupProbeAuthResult: Equatable {
@@ -80,41 +127,6 @@ struct HookupDiffLineModel: Equatable, Identifiable {
     let id: Int
     let kind: Kind
     let text: String
-}
-
-enum HookupConfirmAction: Equatable, Identifiable {
-    case apply
-    case rollback
-    case restoreClaude
-
-    var id: String {
-        switch self {
-        case .apply: return "apply"
-        case .rollback: return "rollback"
-        case .restoreClaude: return "restoreClaude"
-        }
-    }
-}
-
-enum HookupRedactor {
-    static func redactKey(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "****" }
-        if trimmed.contains("•••") || trimmed.hasPrefix("****") {
-            let tail = String(trimmed.suffix(4))
-            return "****\(tail)"
-        }
-        if trimmed.count <= 4 { return "****" }
-        return "****\(trimmed.suffix(4))"
-    }
-
-    static func redactPath(_ path: String, home: URL) -> String {
-        let homePath = home.path
-        if !homePath.isEmpty && path.hasPrefix(homePath) {
-            return "~" + String(path.dropFirst(homePath.count))
-        }
-        return path
-    }
 }
 
 enum HookupTargets {
@@ -278,6 +290,7 @@ enum HookupTargets {
 }
 
 enum HookupGridMetrics {
+    static let threeColumnThreshold: CGFloat = 1040
     static let twoColumnThreshold: CGFloat = 580
     static let cardHeight: CGFloat = 52
     static let cardCornerRadius: CGFloat = 10
@@ -287,7 +300,8 @@ enum HookupGridMetrics {
     static let copyActionFontSize: CGFloat = 10.0
 
     static func columnCount(forWidth width: CGFloat) -> Int {
-        width >= twoColumnThreshold ? 2 : 1
+        if width >= threeColumnThreshold { return 3 }
+        return width >= twoColumnThreshold ? 2 : 1
     }
 }
 
@@ -332,7 +346,8 @@ enum HookupPayloadBuilder {
                 apiMode: (t["api_mode"] as? String) ?? "",
                 baseUrl: (t["base_url"] as? String) ?? "",
                 envOverrideUsed: t["env_override_used"] as? String,
-                supportsRestoreDefault: (t["supports_restore_default"] as? Bool) ?? false
+                supportsRestoreDefault: (t["supports_restore_default"] as? Bool) ?? false,
+                savedPref: HookupSavedTargetPref.parse(t)
             )
         }
         let vaultErr = HookupErrorText.clean(dict["vault_error_zh"] as? String)
@@ -350,7 +365,8 @@ enum HookupPayloadBuilder {
             quotaRegionHintZh: HookupErrorText.clean(dict["quota_region_hint_zh"] as? String),
             defaultModel: (dict["default_model"] as? String) ?? "",
             knownAllowlist: (dict["known_allowlist"] as? [String]) ?? [],
-            resolvedTargets: targets
+            resolvedTargets: targets,
+            savedPrefsPresent: (dict["saved_prefs_present"] as? Bool) ?? false
         )
     }
 
@@ -518,48 +534,6 @@ enum HookupPayloadBuilder {
             }
         }
         return lines
-    }
-
-    static func confirmationSummary(
-        for action: HookupConfirmAction,
-        writableSelectedCount: Int,
-        previewEntries: [[String: Any]],
-        lastAppliedTargets: [String],
-        lastAppliedPaths: [String],
-        resolvedTargets: [String: ResolvedHookupTargetModel],
-        home: URL
-    ) -> (title: String, message: String, confirmLabel: String) {
-        switch action {
-        case .apply:
-            let paths = previewEntries.compactMap { $0["resolved_path"] as? String }
-                .map { HookupRedactor.redactPath($0, home: home) }
-            let joined = paths.isEmpty ? "（未解析目标路径）" : paths.joined(separator: "\n")
-            return (
-                "确认写入 \(writableSelectedCount) 个 CLI 配置",
-                "1. 受影响 CLI 数量：\(writableSelectedCount) 个\n2. 目标路径（已脱敏）：\n\(joined)\n3. 备份策略：写入前自动生成 .bak.<时间戳> 备份（保留最近 5 份）",
-                "确认执行写入"
-            )
-        case .rollback:
-            let countLabel = lastAppliedTargets.isEmpty
-                ? "最近一次写入日志中的全部目标"
-                : "\(lastAppliedTargets.count) 个（\(lastAppliedTargets.joined(separator: "、"))）"
-            let pathsLabel = lastAppliedPaths.isEmpty
-                ? "按回滚日志逐项恢复"
-                : "\n" + lastAppliedPaths.joined(separator: "\n")
-            return (
-                "确认回滚上次批量写入",
-                "1. 受影响 CLI 数量：\(countLabel)\n2. 目标路径（已脱敏）：\(pathsLabel)\n3. 备份策略：保留现有自动备份副本，可再次复核",
-                "确认回滚"
-            )
-        case .restoreClaude:
-            let path = resolvedTargets["claude"]?.configPath ?? "~/.claude/settings.json"
-            let redacted = HookupRedactor.redactPath(path, home: home)
-            return (
-                "确认恢复 Claude Code 默认配置",
-                "1. 受影响 CLI 数量：1 个（Claude Code）\n2. 目标路径（已脱敏）：\(redacted)\n3. 备份策略：恢复前自动备份当前配置",
-                "确认恢复默认"
-            )
-        }
     }
 
     static func previewCommand(_ payload: [String: Any]) -> [String: Any] {

@@ -132,27 +132,40 @@ pub(crate) fn render_overview_tab_with_pulse(
         HitAction::CopyDiagnostics,
         palette,
     );
-    if content_w >= 340.0 {
-        rbx -= 66.0;
-        draw_action_button(
-            pm,
-            texts,
-            hits,
-            rbx,
-            y,
+    let (sort_w, sort_lbl) = if content_w >= 340.0 {
+        (
             58.0,
-            tb_h,
-            scale,
             if ov.sort_by_headroom {
                 "按余量"
             } else {
                 "默认序"
             },
-            ov.sort_by_headroom,
-            HitAction::ToggleOverviewSort,
-            palette,
-        );
-    }
+        )
+    } else {
+        (
+            46.0,
+            if ov.sort_by_headroom {
+                "余量"
+            } else {
+                "默认"
+            },
+        )
+    };
+    rbx -= sort_w + 8.0;
+    draw_action_button(
+        pm,
+        texts,
+        hits,
+        rbx,
+        y,
+        sort_w,
+        tb_h,
+        scale,
+        sort_lbl,
+        ov.sort_by_headroom,
+        HitAction::ToggleOverviewSort,
+        palette,
+    );
     let gap_w = rbx - (origin_x + mode_w);
     if content_w >= crate::state_dashboard::BENTO_MIN_CONTENT_W_DP
         && gap_w >= crate::main_window::bento_overview::DENSITY_SWITCH_W_DP + 16.0

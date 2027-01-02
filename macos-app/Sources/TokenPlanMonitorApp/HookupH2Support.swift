@@ -258,7 +258,7 @@ struct HookupTargetCard: View {
                             )
                     }
                 }
-                Text(target.subtitle)
+                Text(target.displaySubtitle)
                     .font(.system(size: HookupGridMetrics.subtitleFontSize, weight: .regular))
                     .foregroundStyle(secondaryText)
                     .lineLimit(1)

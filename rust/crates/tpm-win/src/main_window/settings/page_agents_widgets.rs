@@ -296,7 +296,7 @@ pub(super) fn draw_active_orca_bots_card(
         };
         let status_w = crate::main_window::settings::components::badge_pill_width(status_lbl);
         let status_x = x + w - 14.0 - status_w;
-        let bot_pill_w = 46.0;
+        let bot_pill_w = 48.0;
         let bot_pill_x = status_x - 6.0 - bot_pill_w;
         let title_w = (bot_pill_x - (x + 36.0) - 6.0).max(40.0);
         push_text(

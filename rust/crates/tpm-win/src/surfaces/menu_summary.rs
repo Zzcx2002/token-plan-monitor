@@ -176,8 +176,9 @@ pub(crate) fn draw_menu_summary_card(
     if idx < 64 {
         *centered_mask |= 1u64 << idx;
     }
+    let pill_w_dp = (pill_w / s - 4.0).max(16.0);
     text_items.push((
-        pill_label.to_string(),
+        crate::main_window::controls::fit_dp(pill_label, pill_w_dp, 10.0),
         pill_x / s,
         (cy + 7.5 * s) / s,
         pill_w / s,
@@ -186,11 +187,12 @@ pub(crate) fn draw_menu_summary_card(
         hex_rgb(pill_fg),
     ));
     let sum_sub = menu_summary_subtitle(state);
+    let sub_w_dp = ((card_w - 20.0 * s) / s).max(20.0);
     text_items.push((
-        sum_sub,
+        crate::main_window::controls::fit_dp(&sum_sub, sub_w_dp, 10.0),
         (pad + 10.0 * s) / s,
         (cy + 45.0 * s) / s,
-        (card_w - 20.0 * s) / s,
+        sub_w_dp,
         TextRole::Body,
         10.0,
         hex_rgb(pal.muted),

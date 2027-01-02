@@ -101,6 +101,22 @@ struct ResolvedTargetDto<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     env_override_used: Option<&'a str>,
     supports_restore_default: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_model: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_api_mode: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_base_url: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_auth_style: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_env_key: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_reasoning_effort: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_subagent_model: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_auto_mode_model: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -126,6 +142,7 @@ struct ResolveContextDto<'a> {
     default_model: &'a str,
     known_allowlist: &'a [String],
     resolved_targets: Vec<ResolvedTargetDto<'a>>,
+    saved_prefs_present: bool,
 }
 
 fn serialize_probe_response(resp: &HookupProbeAuthResponse) -> String {
@@ -146,18 +163,38 @@ fn serialize_probe_response(resp: &HookupProbeAuthResponse) -> String {
 }
 
 fn serialize_context(ctx: &HookupResolveContext) -> String {
+    fn ne(s: &str) -> Option<&str> {
+        (!s.trim().is_empty()).then_some(s)
+    }
     let targets = ctx
         .resolved_targets
         .iter()
-        .map(|t: &ResolvedHookupTarget| ResolvedTargetDto {
-            cli_target: &t.cli_target,
-            config_path: &t.config_path,
-            auth_profiles_path: t.auth_profiles_path.as_deref(),
-            models_path: t.models_path.as_deref(),
-            api_mode: &t.api_mode,
-            base_url: &t.base_url,
-            env_override_used: t.env_override_used.as_deref(),
-            supports_restore_default: t.supports_restore_default,
+        .map(|t: &ResolvedHookupTarget| {
+            let sp = t.saved_pref.as_ref();
+            ResolvedTargetDto {
+                cli_target: &t.cli_target,
+                config_path: &t.config_path,
+                auth_profiles_path: t.auth_profiles_path.as_deref(),
+                models_path: t.models_path.as_deref(),
+                api_mode: &t.api_mode,
+                base_url: &t.base_url,
+                env_override_used: t.env_override_used.as_deref(),
+                supports_restore_default: t.supports_restore_default,
+                saved_model: sp.and_then(|p| ne(&p.model)),
+                saved_api_mode: sp.and_then(|p| ne(&p.api_mode)),
+                saved_base_url: sp.and_then(|p| ne(&p.base_url)),
+                saved_auth_style: sp.and_then(|p| ne(&p.auth_style)),
+                saved_env_key: sp.and_then(|p| ne(&p.env_key)),
+                saved_reasoning_effort: sp.and_then(|p| ne(&p.reasoning_effort)),
+                saved_subagent_model: sp
+                    .and_then(|p| p.extra.get("subagent_model"))
+                    .and_then(Value::as_str)
+                    .and_then(ne),
+                saved_auto_mode_model: sp
+                    .and_then(|p| p.extra.get("auto_mode_model"))
+                    .and_then(Value::as_str)
+                    .and_then(ne),
+            }
         })
         .collect();
     let dto = ResolveContextDto {
@@ -175,6 +212,7 @@ fn serialize_context(ctx: &HookupResolveContext) -> String {
         default_model: &ctx.default_model,
         known_allowlist: &ctx.known_allowlist,
         resolved_targets: targets,
+        saved_prefs_present: ctx.saved_prefs_present,
     };
     serde_json::to_string(&dto)
         .unwrap_or_else(|_| r#"{"ok":false,"error_zh":"序列化 Hookup 上下文失败"}"#.to_string())
@@ -257,7 +295,11 @@ fn handle_resolve_context(rt: &TpmRuntime, payload: &serde_json::Map<String, Val
     }
 }
 
-fn handle_hookup_prefs(rt: &TpmRuntime, payload: &serde_json::Map<String, Value>) -> String {
+fn handle_hookup_prefs(
+    rt: &TpmRuntime,
+    payload: &serde_json::Map<String, Value>,
+    force_write: bool,
+) -> String {
     let mut pf = match load_hookup_prefs_file(&rt.data_dir) {
         Ok(f) => f,
         Err(e) => {
@@ -268,22 +310,47 @@ fn handle_hookup_prefs(rt: &TpmRuntime, payload: &serde_json::Map<String, Value>
     let action = opt_str(payload, "action").unwrap_or_else(|| "get".to_string());
     let has_ep = opt_str(payload, "bailian_coding_endpoint").is_some();
     let has_pref = payload.get("pref").is_some_and(Value::is_object);
-    let is_write = action.eq_ignore_ascii_case("set") || has_ep || has_pref;
+    let has_targets = payload.get("targets").is_some_and(Value::is_array);
+    let is_write =
+        force_write || action.eq_ignore_ascii_case("set") || has_ep || has_pref || has_targets;
+    let mut saved_count = 0usize;
     if is_write {
         if let Some(ep) = opt_str(payload, "bailian_coding_endpoint") {
             if let Err(e) = write_bailian_coding_endpoint_pref(&mut pf, &ep) {
                 return err_json_kind(classify_core_error_kind(&e), &e.to_user_zh(), None, None);
             }
         }
-        if let Some(pref_val) = payload.get("pref") {
-            let Some(cli) = opt_str(payload, "cli_target") else {
+        let entries: Vec<serde_json::Map<String, Value>> =
+            if let Some(arr) = payload.get("targets").and_then(Value::as_array) {
+                arr.iter().filter_map(|v| v.as_object().cloned()).collect()
+            } else if has_pref {
+                vec![payload.clone()]
+            } else {
+                Vec::new()
+            };
+        for item in &entries {
+            let owned_pref: Value;
+            let pref_val = match item.get("pref") {
+                Some(v) => v,
+                None => {
+                    owned_pref = Value::Object(item.clone());
+                    &owned_pref
+                }
+            };
+            let Some(cli) = opt_str(item, "cli_target") else {
                 return err_json_kind("validation_error", "缺少 cli_target", None, None);
             };
-            let Some(prov) = opt_str(payload, "provider") else {
+            let Some(prov) = opt_str(item, "provider").or_else(|| opt_str(payload, "provider"))
+            else {
                 return err_json_kind("validation_error", "缺少 provider", None, None);
             };
-            let scope_raw = opt_str(payload, "plan_scope").unwrap_or_default();
-            let is_team = payload.get("is_team").and_then(Value::as_bool);
+            let scope_raw = opt_str(item, "plan_scope")
+                .or_else(|| opt_str(payload, "plan_scope"))
+                .unwrap_or_default();
+            let is_team = item
+                .get("is_team")
+                .or_else(|| payload.get("is_team"))
+                .and_then(Value::as_bool);
             let kind = match resolve_plan_scope_kind(&prov, &scope_raw, is_team) {
                 Ok(k) => k,
                 Err(e) => {
@@ -306,25 +373,30 @@ fn handle_hookup_prefs(rt: &TpmRuntime, payload: &serde_json::Map<String, Value>
                     );
                 }
             };
-            let region = opt_str(payload, "region").unwrap_or_else(|| {
-                if kind == tpm_core::hookup::matrix::PlanScopeKind::BailianCoding {
-                    read_bailian_coding_endpoint_pref(&pf).to_string()
-                } else {
-                    String::new()
-                }
-            });
+            let region = opt_str(item, "region")
+                .or_else(|| opt_str(payload, "region"))
+                .unwrap_or_else(|| {
+                    if kind == tpm_core::hookup::matrix::PlanScopeKind::BailianCoding {
+                        read_bailian_coding_endpoint_pref(&pf).to_string()
+                    } else {
+                        String::new()
+                    }
+                });
             if let Err(e) = write_scoped_hookup_pref(&mut pf, &cli, &prov, kind, &region, &pref) {
                 return err_json_kind(classify_core_error_kind(&e), &e.to_user_zh(), None, None);
             }
+            saved_count += 1;
         }
         if let Err(e) = save_hookup_prefs_file(&rt.data_dir, &pf) {
             let msg = format!("保存 hookup_prefs.json 失败：{}", e.to_user_zh());
             return err_json_kind(classify_core_error_kind(&e), &msg, None, Some(&msg));
         }
+        rt.invalidate_meta_cache();
     }
     let ep = read_bailian_coding_endpoint_pref(&pf);
     json!({
         "ok": true,
+        "saved_count": saved_count,
         "bailian_coding_endpoint": ep,
         "quota_region_hint_zh": BAILIAN_CODING_QUOTA_BEIJING_ONLY_HINT,
     })
@@ -339,7 +411,11 @@ pub(crate) fn handle_hookup_h1_cmd(
     match cmd {
         "hookup_probe_auth" => Some(handle_probe_auth(rt, payload)),
         "hookup_resolve_context" => Some(handle_resolve_context(rt, payload)),
-        "hookup_prefs" => Some(handle_hookup_prefs(rt, payload)),
+        "hookup_prefs" => Some(handle_hookup_prefs(rt, payload, false)),
+        "hookup_save_prefs" => Some(handle_hookup_prefs(rt, payload, true)),
+        "hookup_fetch_catalog" => Some(crate::dispatch_hookup_catalog::handle_fetch_catalog(
+            rt, payload,
+        )),
         _ => None,
     }
 }

@@ -1,220 +1,5 @@
 import Foundation
 
-struct TokenTotals: Codable, Equatable, Hashable {
-    let input: Int
-    let output: Int
-    let cacheRead: Int
-
-    enum CodingKeys: String, CodingKey {
-        case input
-        case output
-        case cacheRead = "cache_read"
-    }
-
-    var total: Int { input + output + cacheRead }
-
-    static let zero = TokenTotals(input: 0, output: 0, cacheRead: 0)
-}
-
-struct SparklineModelSlice: Codable, Equatable, Hashable {
-    let modelKey: String
-    let tokens: Int
-}
-
-struct HistoryPoint: Codable, Equatable, Identifiable {
-    let label: String
-    let input: Int
-    let output: Int
-    let cacheRead: Int
-    var byModel: [SparklineModelSlice] = []
-
-    var id: String { label }
-
-    enum CodingKeys: String, CodingKey {
-        case label
-        case input
-        case output
-        case cacheRead = "cache_read"
-    }
-
-    init(
-        label: String,
-        input: Int,
-        output: Int,
-        cacheRead: Int,
-        byModel: [SparklineModelSlice] = []
-    ) {
-        self.label = label
-        self.input = input
-        self.output = output
-        self.cacheRead = cacheRead
-        self.byModel = byModel
-    }
-
-    var total: Int { input + output + cacheRead }
-}
-
-struct ModelShare: Codable, Equatable, Identifiable {
-    let name: String
-    let share: Double
-    let tokens: Int
-
-    var id: String { name }
-}
-
-struct QuotaWindowModel: Decodable, Equatable, Identifiable {
-    let id: String
-    let label: String
-    let remainingPercent: Double
-    let usedPercent: Double
-    let resetLabel: String
-    let resetPending: Bool
-    let tone: String
-    let risk: String
-    let thresholdPercent: Double
-    let quota: Double?
-    let used: Double?
-    let burnRatePctPerHour: Double?
-    let etaSeconds: UInt64?
-    let timeProgress: Double?
-
-    enum CodingKeys: String, CodingKey {
-        case id, label, tone, risk, quota, used
-        case remainingPercent = "remaining_percent"
-        case usedPercent = "used_percent"
-        case resetLabel = "reset_label"
-        case resetPending = "reset_pending"
-        case thresholdPercent = "threshold_percent"
-        case burnRatePctPerHour = "burn_rate_pct_per_hour"
-        case etaSeconds = "eta_seconds"
-        case timeProgress = "time_progress"
-    }
-
-    init(
-        id: String,
-        label: String,
-        remainingPercent: Double,
-        usedPercent: Double,
-        resetLabel: String,
-        resetPending: Bool,
-        tone: String,
-        risk: String,
-        thresholdPercent: Double,
-        quota: Double? = nil,
-        used: Double? = nil,
-        burnRatePctPerHour: Double? = nil,
-        etaSeconds: UInt64? = nil,
-        timeProgress: Double? = nil
-    ) {
-        self.id = id
-        self.label = label
-        self.remainingPercent = remainingPercent
-        self.usedPercent = usedPercent
-        self.resetLabel = resetLabel
-        self.resetPending = resetPending
-        self.tone = tone
-        self.risk = risk
-        self.thresholdPercent = thresholdPercent
-        self.quota = quota
-        self.used = used
-        self.burnRatePctPerHour = burnRatePctPerHour
-        self.etaSeconds = etaSeconds
-        self.timeProgress = timeProgress
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let label = try c.decodeIfPresent(String.self, forKey: .label) ?? "窗口"
-        id = try c.decodeIfPresent(String.self, forKey: .id) ?? label
-        self.label = label
-        let usedPct = try c.decodeIfPresent(Double.self, forKey: .usedPercent) ?? 0
-        usedPercent = usedPct
-        remainingPercent = try c.decodeIfPresent(Double.self, forKey: .remainingPercent)
-            ?? max(0, 100 - usedPct)
-        let reset = try c.decodeIfPresent(String.self, forKey: .resetLabel) ?? ""
-        resetLabel = reset
-        resetPending = try c.decodeIfPresent(Bool.self, forKey: .resetPending)
-            ?? reset.contains("待确认")
-        tone = try c.decodeIfPresent(String.self, forKey: .tone) ?? "ok"
-        risk = try c.decodeIfPresent(String.self, forKey: .risk) ?? "ok"
-        thresholdPercent = try c.decodeIfPresent(Double.self, forKey: .thresholdPercent) ?? 10
-        quota = try c.decodeIfPresent(Double.self, forKey: .quota)
-        used = try c.decodeIfPresent(Double.self, forKey: .used)
-        burnRatePctPerHour = try c.decodeIfPresent(Double.self, forKey: .burnRatePctPerHour)
-        etaSeconds = try c.decodeIfPresent(UInt64.self, forKey: .etaSeconds)
-        timeProgress = try c.decodeIfPresent(Double.self, forKey: .timeProgress)
-    }
-}
-
-struct AccountSnapshot: Decodable, Equatable, Identifiable {
-    let id: String
-    let name: String
-    let brandId: String
-    let provider: String
-    let windows: [QuotaWindowModel]
-    let lastError: String?
-    let isStale: Bool
-    let staleHint: String?
-    let updatedHint: String?
-    let vaultSaved: Bool
-    let vaultMaskedSuffix: String?
-    let vaultAkMaskedSuffix: String?
-    let vaultErrorZh: String?
-    let planName: String?
-    let planTier: String?
-    let planTierSource: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id, name, brandId = "brand_id", provider, windows, lastError = "last_error"
-        case isStale = "is_stale"
-        case staleHint = "stale_hint"
-        case updatedHint = "updated_hint"
-        case vaultSaved = "vault_saved"
-        case vaultMaskedSuffix = "vault_masked_suffix"
-        case vaultAkMaskedSuffix = "vault_ak_masked_suffix"
-        case vaultErrorZh = "vault_error_zh"
-        case planName = "plan_name"
-        case planTier = "plan_tier"
-        case planTierSource = "plan_tier_source"
-    }
-
-    init(
-        id: String,
-        name: String,
-        brandId: String,
-        provider: String,
-        windows: [QuotaWindowModel],
-        lastError: String? = nil,
-        isStale: Bool = false,
-        staleHint: String? = nil,
-        updatedHint: String? = nil,
-        vaultSaved: Bool = false,
-        vaultMaskedSuffix: String? = nil,
-        vaultAkMaskedSuffix: String? = nil,
-        vaultErrorZh: String? = nil,
-        planName: String? = nil,
-        planTier: String? = nil,
-        planTierSource: String? = nil
-    ) {
-        self.id = id
-        self.name = name
-        self.brandId = brandId
-        self.provider = provider
-        self.windows = windows
-        self.lastError = lastError
-        self.isStale = isStale
-        self.staleHint = staleHint
-        self.updatedHint = updatedHint
-        self.vaultSaved = vaultSaved
-        self.vaultMaskedSuffix = vaultMaskedSuffix
-        self.vaultAkMaskedSuffix = vaultAkMaskedSuffix
-        self.vaultErrorZh = vaultErrorZh
-        self.planName = planName
-        self.planTier = planTier
-        self.planTierSource = planTierSource
-    }
-}
-
 struct MeteredAccountDetailModel: Equatable, Identifiable {
     let name: String
     let brandId: String
@@ -261,8 +46,10 @@ struct DashboardSnapshot: Decodable, Equatable {
     let quotaTotal: Double
     let tokens: TokenTotals
     let history: [HistoryPoint]
-    let agents: [AgentModel]
-    let models: [ModelShare]
+    var agents: [AgentModel]
+    var models: [ModelShare]
+    var meteredModels: [ModelShare] = []
+    var todayCacheHitRatePct: Double? = nil
     var accounts: [AccountSnapshot]
     var agentGroups: [AgentGroupModel]
     var staleHint: String?
@@ -284,6 +71,7 @@ struct DashboardSnapshot: Decodable, Equatable {
     var tokenModelRows: [TokenModelRowModel]
     var tokenModelsByRange: [[TokenModelRowModel]]
     var widgetVisible: Bool
+    var widgetConfig: WidgetConfigModel
     var widgetRawData: Data?
     var revision: UInt64
     var vaultErrorZh: String?
@@ -344,6 +132,7 @@ struct DashboardSnapshot: Decodable, Equatable {
         tokenModelRows = []
         tokenModelsByRange = []
         widgetVisible = true
+        widgetConfig = .default
         widgetRawData = nil
         revision = 0
         vaultErrorZh = try c.decodeIfPresent(String.self, forKey: .vaultErrorZh)
@@ -361,6 +150,8 @@ struct DashboardSnapshot: Decodable, Equatable {
         history: [HistoryPoint],
         agents: [AgentModel],
         models: [ModelShare],
+        meteredModels: [ModelShare] = [],
+        todayCacheHitRatePct: Double? = nil,
         accounts: [AccountSnapshot] = [],
         agentGroups: [AgentGroupModel] = [],
         staleHint: String? = nil,
@@ -382,6 +173,7 @@ struct DashboardSnapshot: Decodable, Equatable {
         tokenModelRows: [TokenModelRowModel] = [],
         tokenModelsByRange: [[TokenModelRowModel]] = [],
         widgetVisible: Bool = true,
+        widgetConfig: WidgetConfigModel? = nil,
         widgetRawData: Data? = nil,
         revision: UInt64 = 0,
         vaultErrorZh: String? = nil,
@@ -397,6 +189,8 @@ struct DashboardSnapshot: Decodable, Equatable {
         self.history = history
         self.agents = agents
         self.models = models
+        self.meteredModels = meteredModels
+        self.todayCacheHitRatePct = todayCacheHitRatePct
         self.accounts = accounts
         self.agentGroups = agentGroups
         self.staleHint = staleHint
@@ -417,7 +211,11 @@ struct DashboardSnapshot: Decodable, Equatable {
         self.appearanceReduceMotionInApp = appearanceReduceMotionInApp
         self.tokenModelRows = tokenModelRows
         self.tokenModelsByRange = tokenModelsByRange
-        self.widgetVisible = widgetVisible
+        let resolvedWidget = widgetConfig ?? WidgetConfigModel(
+            visible: widgetVisible, layout: .bar, x: nil, y: nil, width: nil, height: nil
+        )
+        self.widgetVisible = resolvedWidget.visible
+        self.widgetConfig = resolvedWidget
         self.widgetRawData = widgetRawData
         self.revision = revision
         self.vaultErrorZh = vaultErrorZh

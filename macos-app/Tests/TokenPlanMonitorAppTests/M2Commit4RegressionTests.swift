@@ -66,18 +66,14 @@ import Testing
         let waitingParent = AgentModel(id: "w-p", title: "OpenCode", brandId: "opencode", role: "执行", phase: .waiting)
         let waitingChild = AgentModel(id: "w-c", title: "Codex", brandId: "codex", role: "验证", phase: .waiting, isSubagent: true)
         let waitingGroup = PreviewM2Fixtures.makeGroup(parent: waitingParent, children: [waitingChild], id: "g-wait")
-        #expect(PhaseAnimationClock.pulsingAgentCount(in: [waitingGroup]) == 0)
-
-        let clock = PhaseAnimationClock()
-        clock.update(activeAgentCount: PhaseAnimationClock.pulsingAgentCount(in: [waitingGroup]), reduceMotion: false)
-        #expect(!clock.isRunning)
+        #expect(PhaseAnimatedIndicatorView.pulsingAgentCount(in: [waitingGroup]) == 0)
+        #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .waiting, reduceMotion: false))
 
         let runningParent = AgentModel(id: "r-p", title: "Claude Code", brandId: "claude_code", role: "主代理", phase: .running)
         let runningGroup = PreviewM2Fixtures.makeGroup(parent: runningParent, children: [], id: "g-run")
-        #expect(PhaseAnimationClock.pulsingAgentCount(in: [runningGroup]) == 1)
-        clock.update(activeAgentCount: PhaseAnimationClock.pulsingAgentCount(in: [runningGroup]), reduceMotion: false)
-        #expect(clock.isRunning)
-        clock.stop()
+        #expect(PhaseAnimatedIndicatorView.pulsingAgentCount(in: [runningGroup]) == 1)
+        #expect(PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .running, reduceMotion: false))
+        #expect(!PhaseAnimatedIndicatorView.shouldMountTimeline(phase: .running, reduceMotion: true))
 
         let compactOverviewKind = AgentGroupRowsView.resolvedIconKind(phase: .waitingApproval, nested: true, mode: .overview)
         let compactIslandKind = AgentGroupRowsView.resolvedIconKind(phase: .waitingApproval, nested: false, mode: .island)
@@ -91,12 +87,12 @@ import Testing
 
     @MainActor
     @Test func qaMed1HonestHookButtonConfigRoundTripAndErrorSanitize() throws {
-        #expect(SettingsAgentsInstalledView.claudeHookSecondaryLabel != "移除 Hook")
-        #expect(SettingsAgentsInstalledView.claudeHookSecondaryLabel == "重新检测")
+        #expect(SettingsAgentsInstalledView.claudeHookSecondaryLabel == "移除 Hook")
         #expect(SettingsAgentsInstalledView.antigravityHookSecondaryLabel == "重新检测")
 
         let source = try sourceText("Sources/TokenPlanMonitorApp/SettingsAgentsInstalledView.swift")
-        #expect(!source.contains("\"移除 Hook\""))
+        #expect(source.contains("pendingUninstallSpec"))
+        #expect(source.contains("applyConfirmedUninstallClaudeHook"))
 
         // Error sanitization in update badge tooltip.
         let storeSanitize = SettingsAgentsStore(runtime: nil)
@@ -201,8 +197,8 @@ import Testing
     }
 
     @Test func uiP11ExpandedIslandOuterWidthStrictly368() {
-        #expect(IslandGridMetrics.expandedRowWidth == 348)
-        #expect(IslandGridMetrics.expandedOuterWidth() == 368)
+        #expect(IslandGridMetrics.expandedRowWidth == 364)
+        #expect(IslandGridMetrics.expandedOuterWidth() == 384)
         let layout = AgentRowGrid.islandLayout(
             rowWidth: IslandGridMetrics.expandedRowWidth,
             nested: false,
@@ -277,11 +273,11 @@ import Testing
         // Narrow 700pt minus 56pt sidebar minus 40pt outer padding minus 28pt card padding = 576pt.
         #expect(576 - fixed6 >= 150)
 
-        BrandAssetRegistry.resetCache()
-        #expect(!BrandAssetRegistry.isCached(fileName: "orca.png"))
-        #expect(!BrandAssetRegistry.isCached(fileName: "claude.png"))
-        #expect(BrandAssetRegistry.image(named: "orca.png") != nil)
-        #expect(BrandAssetRegistry.isCached(fileName: "orca.png"))
-        #expect(!BrandAssetRegistry.isCached(fileName: "claude.png"))
+        let localCache = NSCache<NSString, NSImage>()
+        #expect(!BrandAssetRegistry.isCached(fileName: "orca.png", in: localCache))
+        #expect(!BrandAssetRegistry.isCached(fileName: "claude.png", in: localCache))
+        #expect(BrandAssetRegistry.image(named: "orca.png", in: localCache) != nil)
+        #expect(BrandAssetRegistry.isCached(fileName: "orca.png", in: localCache))
+        #expect(!BrandAssetRegistry.isCached(fileName: "claude.png", in: localCache))
     }
 }

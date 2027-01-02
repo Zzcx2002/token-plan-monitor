@@ -17,7 +17,8 @@ use crate::main_window::sidebar_layout::{
 };
 use crate::render::app_icon::{draw_app_icon_dp, AppIconStatus};
 use crate::render::canvas::{
-    arc_path, fill_circle, fill_rounded_rect, hex_color, rgb_color, stroke_rounded_rect,
+    arc_path, draw_status_diamond, draw_status_ring, fill_circle, fill_rounded_rect, hex_color,
+    rgb_color, stroke_rounded_rect,
 };
 use crate::render::icons::{
     draw_refresh_icon, draw_sidebar_toggle_icon, draw_theme_icon, ThemeIconKind,
@@ -158,13 +159,32 @@ fn draw_footer_controls(
     } else {
         (rr[0] + rr[2] - 6.0, rr[1] + 6.0, 2.5)
     };
-    fill_circle(
-        pm,
-        dx * scale,
-        dy * scale,
-        dr * scale,
-        hex_color(dot_hex, 255),
-    );
+    if state.is_refreshing {
+        draw_status_ring(
+            pm,
+            dx * scale,
+            dy * scale,
+            dr * scale,
+            1.4 * scale,
+            hex_color(dot_hex, 255),
+        );
+    } else if has_err {
+        draw_status_diamond(
+            pm,
+            dx * scale,
+            dy * scale,
+            (dr + 0.5) * scale,
+            hex_color(dot_hex, 255),
+        );
+    } else {
+        fill_circle(
+            pm,
+            dx * scale,
+            dy * scale,
+            dr * scale,
+            hex_color(dot_hex, 255),
+        );
+    }
     if sidebar.show_spinner() {
         if let Some(p) = arc_path(
             rcx * scale,
@@ -213,14 +233,17 @@ fn draw_footer_controls(
             tok.text_hex,
         );
     }
-    let ref_tip = exp.then(|| {
-        let st = if has_err {
-            "存在异常状态"
+    let ref_tip = Some(vec![
+        format!("上次更新：{}", state.updated_label),
+        if state.is_refreshing {
+            "正在刷新配额数据"
+        } else if has_err {
+            "存在异常状态（点击立即重试）"
         } else {
-            "运行正常"
-        };
-        vec![format!("上次更新：{}", state.updated_label), st.to_string()]
-    });
+            "运行正常（点击立即刷新）"
+        }
+        .to_string(),
+    ]);
     push_hit(hits, rr, HitAction::RefreshNow, ref_tip);
 
     let tr = footer_theme_rect(layout);
@@ -512,24 +535,29 @@ pub(crate) fn draw_sidebar(
                 );
             }
             if tab == MainTab::Settings && proxy_err {
-                fill_circle(
+                draw_status_diamond(
                     pm,
                     (ir[0] + ir[2] - 12.0) * scale,
                     icy * scale,
-                    3.5 * scale,
+                    4.0 * scale,
                     hex_color(pal.error, 255),
                 );
             }
         } else if tab == MainTab::Settings && proxy_err {
-            fill_circle(
+            draw_status_diamond(
                 pm,
                 (ir[0] + ir[2] - 6.0) * scale,
                 (ir[1] + 6.0) * scale,
-                3.0 * scale,
+                3.5 * scale,
                 hex_color(pal.error, 255),
             );
         }
-        push_hit(hits, ir, HitAction::SwitchTab(tab), None);
+        let nav_tip = if tab == MainTab::Settings && proxy_err {
+            Some(vec!["设置 · 本地代理存在异常，点击查看详情".to_string()])
+        } else {
+            None
+        };
+        push_hit(hits, ir, HitAction::SwitchTab(tab), nav_tip);
     }
 
     draw_footer_controls(

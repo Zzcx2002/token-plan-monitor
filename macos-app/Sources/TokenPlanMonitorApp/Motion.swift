@@ -179,10 +179,6 @@ enum PhaseIconSpec {
         case (.completed, .standardDark): return RGBA(hex: "#34D399")
         case (.completed, .hcLight): return RGBA(hex: "#116329")
         case (.completed, .hcDark): return RGBA(hex: "#4ADE80")
-        case (.error, .standardLight): return RGBA(hex: "#DC2626")
-        case (.error, .standardDark): return RGBA(hex: "#F87171")
-        case (.error, .hcLight): return RGBA(hex: "#B91C1C")
-        case (.error, .hcDark): return RGBA(hex: "#FF8A8A")
         case (.idle, .standardLight): return RGBA(hex: "#646975")
         case (.idle, .standardDark): return RGBA(hex: "#8E96A6")
         case (.idle, .hcLight): return RGBA(hex: "#353840")
@@ -269,69 +265,6 @@ enum PhaseIconSpec {
     }
 }
 
-/// Event-driven clock: runs only when at least one agent is active AND Reduce Motion is off.
-@MainActor
-final class PhaseAnimationClock: ObservableObject {
-    @Published private(set) var now: TimeInterval = 0
-    @Published private(set) var tickCount: Int = 0
-    private var timer: Timer?
-    private(set) var activeAgentCount: Int = 0
-    private(set) var reduceMotion: Bool = false
-
-    var isRunning: Bool { timer != nil }
-
-    static func pulsingAgentCount(in groups: [AgentGroupModel]) -> Int {
-        groups.reduce(0) { partial, group in
-            let parentPulsing = group.parent?.phase.isPulsing == true ? 1 : 0
-            let childPulsing = group.subagents.filter { $0.phase.isPulsing }.count
-            return partial + parentPulsing + childPulsing
-        }
-    }
-
-    func update(activeAgentCount: Int, reduceMotion: Bool) {
-        self.activeAgentCount = max(0, activeAgentCount)
-        self.reduceMotion = reduceMotion
-        if self.activeAgentCount > 0 && !reduceMotion {
-            start()
-        } else {
-            stop()
-        }
-    }
-
-    private func start() {
-        guard timer == nil else { return }
-        let scheduled = Timer(timeInterval: MotionMetrics.phaseTimerInterval, repeats: true) {
-            [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.advance()
-            }
-        }
-        RunLoop.main.add(scheduled, forMode: .common)
-        timer = scheduled
-    }
-
-    func stop() {
-        timer?.invalidate()
-        timer = nil
-    }
-
-    func advance(by delta: TimeInterval = MotionMetrics.phaseTimerInterval) {
-        guard !reduceMotion, activeAgentCount > 0 else { return }
-        now += delta
-        tickCount += 1
-    }
-
-    func phaseU(for kind: PhaseIconKind) -> CGFloat {
-        if reduceMotion || activeAgentCount == 0 {
-            return PhaseIconSpec.snapU(for: kind)
-        }
-        return PhaseIconSpec.normalizedPhase(now, kind: kind)
-    }
-
-    deinit {
-        timer?.invalidate()
-    }
-}
 /// Observes macOS accessibility display option changes (`P3-6`).
 /// Posting `NSWorkspace.accessibilityDisplayOptionsDidChangeNotification` refreshes
 /// `reduceMotion` immediately so active timers can stop or resume without re-appearance.

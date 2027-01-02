@@ -147,8 +147,8 @@ import Testing
         #expect(BentoLayoutMetrics.planGridColumns(contentWidth: 700, planCount: 4) == 2)
         #expect(BentoLayoutMetrics.planGridColumns(contentWidth: 699, planCount: 4) == 1)
         #expect(BentoLayoutMetrics.usesCollapsedRail(contentWidth: 699))
-        #expect(BentoLayoutMetrics.attributionColumnCount(contentWidth: 780) == 9)
-        #expect(BentoLayoutMetrics.attributionColumnCount(contentWidth: 779) == 6)
+        #expect(BentoLayoutMetrics.attributionColumnCount(contentWidth: 800) == 9)
+        #expect(BentoLayoutMetrics.attributionColumnCount(contentWidth: 799) == 6)
         #expect(BentoLayoutMetrics.attributionColumnCount(contentWidth: 700) == 6)
         #expect(SettingsWindowMetrics.contentColumnMaxWidth == 880)
     }

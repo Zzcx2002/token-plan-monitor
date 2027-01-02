@@ -447,94 +447,96 @@ pub(crate) fn render_bento_hero(
         palette.muted,
     );
 
-    // 3-node nearest-reset countdown timeline (replaces duplicate mini bars).
-    let (tl_y, tl_x0, tl_w) = (ly + 126.0, lx + 12.0, (col_w - 24.0).max(60.0));
-    fill_rounded_rect(
-        pm,
-        tl_x0 * scale,
-        tl_y * scale,
-        tl_w * scale,
-        2.0 * scale,
-        scale,
-        hex_color(palette.seam, 255),
-    );
-    let mut nodes: Vec<(i64, usize, f64, &'static str, String)> = state
-        .accounts
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, acc)| {
-            let (_, w, rem) = lowest_window_for_account(acc)?;
-            let secs = reset_countdown_secs(&w.reset_label).unwrap_or(i64::MAX);
-            let tone_hex = pulse_account_tone_hex(is_dark, pid, acc, palette);
-            let rst = w.reset_label.trim();
-            let rst = if rst.is_empty() || rst == "—" {
-                "待定"
+    // 3-node nearest-reset countdown timeline (hidden when no accounts exist, `HIG-44`).
+    if !state.accounts.is_empty() {
+        let (tl_y, tl_x0, tl_w) = (ly + 126.0, lx + 12.0, (col_w - 24.0).max(60.0));
+        fill_rounded_rect(
+            pm,
+            tl_x0 * scale,
+            tl_y * scale,
+            tl_w * scale,
+            2.0 * scale,
+            scale,
+            hex_color(palette.seam, 255),
+        );
+        let mut nodes: Vec<(i64, usize, f64, &'static str, String)> = state
+            .accounts
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, acc)| {
+                let (_, w, rem) = lowest_window_for_account(acc)?;
+                let secs = reset_countdown_secs(&w.reset_label).unwrap_or(i64::MAX);
+                let tone_hex = pulse_account_tone_hex(is_dark, pid, acc, palette);
+                let rst = w.reset_label.trim();
+                let rst = if rst.is_empty() || rst == "—" {
+                    "待定"
+                } else {
+                    rst
+                };
+                Some((secs, idx, rem, tone_hex, rst.to_string()))
+            })
+            .collect();
+        nodes.sort_by_key(|n| (n.0, n.1));
+        nodes.truncate(3);
+        let slot_w = tl_w / nodes.len().max(1) as f32;
+        for (ni, &(_, idx, rem, tone_hex, ref rst)) in nodes.iter().enumerate() {
+            let acc = &state.accounts[idx];
+            let nx = tl_x0 + (ni as f32 + 0.5) * slot_w;
+            fill_circle(
+                pm,
+                nx * scale,
+                (tl_y + 1.0) * scale,
+                6.0 * scale,
+                hex_color(palette.card, 255),
+            );
+            fill_circle(
+                pm,
+                nx * scale,
+                (tl_y + 1.0) * scale,
+                4.5 * scale,
+                hex_color(tone_hex, 255),
+            );
+            let lbl_w = slot_w.max(54.0);
+            let lbl_dp = if nodes.len() >= 3 && slot_w < 140.0 {
+                10.0
             } else {
-                rst
+                11.0
             };
-            Some((secs, idx, rem, tone_hex, rst.to_string()))
-        })
-        .collect();
-    nodes.sort_by_key(|n| (n.0, n.1));
-    nodes.truncate(3);
-    let slot_w = tl_w / nodes.len().max(1) as f32;
-    for (ni, &(_, idx, rem, tone_hex, ref rst)) in nodes.iter().enumerate() {
-        let acc = &state.accounts[idx];
-        let nx = tl_x0 + (ni as f32 + 0.5) * slot_w;
-        fill_circle(
-            pm,
-            nx * scale,
-            (tl_y + 1.0) * scale,
-            6.0 * scale,
-            hex_color(palette.card, 255),
-        );
-        fill_circle(
-            pm,
-            nx * scale,
-            (tl_y + 1.0) * scale,
-            4.5 * scale,
-            hex_color(tone_hex, 255),
-        );
-        let lbl_w = slot_w.max(54.0);
-        let lbl_dp = if nodes.len() >= 3 && slot_w < 140.0 {
-            10.0
-        } else {
-            11.0
-        };
-        let (lx_n, mw) = (nx - lbl_w * 0.5, lbl_w - 2.0);
-        push_text_centered(
-            texts,
-            fit_dp(&acc.name, mw, lbl_dp),
-            lx_n,
-            tl_y + 9.0,
-            lbl_w,
-            15.0,
-            TextRole::BodyMedium,
-            lbl_dp,
-            palette.text_secondary,
-        );
-        push_text_centered(
-            texts,
-            fit_dp(&format!("{rst} · {rem:.0}%"), mw, lbl_dp),
-            lx_n,
-            tl_y + 24.0,
-            lbl_w,
-            15.0,
-            TextRole::BodyMedium,
-            lbl_dp,
-            palette.muted,
-        );
-        hits.push(HitRegion {
-            x: lx_n,
-            y: tl_y - 10.0,
-            w: lbl_w,
-            h: 48.0,
-            action: HitAction::DrillDownPlanHistory(acc.id.clone()),
-            tooltip: Some(vec![
-                format!("{} · 最低剩余 {rem:.0}%", acc.name),
-                format!("重置：{rst} · 点击查看用量历史"),
-            ]),
-        });
+            let (lx_n, mw) = (nx - lbl_w * 0.5, lbl_w - 2.0);
+            push_text_centered(
+                texts,
+                fit_dp(&acc.name, mw, lbl_dp),
+                lx_n,
+                tl_y + 9.0,
+                lbl_w,
+                15.0,
+                TextRole::BodyMedium,
+                lbl_dp,
+                palette.text_secondary,
+            );
+            push_text_centered(
+                texts,
+                fit_dp(&format!("{rst} · {rem:.0}%"), mw, lbl_dp),
+                lx_n,
+                tl_y + 24.0,
+                lbl_w,
+                15.0,
+                TextRole::BodyMedium,
+                lbl_dp,
+                palette.muted,
+            );
+            hits.push(HitRegion {
+                x: lx_n,
+                y: tl_y - 10.0,
+                w: lbl_w,
+                h: 48.0,
+                action: HitAction::DrillDownPlanHistory(acc.id.clone()),
+                tooltip: Some(vec![
+                    format!("{} · 最低剩余 {rem:.0}%", acc.name),
+                    format!("重置：{rst} · 点击查看用量历史"),
+                ]),
+            });
+        }
     }
 
     render_bento_hero_right(

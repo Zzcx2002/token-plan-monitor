@@ -238,7 +238,8 @@ impl DshWatcherState {
             return (self.cached_sessions.values().cloned().collect(), Vec::new());
         };
         let mut events = Vec::new();
-        let mut live_ids = Vec::new();
+        let mut live_ids = std::collections::HashSet::new();
+        let mut live_paths = std::collections::HashSet::new();
         for entry in entries.flatten() {
             let fname = entry.file_name().to_string_lossy().to_string();
             // Strictly accept plain `session-*.json` only; defer `.zstd`.
@@ -251,8 +252,9 @@ impl DshWatcherState {
             if uuid.is_empty() {
                 continue;
             }
-            live_ids.push(uuid.to_string());
+            live_ids.insert(uuid.to_string());
             let path = entry.path();
+            live_paths.insert(path.clone());
             let Some(sig) = file_sig_if_safe(&path) else {
                 self.cached_sessions.remove(uuid);
                 continue;
@@ -271,6 +273,19 @@ impl DshWatcherState {
             self.ingest_session(uuid, &parsed, now, &mut events);
         }
         self.cached_sessions.retain(|k, _| live_ids.contains(k));
+        self.file_sigs.retain(|p, _| live_paths.contains(p));
+        if self.watermarks.len() > crate::agent::log_watchers::watcher_common::WATCHER_SEEN_CAP {
+            self.watermarks.retain(|k, _| live_ids.contains(k));
+            while self.watermarks.len()
+                > crate::agent::log_watchers::watcher_common::WATCHER_SEEN_CAP
+            {
+                if let Some(first) = self.watermarks.keys().next().cloned() {
+                    self.watermarks.remove(&first);
+                } else {
+                    break;
+                }
+            }
+        }
         let sessions = self
             .cached_sessions
             .values()

@@ -173,7 +173,7 @@ pub(crate) fn draw_density_switcher_compact(
 ) {
     let items = [
         (
-            "Bento",
+            "看板",
             HitAction::SelectDashboardDensity(DashboardDensity::Bento),
         ),
         (
@@ -214,11 +214,11 @@ pub(crate) fn draw_density_switcher(
 ) {
     let items = [
         (
-            DashboardDensity::Bento.label(),
+            "看板视图",
             HitAction::SelectDashboardDensity(DashboardDensity::Bento),
         ),
         (
-            DashboardDensity::Classic.label(),
+            "经典视图",
             HitAction::SelectDashboardDensity(DashboardDensity::Classic),
         ),
     ];

@@ -244,6 +244,17 @@ fn fetch_rest_models(
     Ok(all)
 }
 
+/// Convenience wrapper using `Utc::now()` so `tpm-ffi` needs no `chrono` dependency.
+#[inline(never)]
+pub fn fetch_hookup_models_now(
+    req: &CatalogFetchRequest,
+    transport: &dyn HttpTransport,
+    vault: &dyn SecretBackend,
+    cached_ids: &[String],
+) -> CatalogFetchOutcome {
+    fetch_hookup_models(req, transport, vault, cached_ids, Utc::now())
+}
+
 /// Fetch live Plan models using `&dyn` dispatch to prevent LLVM monomorphization bloat.
 #[inline(never)]
 pub fn fetch_hookup_models(

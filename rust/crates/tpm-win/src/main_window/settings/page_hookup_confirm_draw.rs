@@ -18,6 +18,10 @@ const fn is_cjk_no_line_start(ch: char) -> bool {
     )
 }
 
+const fn is_ascii_token_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '/' | '-' | '.')
+}
+
 fn rebalance_zh_orphan(lines: &mut [String]) {
     if lines.len() < 2 {
         return;
@@ -34,6 +38,13 @@ fn rebalance_zh_orphan(lines: &mut [String]) {
                 last.insert(0, ch2);
             }
         }
+    }
+    while prev.len() >= 4
+        && prev.last().is_some_and(|&c| is_ascii_token_char(c))
+        && last.first().is_some_and(|&c| is_ascii_token_char(c))
+    {
+        let Some(ch) = prev.pop() else { break };
+        last.insert(0, ch);
     }
     lines[prev_idx] = prev.into_iter().collect();
     lines[last_idx] = last.into_iter().collect();
@@ -67,7 +78,7 @@ pub(super) fn wrap_zh_lines(text: &str, max_chars: usize) -> Vec<String> {
 }
 
 #[inline(never)]
-pub(super) fn wrap_zh_lines_dp(text: &str, max_w_dp: f32, font_dp: f32) -> Vec<String> {
+pub(crate) fn wrap_zh_lines_dp(text: &str, max_w_dp: f32, font_dp: f32) -> Vec<String> {
     use crate::main_window::controls::estimate_text_width_dp;
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() {
@@ -91,6 +102,18 @@ pub(super) fn wrap_zh_lines_dp(text: &str, max_w_dp: f32, font_dp: f32) -> Vec<S
                 back -= 1;
             }
             if !is_cjk_no_line_start(chars[back]) {
+                end = back;
+            }
+        }
+        if end < chars.len()
+            && is_ascii_token_char(chars[end])
+            && is_ascii_token_char(chars[end - 1])
+        {
+            let mut back = end;
+            while back > start && is_ascii_token_char(chars[back - 1]) {
+                back -= 1;
+            }
+            if back > start {
                 end = back;
             }
         }

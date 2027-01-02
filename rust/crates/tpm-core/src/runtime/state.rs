@@ -26,7 +26,6 @@ pub enum CardPlanMode {
     Stacked,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardMeteredMode {
     Summary,
@@ -93,13 +92,11 @@ pub struct MeteredSummaryView {
     pub usd_to_cny_rate: Option<Decimal>,
     pub is_estimated: bool,
     pub today_tokens: u64,
-    #[allow(dead_code)]
     pub today_dims: crate::runtime::state_m3::TokenDims,
     pub live_tok_s: f64,
     pub accounts: Vec<MeteredAccountView>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AgentPhase {
     Running,
@@ -116,7 +113,6 @@ impl AgentPhase {
         matches!(self, Self::Running | Self::WaitingApproval)
     }
 
-    #[allow(dead_code)]
     pub const fn status_label(&self) -> &'static str {
         match self {
             Self::Running => "执行中",
@@ -142,7 +138,6 @@ pub struct AgentRowView {
     pub subagent_kind: String,
     pub elapsed_base_secs: Option<u64>,
     pub is_orca: bool,
-    #[allow(dead_code)]
     pub is_bot: bool,
     pub source: String,
     pub workspace: Option<String>,
@@ -234,7 +229,6 @@ impl SharedStateHandle {
         Self::default()
     }
 
-    #[allow(dead_code)]
     pub fn publish(&self, next: Arc<ViewState>) {
         if let Ok(mut guard) = self.pending.lock() {
             *guard = Some(next);

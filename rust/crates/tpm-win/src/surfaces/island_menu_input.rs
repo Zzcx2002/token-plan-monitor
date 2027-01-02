@@ -193,11 +193,11 @@ impl IslandMenuSurface {
 
     #[cfg(test)]
     pub(crate) const fn anim_timer_armed(&self) -> bool {
-        self.anim_timer_armed
+        self.fade.is_timer_armed()
     }
 
     #[cfg(test)]
     pub(crate) fn set_test_allow_motion(&mut self, allow: bool) {
-        self.allow_motion_in_test = allow;
+        self.fade.allow_motion_in_test = allow;
     }
 }

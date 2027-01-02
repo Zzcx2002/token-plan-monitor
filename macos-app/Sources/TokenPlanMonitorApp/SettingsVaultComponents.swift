@@ -486,7 +486,7 @@ struct VaultKeyFieldView: View {
             if let error = model.errorZh, !error.isEmpty {
                 Text(error)
                     .font(.system(size: 11))
-                    .foregroundStyle(theme.tokens.link.color)
+                    .foregroundStyle(SchemeAPalette.resolve(selected: .blue, theme: theme).error.color)
             }
         }
     }

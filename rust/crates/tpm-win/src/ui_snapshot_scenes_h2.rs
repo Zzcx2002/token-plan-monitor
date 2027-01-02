@@ -170,7 +170,47 @@ fn scene_tokens_bento_usd_light(
     st.metered.currency_symbol = "¥".to_string();
     st.metered.usd_to_cny_rate = Some(Decimal::from(7));
     let ov = OverviewTabState::default();
-    let (hm_idx, date_lbl) = st
+    let tk_default = TokensTabState::default();
+    let (hm_lines, header_bottom) = st
+        .m3
+        .as_ref()
+        .and_then(|m| {
+            let shown = tk_default
+                .filtered_models_for_stats(&m.token_stats)
+                .len()
+                .min(4);
+            let cell = m
+                .dashboard
+                .heatmap
+                .iter()
+                .rev()
+                .find(|c| c.total_tokens > 0 && c.ymd.0 > 0)?;
+            let date_lbl = format!("{:04}-{:02}-{:02}", cell.ymd.0, cell.ymd.1, cell.ymd.2);
+            let cost_v = if cell.cost_f64.is_finite() {
+                cell.cost_f64
+            } else {
+                0.0
+            };
+            let cost_str =
+                crate::main_window::tab_tokens::chart_axis::format_display_cost_with_rate(
+                    Decimal::from_f64_retain(cost_v).unwrap_or_default(),
+                    "¥",
+                    true,
+                    false,
+                    st.metered.usd_to_cny_rate,
+                );
+            let lines = vec![
+                date_lbl,
+                format!(
+                    "Token {} · 花费 {cost_str}",
+                    crate::main_window::controls::format_tokens_compact(cell.total_tokens)
+                ),
+                format!("请求数 {} 次", cell.requests),
+            ];
+            Some((lines, 662.0 + 27.0 * shown as f32))
+        })
+        .unwrap_or_else(|| (vec!["2026-12-30".to_string()], 770.0));
+    let hm_idx = st
         .m3
         .as_ref()
         .and_then(|m| {
@@ -180,9 +220,9 @@ fn scene_tokens_bento_usd_light(
                 .enumerate()
                 .rev()
                 .find(|(_, c)| c.total_tokens > 0 && c.ymd.0 > 0)
-                .map(|(i, c)| (i, format!("{:04}-{:02}-{:02}", c.ymd.0, c.ymd.1, c.ymd.2)))
+                .map(|(i, _)| i)
         })
-        .unwrap_or((0, "2026-12-30".to_string()));
+        .unwrap_or(0);
     let tk = TokensTabState {
         currency_usd: true,
         heatmap_expanded: true,
@@ -195,9 +235,10 @@ fn scene_tokens_bento_usd_light(
         ..SettingsState::default()
     };
     let opts = SidebarSnapshotOpts {
-        hover_tooltip_match: Some(date_lbl),
+        hover_heatmap_tooltip: Some(hm_lines),
         ..SidebarSnapshotOpts::default()
     };
+    let _ = header_bottom;
     render_main_window_snapshot_with_opts(
         MainSnapshotParams {
             state: &st,
