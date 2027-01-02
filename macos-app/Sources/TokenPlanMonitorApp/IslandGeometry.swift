@@ -186,7 +186,7 @@ enum IslandCompactMetrics {
     }
 }
 
-/// Dynamic geometry calculator for State 3 (`.expanded`, `368 pt` wide).
+/// Dynamic geometry calculator for State 3 (`.expanded`, `384 pt` wide).
 enum IslandExpandedMetrics {
     static let width: CGFloat = IslandGridMetrics.expandedWidth
     static let outerPadH: CGFloat = 10.0

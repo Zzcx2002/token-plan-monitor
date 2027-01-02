@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// State 3 expanded macOS 灵动岛 (`368 pt` wide, dynamic height, opaque `#14161B`).
+/// State 3 expanded macOS 灵动岛 (`384 pt` wide, dynamic height, opaque `#14161B`).
 /// The shell stays opaque even when Reduce Transparency is enabled.
 struct IslandView: View {
     let snapshot: DashboardSnapshot
@@ -201,7 +201,10 @@ struct IslandView: View {
             )
         } else {
             VStack(spacing: IslandExpandedMetrics.rowGap) {
-                ForEach(visibleRows) { item in
+                ForEach(Array(visibleRows.enumerated()), id: \.element.id) { idx, item in
+                    let nextIsNested = (idx + 1 < visibleRows.count) && visibleRows[idx + 1].nested
+                    let hasExpandedChildren = !item.nested && nextIsNested
+                    let hasFollowingSibling = item.nested && nextIsNested
                     let agent = item.summaryOverride.flatMap { summary -> AgentModel? in
                         guard !summary.isEmpty, item.agent.subagentCount > 0 else { return nil }
                         return AgentModel(
@@ -236,7 +239,10 @@ struct IslandView: View {
                         phaseU: nil,
                         elapsedTickSeconds: elapsedTicker.tickDeltaSeconds,
                         reduceMotion: motionReduced,
-                        forceStaticPhases: forceStaticPhases
+                        forceStaticPhases: forceStaticPhases,
+                        hasExpandedChildren: hasExpandedChildren,
+                        hasFollowingSibling: hasFollowingSibling,
+                        rowGapBelow: IslandExpandedMetrics.rowGap
                     )
                 }
                 if overflowCount > 0 {

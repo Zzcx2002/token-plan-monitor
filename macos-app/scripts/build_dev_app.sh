@@ -31,6 +31,33 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MACOS_APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$MACOS_APP_DIR/.." && pwd)"
 
+APP_VERSION="$(python3 - "$REPO_ROOT/rust/Cargo.toml" <<'PYEOF'
+import re
+import sys
+from pathlib import Path
+
+cargo_path = Path(sys.argv[1])
+if not cargo_path.is_file():
+    raise SystemExit(f"Missing {cargo_path}")
+in_section = False
+version = None
+for raw in cargo_path.read_text(encoding="utf-8").splitlines():
+    line = raw.strip()
+    m_sec = re.match(r"^\[([^\]]+)\]\s*(?:#.*)?$", line)
+    if m_sec:
+        in_section = m_sec.group(1).strip() == "workspace.package"
+        continue
+    if in_section:
+        m_ver = re.match(r'^version\s*=\s*"([^"]+)"\s*(?:#.*)?$', line)
+        if m_ver:
+            version = m_ver.group(1).strip()
+            break
+if not version or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+    raise SystemExit(f"Invalid [workspace.package] version in {cargo_path}: {version!r}")
+print(version)
+PYEOF
+)"
+
 # 1) Build aarch64-apple-darwin static libtpm_ffi.a with deployment target 14.0.
 (cd "$REPO_ROOT/rust" && cargo build --release -p tpm-ffi --locked --target aarch64-apple-darwin)
 TARGET_ROOT="${CARGO_TARGET_DIR:-$REPO_ROOT/rust/target}"
@@ -64,7 +91,7 @@ mkdir -p \
 cp "$BIN_PATH" "$APP_OUT/Contents/MacOS/TokenPlanMonitor"
 chmod +x "$APP_OUT/Contents/MacOS/TokenPlanMonitor"
 
-cat > "$APP_OUT/Contents/Info.plist" <<'PLIST'
+cat > "$APP_OUT/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -86,9 +113,9 @@ cat > "$APP_OUT/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.4.0</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>0.4.0</string>
+  <string>${APP_VERSION}</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>LSUIElement</key>
@@ -165,6 +192,7 @@ cp "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$APP_OUT/Contents/Resources/THIRD_PARTY_
 # 6) Ad-hoc sign and strictly verify.
 codesign --force --deep --sign - "$APP_OUT"
 codesign --verify --deep --strict "$APP_OUT"
+echo "APP_VERSION=$APP_VERSION"
 echo "BUILT_APP=$APP_OUT"
 echo "BUNDLED_BRAND_PNGS=$BRAND_COUNT"
 echo "BUNDLED_APP_ICONS=$APP_ICON_COUNT"

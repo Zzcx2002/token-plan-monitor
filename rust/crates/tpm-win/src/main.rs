@@ -119,6 +119,8 @@ mod ui_snapshot_scenes_h3;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_h3_strips;
 #[cfg(all(windows, feature = "ui-snapshot"))]
+mod ui_snapshot_scenes_h4a;
+#[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r10;
 #[cfg(all(windows, feature = "ui-snapshot"))]
 mod ui_snapshot_scenes_r10b;
@@ -287,6 +289,24 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("export-h3-previews failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(all(windows, feature = "ui-snapshot"))]
+    if let Some(pos) = args.iter().position(|a| a == "--export-h4a-previews") {
+        let Some(out_arg) = args
+            .get(pos + 1)
+            .filter(|a| !a.starts_with('-'))
+            .map(PathBuf::from)
+        else {
+            eprintln!("export-h4a-previews requires an output directory argument");
+            return ExitCode::FAILURE;
+        };
+        return match ui_snapshot_scenes_h4a::run_export_h4a_previews(out_arg) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("export-h4a-previews failed: {err}");
                 ExitCode::FAILURE
             }
         };

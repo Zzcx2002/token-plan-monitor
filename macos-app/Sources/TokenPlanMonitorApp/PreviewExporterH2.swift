@@ -428,7 +428,7 @@ enum PreviewExporterH2 {
                 Text("异常态 #FF9B95")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(errColor)
-                Text("非计时 — #B8C0CE")
+                Text("无活跃计时 #B8C0CE")
                     .font(.system(size: 10, weight: .medium).monospacedDigit())
                     .foregroundStyle(elapsedColor)
                 Spacer(minLength: 0)

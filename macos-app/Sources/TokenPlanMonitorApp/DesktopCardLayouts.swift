@@ -348,7 +348,7 @@ struct DesktopCardStackedPlansBody: View {
         let rowUncached = uncached || (account.isStale && account.windows.isEmpty)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                BrandIconView(id: account.brandId, size: 13, theme: theme)
+                BrandIconView(id: account.brandId, size: 13, theme: theme, nonCircularDarkSurface: true)
                 Text(account.name)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.text.color)
@@ -429,13 +429,13 @@ struct DesktopCardStackedMeteredBody: View {
             }
             if details.isEmpty {
                 Text("暂无按量账号明细")
-                    .font(.system(size: 10))
-                    .foregroundStyle(palette.muted.color)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(palette.textSecondary.color)
             } else {
                 VStack(spacing: 4) {
                     ForEach(Array(details.prefix(4).enumerated()), id: \.offset) { _, item in
                         HStack(spacing: 6) {
-                            BrandIconView(id: item.brandId, size: 12, theme: theme)
+                            BrandIconView(id: item.brandId, size: 12, theme: theme, nonCircularDarkSurface: true)
                             Text(item.name)
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(palette.text.color)

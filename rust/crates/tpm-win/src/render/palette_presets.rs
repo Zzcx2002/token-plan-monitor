@@ -22,6 +22,7 @@ pub use self::tokens::{
     resolve_card_outer_border_rgb, resolve_chart_colors, resolve_disabled_primary_btn_colors,
     resolve_heatmap_colors, resolve_l0_bottom, resolve_quota_window_color, resolve_sidebar_tokens,
     resolve_soft_main_tokens, resolve_soft_tint, resolve_tier_badge_colors,
+    resolve_token_trend_colors,
 };
 
 static OS_HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);

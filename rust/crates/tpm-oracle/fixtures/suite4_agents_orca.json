@@ -1,0 +1,4520 @@
+{
+  "case_count": 38,
+  "cases": [
+    {
+      "expected": {
+        "catalog_version": 2,
+        "count": 14,
+        "custom": {
+          "formatted": "my-agent, Foo_Bar.Bot",
+          "ok": true,
+          "specs": [
+            {
+              "agent_id": "custom:my-agent",
+              "label": "my-agent",
+              "pattern": "my-agent"
+            },
+            {
+              "agent_id": "custom:foo_bar.bot",
+              "label": "Foo_Bar.Bot",
+              "pattern": "foo_bar.bot"
+            }
+          ]
+        },
+        "default_enabled_agents": [
+          "claude_code",
+          "codex",
+          "antigravity",
+          "mimo_code",
+          "hermes",
+          "trae",
+          "qoder",
+          "openclaw"
+        ],
+        "enabled_agents": [
+          "claude_code",
+          "codex",
+          "antigravity",
+          "mimo_code",
+          "hermes",
+          "trae",
+          "qoder",
+          "openclaw"
+        ],
+        "entries": [
+          {
+            "agent_id": "claude_code",
+            "arg_markers": [
+              "@anthropic-ai/claude-code",
+              "/.bin/claude",
+              "/claude.js",
+              "/claude.mjs",
+              "/claude.cjs",
+              "\\claude.exe"
+            ],
+            "brand_icon": "claude_code",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "Claude Code",
+            "process_names": [
+              "claude",
+              "claude-code"
+            ],
+            "sf_symbol": "terminal.fill",
+            "short_label": "Claude",
+            "supports_claude_hook": true
+          },
+          {
+            "agent_id": "codex",
+            "arg_markers": [
+              "@openai/codex",
+              "/.bin/codex",
+              "/codex.js",
+              "/codex.mjs",
+              "/codex.cjs",
+              "\\codex.exe"
+            ],
+            "brand_icon": "codex",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "Codex",
+            "process_names": [
+              "codex"
+            ],
+            "sf_symbol": "chevron.left.forwardslash.chevron.right",
+            "short_label": "Codex",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "antigravity",
+            "arg_markers": [
+              "antigravity.app",
+              "antigravity",
+              "agy"
+            ],
+            "brand_icon": "antigravity",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": true,
+            "is_ide_host": true,
+            "label": "Antigravity",
+            "process_names": [
+              "antigravity",
+              "agy",
+              "language_server",
+              "language_server_macos_arm",
+              "language_server_macos_x64",
+              "language_server_windows_x64"
+            ],
+            "sf_symbol": "sparkles",
+            "short_label": "Antigravity",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "mimo_code",
+            "arg_markers": [
+              "mimocode",
+              "mimo-code"
+            ],
+            "brand_icon": "xiaomi_mimo",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "MiMo Code",
+            "process_names": [
+              "mimocode",
+              "mimo-code"
+            ],
+            "sf_symbol": "terminal",
+            "short_label": "MiMo",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "cursor",
+            "arg_markers": [
+              "cursor.app",
+              "cursor-agent"
+            ],
+            "brand_icon": "cursor",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": false,
+            "is_ide_host": true,
+            "label": "Cursor",
+            "process_names": [
+              "cursor",
+              "cursor-agent"
+            ],
+            "sf_symbol": "cursorarrow.rays",
+            "short_label": "Cursor",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "opencode",
+            "arg_markers": [
+              "@opencode-ai/",
+              "/.bin/opencode",
+              "/opencode.js",
+              "/opencode.mjs"
+            ],
+            "brand_icon": "opencode",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": false,
+            "is_ide_host": false,
+            "label": "OpenCode",
+            "process_names": [
+              "opencode"
+            ],
+            "sf_symbol": "command",
+            "short_label": "OpenCode",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "gemini_cli",
+            "arg_markers": [
+              "@google/gemini-cli",
+              "/.bin/gemini",
+              "/gemini.js",
+              "/gemini.mjs"
+            ],
+            "brand_icon": "gemini_cli",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": false,
+            "is_ide_host": false,
+            "label": "Gemini CLI",
+            "process_names": [
+              "gemini"
+            ],
+            "sf_symbol": "wand.and.stars",
+            "short_label": "Gemini",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "hermes",
+            "arg_markers": [
+              "hermes-acp",
+              "hermes-agent",
+              "hermes_cli",
+              "/.bin/hermes",
+              "/bin/hermes",
+              "\\hermes.exe",
+              "\\hermes-acp.exe"
+            ],
+            "brand_icon": "hermes",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "Hermes",
+            "process_names": [
+              "hermes",
+              "hermes-acp",
+              "hermes-agent"
+            ],
+            "sf_symbol": "bolt.horizontal.fill",
+            "short_label": "Hermes",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "trae",
+            "arg_markers": [
+              "trae.app",
+              "trae cn.app",
+              "traecli",
+              "traex",
+              "trae-cli",
+              "trae-agent"
+            ],
+            "brand_icon": "trae",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": true,
+            "is_ide_host": true,
+            "label": "Trae",
+            "process_names": [
+              "trae",
+              "trae cn",
+              "traex",
+              "traex-code-mode-host",
+              "trae-cli",
+              "traecli",
+              "trae-agent"
+            ],
+            "sf_symbol": "sparkles.rectangle.stack",
+            "short_label": "Trae",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "qoder",
+            "arg_markers": [
+              "qoder.app",
+              "qoder cn.app",
+              "qodercli",
+              "qoderclicn",
+              "@qoder/"
+            ],
+            "brand_icon": "qoder",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": true,
+            "is_ide_host": true,
+            "label": "Qoder",
+            "process_names": [
+              "qoder",
+              "qoder cn",
+              "qodercli",
+              "qoderclicn"
+            ],
+            "sf_symbol": "chevron.left.forwardslash.chevron.right",
+            "short_label": "Qoder",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "openclaw",
+            "arg_markers": [
+              "openclaw",
+              "@openclaw/",
+              "/.bin/openclaw",
+              "\\openclaw.ps1"
+            ],
+            "brand_icon": "openclaw",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "OpenClaw",
+            "process_names": [
+              "openclaw",
+              "openclaw-gateway"
+            ],
+            "sf_symbol": "terminal",
+            "short_label": "OpenClaw",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "windsurf",
+            "arg_markers": [
+              "windsurf.app",
+              "windsurf",
+              "codeium"
+            ],
+            "brand_icon": "windsurf",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": false,
+            "is_ide_host": true,
+            "label": "Windsurf",
+            "process_names": [
+              "windsurf",
+              "language_server",
+              "language_server_macos_arm",
+              "language_server_macos_x64",
+              "language_server_windows_x64"
+            ],
+            "sf_symbol": "wind",
+            "short_label": "Windsurf",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "kiro",
+            "arg_markers": [
+              "kiro.app",
+              "kiro-cli",
+              "kiro"
+            ],
+            "brand_icon": "kiro",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": false,
+            "is_ide_host": true,
+            "label": "Kiro",
+            "process_names": [
+              "kiro",
+              "kiro-cli"
+            ],
+            "sf_symbol": "sparkle",
+            "short_label": "Kiro",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "qwen_code",
+            "arg_markers": [
+              "@qwen-code/qwen-code",
+              "/.bin/qwen",
+              "/qwen.js",
+              "/qwen.mjs",
+              "\\qwen.exe"
+            ],
+            "brand_icon": "qwen",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": false,
+            "is_ide_host": false,
+            "label": "Qwen Code",
+            "process_names": [
+              "qwen",
+              "qwen-code"
+            ],
+            "sf_symbol": "terminal",
+            "short_label": "Qwen",
+            "supports_claude_hook": false
+          }
+        ],
+        "lookup": {
+          "brand_icon": "hermes",
+          "display_label": "Hermes",
+          "sf_symbol": "bolt.horizontal.fill",
+          "short_label": "Hermes"
+        },
+        "migrated": true,
+        "v2_auto_enabled_agents": [
+          "hermes",
+          "trae",
+          "qoder",
+          "openclaw"
+        ]
+      },
+      "id": "01_catalog_all_14_v2_defaults",
+      "input": {
+        "custom_patterns": "my-agent, Foo_Bar.Bot",
+        "lookup_id": "hermes",
+        "prefs_raw": {
+          "catalog_version": 2
+        }
+      },
+      "op": "catalog_info"
+    },
+    {
+      "expected": {
+        "catalog_version": 2,
+        "count": 14,
+        "custom": {
+          "formatted": "alpha, beta-2",
+          "ok": true,
+          "specs": [
+            {
+              "agent_id": "custom:alpha",
+              "label": "alpha",
+              "pattern": "alpha"
+            },
+            {
+              "agent_id": "custom:beta-2",
+              "label": "beta-2",
+              "pattern": "beta-2"
+            }
+          ]
+        },
+        "default_enabled_agents": [
+          "claude_code",
+          "codex",
+          "antigravity",
+          "mimo_code",
+          "hermes",
+          "trae",
+          "qoder",
+          "openclaw"
+        ],
+        "enabled_agents": [
+          "claude_code",
+          "codex",
+          "antigravity",
+          "mimo_code",
+          "hermes",
+          "trae",
+          "qoder",
+          "openclaw"
+        ],
+        "entries": [
+          {
+            "agent_id": "claude_code",
+            "arg_markers": [
+              "@anthropic-ai/claude-code",
+              "/.bin/claude",
+              "/claude.js",
+              "/claude.mjs",
+              "/claude.cjs",
+              "\\claude.exe"
+            ],
+            "brand_icon": "claude_code",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "Claude Code",
+            "process_names": [
+              "claude",
+              "claude-code"
+            ],
+            "sf_symbol": "terminal.fill",
+            "short_label": "Claude",
+            "supports_claude_hook": true
+          },
+          {
+            "agent_id": "codex",
+            "arg_markers": [
+              "@openai/codex",
+              "/.bin/codex",
+              "/codex.js",
+              "/codex.mjs",
+              "/codex.cjs",
+              "\\codex.exe"
+            ],
+            "brand_icon": "codex",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "Codex",
+            "process_names": [
+              "codex"
+            ],
+            "sf_symbol": "chevron.left.forwardslash.chevron.right",
+            "short_label": "Codex",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "antigravity",
+            "arg_markers": [
+              "antigravity.app",
+              "antigravity",
+              "agy"
+            ],
+            "brand_icon": "antigravity",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": true,
+            "is_ide_host": true,
+            "label": "Antigravity",
+            "process_names": [
+              "antigravity",
+              "agy",
+              "language_server",
+              "language_server_macos_arm",
+              "language_server_macos_x64",
+              "language_server_windows_x64"
+            ],
+            "sf_symbol": "sparkles",
+            "short_label": "Antigravity",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "mimo_code",
+            "arg_markers": [
+              "mimocode",
+              "mimo-code"
+            ],
+            "brand_icon": "xiaomi_mimo",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "MiMo Code",
+            "process_names": [
+              "mimocode",
+              "mimo-code"
+            ],
+            "sf_symbol": "terminal",
+            "short_label": "MiMo",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "cursor",
+            "arg_markers": [
+              "cursor.app",
+              "cursor-agent"
+            ],
+            "brand_icon": "cursor",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": false,
+            "is_ide_host": true,
+            "label": "Cursor",
+            "process_names": [
+              "cursor",
+              "cursor-agent"
+            ],
+            "sf_symbol": "cursorarrow.rays",
+            "short_label": "Cursor",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "opencode",
+            "arg_markers": [
+              "@opencode-ai/",
+              "/.bin/opencode",
+              "/opencode.js",
+              "/opencode.mjs"
+            ],
+            "brand_icon": "opencode",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": false,
+            "is_ide_host": false,
+            "label": "OpenCode",
+            "process_names": [
+              "opencode"
+            ],
+            "sf_symbol": "command",
+            "short_label": "OpenCode",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "gemini_cli",
+            "arg_markers": [
+              "@google/gemini-cli",
+              "/.bin/gemini",
+              "/gemini.js",
+              "/gemini.mjs"
+            ],
+            "brand_icon": "gemini_cli",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": false,
+            "is_ide_host": false,
+            "label": "Gemini CLI",
+            "process_names": [
+              "gemini"
+            ],
+            "sf_symbol": "wand.and.stars",
+            "short_label": "Gemini",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "hermes",
+            "arg_markers": [
+              "hermes-acp",
+              "hermes-agent",
+              "hermes_cli",
+              "/.bin/hermes",
+              "/bin/hermes",
+              "\\hermes.exe",
+              "\\hermes-acp.exe"
+            ],
+            "brand_icon": "hermes",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "Hermes",
+            "process_names": [
+              "hermes",
+              "hermes-acp",
+              "hermes-agent"
+            ],
+            "sf_symbol": "bolt.horizontal.fill",
+            "short_label": "Hermes",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "trae",
+            "arg_markers": [
+              "trae.app",
+              "trae cn.app",
+              "traecli",
+              "traex",
+              "trae-cli",
+              "trae-agent"
+            ],
+            "brand_icon": "trae",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": true,
+            "is_ide_host": true,
+            "label": "Trae",
+            "process_names": [
+              "trae",
+              "trae cn",
+              "traex",
+              "traex-code-mode-host",
+              "trae-cli",
+              "traecli",
+              "trae-agent"
+            ],
+            "sf_symbol": "sparkles.rectangle.stack",
+            "short_label": "Trae",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "qoder",
+            "arg_markers": [
+              "qoder.app",
+              "qoder cn.app",
+              "qodercli",
+              "qoderclicn",
+              "@qoder/"
+            ],
+            "brand_icon": "qoder",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": true,
+            "is_ide_host": true,
+            "label": "Qoder",
+            "process_names": [
+              "qoder",
+              "qoder cn",
+              "qodercli",
+              "qoderclicn"
+            ],
+            "sf_symbol": "chevron.left.forwardslash.chevron.right",
+            "short_label": "Qoder",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "openclaw",
+            "arg_markers": [
+              "openclaw",
+              "@openclaw/",
+              "/.bin/openclaw",
+              "\\openclaw.ps1"
+            ],
+            "brand_icon": "openclaw",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "OpenClaw",
+            "process_names": [
+              "openclaw",
+              "openclaw-gateway"
+            ],
+            "sf_symbol": "terminal",
+            "short_label": "OpenClaw",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "windsurf",
+            "arg_markers": [
+              "windsurf.app",
+              "windsurf",
+              "codeium"
+            ],
+            "brand_icon": "windsurf",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": false,
+            "is_ide_host": true,
+            "label": "Windsurf",
+            "process_names": [
+              "windsurf",
+              "language_server",
+              "language_server_macos_arm",
+              "language_server_macos_x64",
+              "language_server_windows_x64"
+            ],
+            "sf_symbol": "wind",
+            "short_label": "Windsurf",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "kiro",
+            "arg_markers": [
+              "kiro.app",
+              "kiro-cli",
+              "kiro"
+            ],
+            "brand_icon": "kiro",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": false,
+            "is_ide_host": true,
+            "label": "Kiro",
+            "process_names": [
+              "kiro",
+              "kiro-cli"
+            ],
+            "sf_symbol": "sparkle",
+            "short_label": "Kiro",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "qwen_code",
+            "arg_markers": [
+              "@qwen-code/qwen-code",
+              "/.bin/qwen",
+              "/qwen.js",
+              "/qwen.mjs",
+              "\\qwen.exe"
+            ],
+            "brand_icon": "qwen",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": false,
+            "is_ide_host": false,
+            "label": "Qwen Code",
+            "process_names": [
+              "qwen",
+              "qwen-code"
+            ],
+            "sf_symbol": "terminal",
+            "short_label": "Qwen",
+            "supports_claude_hook": false
+          }
+        ],
+        "lookup": {
+          "brand_icon": "",
+          "display_label": "my-very-long-agent-name",
+          "sf_symbol": "cpu",
+          "short_label": "my-very-long-a"
+        },
+        "migrated": true,
+        "v2_auto_enabled_agents": [
+          "hermes",
+          "trae",
+          "qoder",
+          "openclaw"
+        ]
+      },
+      "id": "02_catalog_v1_to_v2_migration",
+      "input": {
+        "custom_patterns": "alpha, alpha, beta-2",
+        "lookup_id": "custom:my-very-long-agent-name",
+        "prefs_raw": {
+          "catalog_version": 1,
+          "enabled_agents": [
+            "claude_code",
+            "codex",
+            "antigravity"
+          ]
+        }
+      },
+      "op": "catalog_info"
+    },
+    {
+      "expected": {
+        "catalog_version": 2,
+        "count": 14,
+        "custom": {
+          "ok": false
+        },
+        "default_enabled_agents": [
+          "claude_code",
+          "codex",
+          "antigravity",
+          "mimo_code",
+          "hermes",
+          "trae",
+          "qoder",
+          "openclaw"
+        ],
+        "enabled_agents": [
+          "claude_code",
+          "codex",
+          "antigravity",
+          "mimo_code",
+          "hermes",
+          "trae",
+          "qoder",
+          "openclaw"
+        ],
+        "entries": [
+          {
+            "agent_id": "claude_code",
+            "arg_markers": [
+              "@anthropic-ai/claude-code",
+              "/.bin/claude",
+              "/claude.js",
+              "/claude.mjs",
+              "/claude.cjs",
+              "\\claude.exe"
+            ],
+            "brand_icon": "claude_code",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "Claude Code",
+            "process_names": [
+              "claude",
+              "claude-code"
+            ],
+            "sf_symbol": "terminal.fill",
+            "short_label": "Claude",
+            "supports_claude_hook": true
+          },
+          {
+            "agent_id": "codex",
+            "arg_markers": [
+              "@openai/codex",
+              "/.bin/codex",
+              "/codex.js",
+              "/codex.mjs",
+              "/codex.cjs",
+              "\\codex.exe"
+            ],
+            "brand_icon": "codex",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "Codex",
+            "process_names": [
+              "codex"
+            ],
+            "sf_symbol": "chevron.left.forwardslash.chevron.right",
+            "short_label": "Codex",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "antigravity",
+            "arg_markers": [
+              "antigravity.app",
+              "antigravity",
+              "agy"
+            ],
+            "brand_icon": "antigravity",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": true,
+            "is_ide_host": true,
+            "label": "Antigravity",
+            "process_names": [
+              "antigravity",
+              "agy",
+              "language_server",
+              "language_server_macos_arm",
+              "language_server_macos_x64",
+              "language_server_windows_x64"
+            ],
+            "sf_symbol": "sparkles",
+            "short_label": "Antigravity",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "mimo_code",
+            "arg_markers": [
+              "mimocode",
+              "mimo-code"
+            ],
+            "brand_icon": "xiaomi_mimo",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "MiMo Code",
+            "process_names": [
+              "mimocode",
+              "mimo-code"
+            ],
+            "sf_symbol": "terminal",
+            "short_label": "MiMo",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "cursor",
+            "arg_markers": [
+              "cursor.app",
+              "cursor-agent"
+            ],
+            "brand_icon": "cursor",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": false,
+            "is_ide_host": true,
+            "label": "Cursor",
+            "process_names": [
+              "cursor",
+              "cursor-agent"
+            ],
+            "sf_symbol": "cursorarrow.rays",
+            "short_label": "Cursor",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "opencode",
+            "arg_markers": [
+              "@opencode-ai/",
+              "/.bin/opencode",
+              "/opencode.js",
+              "/opencode.mjs"
+            ],
+            "brand_icon": "opencode",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": false,
+            "is_ide_host": false,
+            "label": "OpenCode",
+            "process_names": [
+              "opencode"
+            ],
+            "sf_symbol": "command",
+            "short_label": "OpenCode",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "gemini_cli",
+            "arg_markers": [
+              "@google/gemini-cli",
+              "/.bin/gemini",
+              "/gemini.js",
+              "/gemini.mjs"
+            ],
+            "brand_icon": "gemini_cli",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": false,
+            "is_ide_host": false,
+            "label": "Gemini CLI",
+            "process_names": [
+              "gemini"
+            ],
+            "sf_symbol": "wand.and.stars",
+            "short_label": "Gemini",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "hermes",
+            "arg_markers": [
+              "hermes-acp",
+              "hermes-agent",
+              "hermes_cli",
+              "/.bin/hermes",
+              "/bin/hermes",
+              "\\hermes.exe",
+              "\\hermes-acp.exe"
+            ],
+            "brand_icon": "hermes",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "Hermes",
+            "process_names": [
+              "hermes",
+              "hermes-acp",
+              "hermes-agent"
+            ],
+            "sf_symbol": "bolt.horizontal.fill",
+            "short_label": "Hermes",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "trae",
+            "arg_markers": [
+              "trae.app",
+              "trae cn.app",
+              "traecli",
+              "traex",
+              "trae-cli",
+              "trae-agent"
+            ],
+            "brand_icon": "trae",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": true,
+            "is_ide_host": true,
+            "label": "Trae",
+            "process_names": [
+              "trae",
+              "trae cn",
+              "traex",
+              "traex-code-mode-host",
+              "trae-cli",
+              "traecli",
+              "trae-agent"
+            ],
+            "sf_symbol": "sparkles.rectangle.stack",
+            "short_label": "Trae",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "qoder",
+            "arg_markers": [
+              "qoder.app",
+              "qoder cn.app",
+              "qodercli",
+              "qoderclicn",
+              "@qoder/"
+            ],
+            "brand_icon": "qoder",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": true,
+            "is_ide_host": true,
+            "label": "Qoder",
+            "process_names": [
+              "qoder",
+              "qoder cn",
+              "qodercli",
+              "qoderclicn"
+            ],
+            "sf_symbol": "chevron.left.forwardslash.chevron.right",
+            "short_label": "Qoder",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "openclaw",
+            "arg_markers": [
+              "openclaw",
+              "@openclaw/",
+              "/.bin/openclaw",
+              "\\openclaw.ps1"
+            ],
+            "brand_icon": "openclaw",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": true,
+            "is_ide_host": false,
+            "label": "OpenClaw",
+            "process_names": [
+              "openclaw",
+              "openclaw-gateway"
+            ],
+            "sf_symbol": "terminal",
+            "short_label": "OpenClaw",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "windsurf",
+            "arg_markers": [
+              "windsurf.app",
+              "windsurf",
+              "codeium"
+            ],
+            "brand_icon": "windsurf",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": false,
+            "is_ide_host": true,
+            "label": "Windsurf",
+            "process_names": [
+              "windsurf",
+              "language_server",
+              "language_server_macos_arm",
+              "language_server_macos_x64",
+              "language_server_windows_x64"
+            ],
+            "sf_symbol": "wind",
+            "short_label": "Windsurf",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "kiro",
+            "arg_markers": [
+              "kiro.app",
+              "kiro-cli",
+              "kiro"
+            ],
+            "brand_icon": "kiro",
+            "cpu_active_threshold": 12.0,
+            "default_enabled": false,
+            "is_ide_host": true,
+            "label": "Kiro",
+            "process_names": [
+              "kiro",
+              "kiro-cli"
+            ],
+            "sf_symbol": "sparkle",
+            "short_label": "Kiro",
+            "supports_claude_hook": false
+          },
+          {
+            "agent_id": "qwen_code",
+            "arg_markers": [
+              "@qwen-code/qwen-code",
+              "/.bin/qwen",
+              "/qwen.js",
+              "/qwen.mjs",
+              "\\qwen.exe"
+            ],
+            "brand_icon": "qwen",
+            "cpu_active_threshold": 3.5,
+            "default_enabled": false,
+            "is_ide_host": false,
+            "label": "Qwen Code",
+            "process_names": [
+              "qwen",
+              "qwen-code"
+            ],
+            "sf_symbol": "terminal",
+            "short_label": "Qwen",
+            "supports_claude_hook": false
+          }
+        ],
+        "lookup": {
+          "brand_icon": "qwen",
+          "display_label": "Qwen Code",
+          "sf_symbol": "terminal",
+          "short_label": "Qwen"
+        },
+        "migrated": true,
+        "v2_auto_enabled_agents": [
+          "hermes",
+          "trae",
+          "qoder",
+          "openclaw"
+        ]
+      },
+      "id": "03_catalog_invalid_custom_pattern",
+      "input": {
+        "custom_patterns": "bad$pattern!",
+        "lookup_id": "qwen_code",
+        "prefs_raw": {
+          "enabled_agents": [
+            "claude_code",
+            "codex",
+            "antigravity"
+          ]
+        }
+      },
+      "op": "catalog_info"
+    },
+    {
+      "expected": {
+        "results": [
+          {
+            "agent_id": "claude_code",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Claude Code",
+            "matched": true,
+            "pid": 10
+          },
+          {
+            "agent_id": "codex",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Codex",
+            "matched": true,
+            "pid": 11
+          },
+          {
+            "agent_id": "mimo_code",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "MiMo Code",
+            "matched": true,
+            "pid": 12
+          },
+          {
+            "agent_id": "opencode",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "OpenCode",
+            "matched": true,
+            "pid": 13
+          },
+          {
+            "agent_id": "gemini_cli",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Gemini CLI",
+            "matched": true,
+            "pid": 14
+          },
+          {
+            "agent_id": "openclaw",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "OpenClaw",
+            "matched": true,
+            "pid": 15
+          },
+          {
+            "agent_id": "qwen_code",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Qwen Code",
+            "matched": true,
+            "pid": 16
+          }
+        ]
+      },
+      "id": "04_match_all_cli_agents",
+      "input": {
+        "samples": [
+          {
+            "args": "claude",
+            "comm": "C:\\Tools\\claude.exe",
+            "cpu_percent": 5.0,
+            "pid": 10,
+            "ppid": 1
+          },
+          {
+            "args": "codex",
+            "comm": "codex.exe",
+            "cpu_percent": 4.0,
+            "pid": 11,
+            "ppid": 1
+          },
+          {
+            "args": "mimocode",
+            "comm": "mimocode.exe",
+            "cpu_percent": 4.0,
+            "pid": 12,
+            "ppid": 1
+          },
+          {
+            "args": "opencode",
+            "comm": "opencode.exe",
+            "cpu_percent": 4.0,
+            "pid": 13,
+            "ppid": 1
+          },
+          {
+            "args": "node /npm/@google/gemini-cli/dist/gemini.js",
+            "comm": "node.exe",
+            "cpu_percent": 4.0,
+            "pid": 14,
+            "ppid": 1
+          },
+          {
+            "args": "openclaw",
+            "comm": "openclaw.exe",
+            "cpu_percent": 4.0,
+            "pid": 15,
+            "ppid": 1
+          },
+          {
+            "args": "qwen",
+            "comm": "qwen.exe",
+            "cpu_percent": 4.0,
+            "pid": 16,
+            "ppid": 1
+          }
+        ]
+      },
+      "op": "match_process"
+    },
+    {
+      "expected": {
+        "results": [
+          {
+            "agent_id": "hermes",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Hermes",
+            "matched": true,
+            "pid": 20
+          },
+          {
+            "agent_id": "hermes",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Hermes",
+            "matched": true,
+            "pid": 21
+          },
+          {
+            "agent_id": "hermes",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Hermes",
+            "matched": true,
+            "pid": 22
+          },
+          {
+            "matched": false,
+            "pid": 23
+          },
+          {
+            "matched": false,
+            "pid": 24
+          }
+        ]
+      },
+      "id": "05_match_hermes_acp_wrappers",
+      "input": {
+        "samples": [
+          {
+            "args": "cmd.exe /c hermes.cmd acp",
+            "comm": "cmd.exe",
+            "cpu_percent": 4.0,
+            "pid": 20,
+            "ppid": 1
+          },
+          {
+            "args": "python.exe -I -c \"import hermes_cli\" acp",
+            "comm": "python.exe",
+            "cpu_percent": 5.0,
+            "pid": 21,
+            "ppid": 20
+          },
+          {
+            "args": "hermes-acp",
+            "comm": "hermes-acp.exe",
+            "cpu_percent": 4.0,
+            "pid": 22,
+            "ppid": 1
+          },
+          {
+            "args": "hermes gateway",
+            "comm": "hermes.exe",
+            "cpu_percent": 4.0,
+            "pid": 23,
+            "ppid": 1
+          },
+          {
+            "args": "openclaw gateway",
+            "comm": "openclaw.exe",
+            "cpu_percent": 4.0,
+            "pid": 24,
+            "ppid": 1
+          }
+        ]
+      },
+      "op": "match_process"
+    },
+    {
+      "expected": {
+        "results": [
+          {
+            "agent_id": "antigravity",
+            "cpu_threshold": 12.0,
+            "is_ide_host": true,
+            "label": "Antigravity",
+            "matched": true,
+            "pid": 30
+          },
+          {
+            "agent_id": "antigravity",
+            "cpu_threshold": 4.0,
+            "is_ide_host": true,
+            "label": "Antigravity",
+            "matched": true,
+            "pid": 31
+          },
+          {
+            "agent_id": "antigravity",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Antigravity",
+            "matched": true,
+            "pid": 32
+          },
+          {
+            "agent_id": "cursor",
+            "cpu_threshold": 12.0,
+            "is_ide_host": true,
+            "label": "Cursor",
+            "matched": true,
+            "pid": 33
+          },
+          {
+            "matched": false,
+            "pid": 34
+          },
+          {
+            "agent_id": "windsurf",
+            "cpu_threshold": 4.0,
+            "is_ide_host": true,
+            "label": "Windsurf",
+            "matched": true,
+            "pid": 35
+          },
+          {
+            "agent_id": "windsurf",
+            "cpu_threshold": 4.0,
+            "is_ide_host": true,
+            "label": "Windsurf",
+            "matched": true,
+            "pid": 36
+          }
+        ]
+      },
+      "id": "06_match_ide_hosts_and_language_server",
+      "input": {
+        "samples": [
+          {
+            "args": "Antigravity.exe",
+            "comm": "Antigravity.exe",
+            "cpu_percent": 15.0,
+            "pid": 30,
+            "ppid": 1
+          },
+          {
+            "args": "language_server_windows_x64.exe --app antigravity",
+            "comm": "language_server_windows_x64.exe",
+            "cpu_percent": 6.0,
+            "pid": 31,
+            "ppid": 30
+          },
+          {
+            "args": "agy acp",
+            "comm": "agy.exe",
+            "cpu_percent": 5.0,
+            "pid": 32,
+            "ppid": 1
+          },
+          {
+            "args": "Cursor.exe",
+            "comm": "Cursor.exe",
+            "cpu_percent": 14.0,
+            "pid": 33,
+            "ppid": 1
+          },
+          {
+            "args": "Cursor.exe --type=gpu-process",
+            "comm": "Cursor.exe",
+            "cpu_percent": 14.0,
+            "pid": 34,
+            "ppid": 1
+          },
+          {
+            "args": "Windsurf.exe --type=extensionHost",
+            "comm": "Windsurf.exe",
+            "cpu_percent": 6.0,
+            "pid": 35,
+            "ppid": 1
+          },
+          {
+            "args": "language_server_windows_x64.exe --windsurf",
+            "comm": "language_server_windows_x64.exe",
+            "cpu_percent": 6.0,
+            "pid": 36,
+            "ppid": 1
+          }
+        ]
+      },
+      "op": "match_process"
+    },
+    {
+      "expected": {
+        "results": [
+          {
+            "agent_id": "trae",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Trae",
+            "matched": true,
+            "pid": 40
+          },
+          {
+            "agent_id": "qoder",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Qoder",
+            "matched": true,
+            "pid": 41
+          },
+          {
+            "agent_id": "kiro",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Kiro",
+            "matched": true,
+            "pid": 42
+          },
+          {
+            "agent_id": "trae",
+            "cpu_threshold": 12.0,
+            "is_ide_host": true,
+            "label": "Trae",
+            "matched": true,
+            "pid": 43
+          },
+          {
+            "agent_id": "qoder",
+            "cpu_threshold": 12.0,
+            "is_ide_host": true,
+            "label": "Qoder",
+            "matched": true,
+            "pid": 44
+          },
+          {
+            "agent_id": "kiro",
+            "cpu_threshold": 12.0,
+            "is_ide_host": true,
+            "label": "Kiro",
+            "matched": true,
+            "pid": 45
+          }
+        ]
+      },
+      "id": "07_match_hybrid_ide_cli_variants",
+      "input": {
+        "samples": [
+          {
+            "args": "traex",
+            "comm": "traex.exe",
+            "cpu_percent": 5.0,
+            "pid": 40,
+            "ppid": 1
+          },
+          {
+            "args": "qodercli-win",
+            "comm": "qodercli-win.exe",
+            "cpu_percent": 5.0,
+            "pid": 41,
+            "ppid": 1
+          },
+          {
+            "args": "kiro-cli",
+            "comm": "kiro-cli.exe",
+            "cpu_percent": 5.0,
+            "pid": 42,
+            "ppid": 1
+          },
+          {
+            "args": "Trae.exe",
+            "comm": "Trae.exe",
+            "cpu_percent": 13.0,
+            "pid": 43,
+            "ppid": 1
+          },
+          {
+            "args": "Qoder.exe",
+            "comm": "Qoder.exe",
+            "cpu_percent": 13.0,
+            "pid": 44,
+            "ppid": 1
+          },
+          {
+            "args": "Kiro.exe",
+            "comm": "Kiro.exe",
+            "cpu_percent": 13.0,
+            "pid": 45,
+            "ppid": 1
+          }
+        ]
+      },
+      "op": "match_process"
+    },
+    {
+      "expected": {
+        "results": [
+          {
+            "matched": false,
+            "pid": 50
+          },
+          {
+            "matched": false,
+            "pid": 51
+          },
+          {
+            "agent_id": "codex",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Codex",
+            "matched": true,
+            "pid": 52
+          },
+          {
+            "matched": false,
+            "pid": 53
+          },
+          {
+            "matched": false,
+            "pid": 54
+          },
+          {
+            "matched": false,
+            "pid": 55
+          }
+        ]
+      },
+      "id": "08_match_daemon_and_self_exclusions",
+      "input": {
+        "samples": [
+          {
+            "args": "codex app-server",
+            "comm": "codex.exe",
+            "cpu_percent": 5.0,
+            "pid": 50,
+            "ppid": 1
+          },
+          {
+            "args": "codex -m gpt-5 mcp-server",
+            "comm": "codex.exe",
+            "cpu_percent": 5.0,
+            "pid": 51,
+            "ppid": 1
+          },
+          {
+            "args": "codex -m gpt-5 exec",
+            "comm": "codex.exe",
+            "cpu_percent": 5.0,
+            "pid": 52,
+            "ppid": 1
+          },
+          {
+            "args": "TokenPlanMonitor.exe",
+            "comm": "TokenPlanMonitor.exe",
+            "cpu_percent": 5.0,
+            "pid": 53,
+            "ppid": 1
+          },
+          {
+            "args": "python.exe -m token_plan_monitor",
+            "comm": "python.exe",
+            "cpu_percent": 5.0,
+            "pid": 54,
+            "ppid": 1
+          },
+          {
+            "args": "rg claude",
+            "comm": "rg.exe",
+            "cpu_percent": 5.0,
+            "pid": 55,
+            "ppid": 1
+          }
+        ]
+      },
+      "op": "match_process"
+    },
+    {
+      "expected": {
+        "results": [
+          {
+            "agent_id": "custom:acme-bot",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Acme Bot",
+            "matched": true,
+            "pid": 60
+          },
+          {
+            "agent_id": "custom:acme-bot",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Acme Bot",
+            "matched": true,
+            "pid": 61
+          },
+          {
+            "agent_id": "custom:acme-bot",
+            "cpu_threshold": 3.5,
+            "is_ide_host": false,
+            "label": "Acme Bot",
+            "matched": true,
+            "pid": 62
+          },
+          {
+            "matched": false,
+            "pid": 63
+          }
+        ]
+      },
+      "id": "09_match_custom_agent_specs",
+      "input": {
+        "custom_agents": [
+          {
+            "agent_id": "custom:acme-bot",
+            "label": "Acme Bot",
+            "pattern": "acmebot"
+          }
+        ],
+        "enabled_agents": [
+          "claude_code"
+        ],
+        "samples": [
+          {
+            "args": "acmebot",
+            "comm": "acmebot.exe",
+            "cpu_percent": 4.0,
+            "pid": 60,
+            "ppid": 1
+          },
+          {
+            "args": "acmebot-worker",
+            "comm": "acmebot-worker.exe",
+            "cpu_percent": 4.0,
+            "pid": 61,
+            "ppid": 1
+          },
+          {
+            "args": "node /opt/tools/acmebot.js",
+            "comm": "node.exe",
+            "cpu_percent": 4.0,
+            "pid": 62,
+            "ppid": 1
+          },
+          {
+            "args": "codex",
+            "comm": "codex.exe",
+            "cpu_percent": 4.0,
+            "pid": 63,
+            "ppid": 1
+          }
+        ]
+      },
+      "op": "match_process"
+    },
+    {
+      "expected": {
+        "ticks": [
+          {
+            "sessions": []
+          },
+          {
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "进程活跃",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": 100,
+                "session_key": "proc:claude_code:100",
+                "source": "process_active",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:01Z",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "进程活跃",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": 100,
+                "session_key": "proc:claude_code:100",
+                "source": "process_active",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:02Z",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "进程活跃",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": 100,
+                "session_key": "proc:claude_code:100",
+                "source": "process_active",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:03Z",
+                "workspace_label": ""
+              },
+              {
+                "agent_id": "cursor",
+                "detail": "进程活跃",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Cursor",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": 101,
+                "session_key": "proc:cursor",
+                "source": "process_active",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:03Z",
+                "workspace_label": ""
+              }
+            ]
+          }
+        ]
+      },
+      "id": "10_tracker_cli_vs_ide_cpu_thresholds",
+      "input": {
+        "prefs": {
+          "enabled_agents": [
+            "claude_code",
+            "cursor"
+          ]
+        },
+        "ticks": [
+          {
+            "now": "2026-12-22T10:00:00Z",
+            "samples": [
+              {
+                "args": "claude",
+                "comm": "claude.exe",
+                "cpu_percent": 4.5,
+                "pid": 100,
+                "ppid": 1
+              },
+              {
+                "args": "Cursor.exe",
+                "comm": "Cursor.exe",
+                "cpu_percent": 8.0,
+                "pid": 101,
+                "ppid": 1
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:01Z",
+            "samples": [
+              {
+                "args": "claude",
+                "comm": "claude.exe",
+                "cpu_percent": 4.5,
+                "pid": 100,
+                "ppid": 1
+              },
+              {
+                "args": "Cursor.exe",
+                "comm": "Cursor.exe",
+                "cpu_percent": 8.0,
+                "pid": 101,
+                "ppid": 1
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:02Z",
+            "samples": [
+              {
+                "args": "claude",
+                "comm": "claude.exe",
+                "cpu_percent": 4.5,
+                "pid": 100,
+                "ppid": 1
+              },
+              {
+                "args": "Cursor.exe",
+                "comm": "Cursor.exe",
+                "cpu_percent": 15.0,
+                "pid": 101,
+                "ppid": 1
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:03Z",
+            "samples": [
+              {
+                "args": "claude",
+                "comm": "claude.exe",
+                "cpu_percent": 4.5,
+                "pid": 100,
+                "ppid": 1
+              },
+              {
+                "args": "Cursor.exe",
+                "comm": "Cursor.exe",
+                "cpu_percent": 15.0,
+                "pid": 101,
+                "ppid": 1
+              }
+            ]
+          }
+        ]
+      },
+      "op": "process_tracker"
+    },
+    {
+      "expected": {
+        "ticks": [
+          {
+            "sessions": []
+          },
+          {
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "进程活跃",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": 200,
+                "session_key": "proc:claude_code:200",
+                "source": "process_active",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:01Z",
+                "workspace_label": ""
+              }
+            ]
+          }
+        ]
+      },
+      "id": "11_tracker_ppid_subtree_cpu_aggregation",
+      "input": {
+        "prefs": {
+          "enabled_agents": [
+            "claude_code"
+          ]
+        },
+        "ticks": [
+          {
+            "now": "2026-12-22T10:00:00Z",
+            "samples": [
+              {
+                "args": "claude",
+                "comm": "claude.exe",
+                "cpu_percent": 1.0,
+                "pid": 200,
+                "ppid": 1
+              },
+              {
+                "args": "cargo test",
+                "comm": "cargo.exe",
+                "cpu_percent": 2.0,
+                "pid": 201,
+                "ppid": 200
+              },
+              {
+                "args": "rustc",
+                "comm": "rustc.exe",
+                "cpu_percent": 3.0,
+                "pid": 202,
+                "ppid": 201
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:01Z",
+            "samples": [
+              {
+                "args": "claude",
+                "comm": "claude.exe",
+                "cpu_percent": 1.0,
+                "pid": 200,
+                "ppid": 1
+              },
+              {
+                "args": "cargo test",
+                "comm": "cargo.exe",
+                "cpu_percent": 2.0,
+                "pid": 201,
+                "ppid": 200
+              },
+              {
+                "args": "rustc",
+                "comm": "rustc.exe",
+                "cpu_percent": 3.0,
+                "pid": 202,
+                "ppid": 201
+              }
+            ]
+          }
+        ]
+      },
+      "op": "process_tracker"
+    },
+    {
+      "expected": {
+        "ticks": [
+          {
+            "sessions": []
+          },
+          {
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "进程活跃",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": 300,
+                "session_key": "proc:claude_code:300",
+                "source": "process_active",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:01Z",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "进程活跃",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": 300,
+                "session_key": "proc:claude_code:300",
+                "source": "process_active",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:02Z",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "进程活跃",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": 300,
+                "session_key": "proc:claude_code:300",
+                "source": "process_active",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:03Z",
+                "workspace_label": ""
+              }
+            ]
+          }
+        ]
+      },
+      "id": "12_tracker_c0a0eae_inv3_quiet_no_waiting",
+      "input": {
+        "prefs": {
+          "enabled_agents": [
+            "claude_code"
+          ]
+        },
+        "ticks": [
+          {
+            "now": "2026-12-22T10:00:00Z",
+            "samples": [
+              {
+                "args": "claude",
+                "comm": "claude.exe",
+                "cpu_percent": 10.0,
+                "pid": 300,
+                "ppid": 1
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:01Z",
+            "samples": [
+              {
+                "args": "claude",
+                "comm": "claude.exe",
+                "cpu_percent": 10.0,
+                "pid": 300,
+                "ppid": 1
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:02Z",
+            "samples": [
+              {
+                "args": "claude",
+                "comm": "claude.exe",
+                "cpu_percent": 0.1,
+                "pid": 300,
+                "ppid": 1
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:03Z",
+            "samples": [
+              {
+                "args": "claude",
+                "comm": "claude.exe",
+                "cpu_percent": 0.1,
+                "pid": 300,
+                "ppid": 1
+              }
+            ]
+          }
+        ]
+      },
+      "op": "process_tracker"
+    },
+    {
+      "expected": {
+        "ticks": [
+          {
+            "sessions": []
+          },
+          {
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "进程活跃",
+                "host_app": "orca",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": 401,
+                "session_key": "proc:claude_code:401",
+                "source": "process_active",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:01Z",
+                "workspace_label": ""
+              },
+              {
+                "agent_id": "claude_code",
+                "detail": "子进程活跃",
+                "host_app": "orca",
+                "is_subagent": true,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": "pid:401",
+                "phase": "running",
+                "pid": 402,
+                "session_key": "proc:claude_code:pid:401:sub:402",
+                "source": "process_active",
+                "started_at": null,
+                "subagent_id": "pid:402",
+                "subagent_type": "CLI",
+                "updated_at": "2026-12-22T10:00:01Z",
+                "workspace_label": ""
+              },
+              {
+                "agent_id": "hermes",
+                "detail": "进程活跃",
+                "host_app": "orca",
+                "is_subagent": false,
+                "label": "Hermes",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": 411,
+                "session_key": "proc:hermes:411",
+                "source": "process_active",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:01Z",
+                "workspace_label": ""
+              }
+            ]
+          }
+        ]
+      },
+      "id": "13_tracker_explicit_subagent_and_orca_host",
+      "input": {
+        "prefs": {
+          "enabled_agents": [
+            "claude_code",
+            "hermes"
+          ]
+        },
+        "ticks": [
+          {
+            "now": "2026-12-22T10:00:00Z",
+            "samples": [
+              {
+                "args": "Orca.exe",
+                "comm": "Orca.exe",
+                "cpu_percent": 1.0,
+                "pid": 400,
+                "ppid": 1
+              },
+              {
+                "args": "claude",
+                "comm": "claude.exe",
+                "cpu_percent": 6.0,
+                "pid": 401,
+                "ppid": 400
+              },
+              {
+                "args": "claude -p task",
+                "comm": "claude.exe",
+                "cpu_percent": 6.0,
+                "pid": 402,
+                "ppid": 401
+              },
+              {
+                "args": "cmd.exe /c hermes.cmd acp",
+                "comm": "cmd.exe",
+                "cpu_percent": 1.0,
+                "pid": 410,
+                "ppid": 400
+              },
+              {
+                "args": "python.exe -I -c hermes_cli acp",
+                "comm": "python.exe",
+                "cpu_percent": 6.0,
+                "pid": 411,
+                "ppid": 410
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:01Z",
+            "samples": [
+              {
+                "args": "Orca.exe",
+                "comm": "Orca.exe",
+                "cpu_percent": 1.0,
+                "pid": 400,
+                "ppid": 1
+              },
+              {
+                "args": "claude",
+                "comm": "claude.exe",
+                "cpu_percent": 6.0,
+                "pid": 401,
+                "ppid": 400
+              },
+              {
+                "args": "claude -p task",
+                "comm": "claude.exe",
+                "cpu_percent": 6.0,
+                "pid": 402,
+                "ppid": 401
+              },
+              {
+                "args": "cmd.exe /c hermes.cmd acp",
+                "comm": "cmd.exe",
+                "cpu_percent": 1.0,
+                "pid": 410,
+                "ppid": 400
+              },
+              {
+                "args": "python.exe -I -c hermes_cli acp",
+                "comm": "python.exe",
+                "cpu_percent": 6.0,
+                "pid": 411,
+                "ppid": 410
+              }
+            ]
+          }
+        ]
+      },
+      "op": "process_tracker"
+    },
+    {
+      "expected": {
+        "claim_status": "live",
+        "lease_live": false,
+        "owner_pid": 777,
+        "slept_at_ms": 1766400000000
+      },
+      "id": "14_lease_top_level_slept_overrides_live",
+      "input": {
+        "lease": {
+          "claimStatus": "live",
+          "ownerProcess": {
+            "pid": 777
+          }
+        },
+        "sleptAt": 1766400000000
+      },
+      "op": "extract_lease_meta"
+    },
+    {
+      "expected": {
+        "claim_status": "live",
+        "lease_live": true,
+        "owner_pid": 888,
+        "slept_at_ms": 1766399000000
+      },
+      "id": "15_lease_reopened_after_slept_stays_live",
+      "input": {
+        "lease": {
+          "claimStatus": "live",
+          "ownerProcess": {
+            "pid": 888
+          }
+        },
+        "reopenedAt": 1766400000000,
+        "sleptAt": 1766399000000
+      },
+      "op": "extract_lease_meta"
+    },
+    {
+      "expected": {
+        "claim_status": "live",
+        "lease_live": false,
+        "owner_pid": 999,
+        "slept_at_ms": 1797933600000
+      },
+      "id": "16_lease_nested_slept_fallback",
+      "input": {
+        "lease": {
+          "claimStatus": "live",
+          "ownerProcess": {
+            "pid": 999
+          },
+          "sleptAt": "2026-12-22T10:00:00Z"
+        }
+      },
+      "op": "extract_lease_meta"
+    },
+    {
+      "expected": {
+        "claim_status": "live",
+        "lease_live": false,
+        "owner_pid": 111,
+        "slept_at_ms": 1766400005000
+      },
+      "id": "17_lease_slept_after_reopened_is_dead",
+      "input": {
+        "lease": {
+          "claimStatus": "live",
+          "ownerProcess": {
+            "pid": 111
+          }
+        },
+        "reopenedAt": 1766400000000,
+        "sleptAt": 1766400005000
+      },
+      "op": "extract_lease_meta"
+    },
+    {
+      "expected": {
+        "activities": [],
+        "parent_resolutions": [],
+        "wal_shm_side_effects": []
+      },
+      "id": "18_orca_inv1_live_settled_no_waiting",
+      "input": {
+        "domain_sessions": [
+          {
+            "adopted_native_id": "nat-warm-1",
+            "record": {
+              "lastTurn": {
+                "settledAt": 1797933590000,
+                "state": "settled"
+              },
+              "lease": {
+                "claimStatus": "live",
+                "ownerProcess": {
+                  "pid": 1001
+                }
+              },
+              "provider": "claude",
+              "updatedAt": 1797933590000
+            },
+            "session_id": "s-warm-1"
+          }
+        ],
+        "journal_items": [],
+        "now": "2026-12-22T10:00:00Z",
+        "unicode_path": true
+      },
+      "op": "orca_sqlite_discovery"
+    },
+    {
+      "expected": {
+        "activities": [
+          {
+            "agent_id": "claude_code",
+            "detail": "等待审批 · Run bash",
+            "native_session_id": "nat-app",
+            "orca_session_id": "s-app",
+            "owner_pid": 2001,
+            "parent_orca_session_id": null,
+            "phase": "waiting_approval",
+            "subagent_group_key": "",
+            "workspace_label": "diatom"
+          },
+          {
+            "agent_id": "codex",
+            "detail": "等待回答问题",
+            "native_session_id": "nat-q",
+            "orca_session_id": "s-q",
+            "owner_pid": 2002,
+            "parent_orca_session_id": null,
+            "phase": "waiting_approval",
+            "subagent_group_key": "",
+            "workspace_label": ""
+          }
+        ],
+        "parent_resolutions": [],
+        "wal_shm_side_effects": []
+      },
+      "id": "19_orca_inv5_explicit_approval_and_question",
+      "input": {
+        "domain_sessions": [
+          {
+            "adopted_native_id": "nat-app",
+            "record": {
+              "lastTurn": {
+                "at": "2026-12-22T09:59:50Z",
+                "state": "open"
+              },
+              "lease": {
+                "claimStatus": "live",
+                "ownerProcess": {
+                  "pid": 2001
+                }
+              },
+              "location": {
+                "workspaceId": "wt::C:\\repo\\diatom"
+              },
+              "provider": "claude",
+              "updatedAt": "2026-12-22T09:59:55Z"
+            },
+            "session_id": "s-app"
+          },
+          {
+            "adopted_native_id": "nat-q",
+            "record": {
+              "lastTurn": {
+                "at": "2026-12-22T09:59:50Z",
+                "state": "open"
+              },
+              "lease": {
+                "claimStatus": "live",
+                "ownerProcess": {
+                  "pid": 2002
+                }
+              },
+              "provider": "codex",
+              "updatedAt": "2026-12-22T09:59:55Z"
+            },
+            "session_id": "s-q"
+          }
+        ],
+        "journal_items": [
+          {
+            "kind": "approval",
+            "lifecycle_state": "pending",
+            "ordinal": 10,
+            "payload": {
+              "body": {
+                "displayName": "Run bash"
+              }
+            },
+            "session_id": "s-app"
+          },
+          {
+            "kind": "question",
+            "lifecycle_state": "pending",
+            "ordinal": 11,
+            "payload": {
+              "body": {}
+            },
+            "session_id": "s-q"
+          }
+        ],
+        "now": "2026-12-22T10:00:00Z"
+      },
+      "op": "orca_sqlite_discovery"
+    },
+    {
+      "expected": {
+        "activities": [
+          {
+            "agent_id": "hermes",
+            "detail": "回合已完成",
+            "native_session_id": "nat-done-in",
+            "orca_session_id": "s-done-in",
+            "owner_pid": null,
+            "parent_orca_session_id": null,
+            "phase": "completed",
+            "subagent_group_key": "",
+            "workspace_label": ""
+          },
+          {
+            "agent_id": "antigravity",
+            "detail": "执行 edit_file",
+            "native_session_id": "nat-tool",
+            "orca_session_id": "s-tool",
+            "owner_pid": null,
+            "parent_orca_session_id": null,
+            "phase": "running",
+            "subagent_group_key": "",
+            "workspace_label": ""
+          }
+        ],
+        "parent_resolutions": [],
+        "wal_shm_side_effects": []
+      },
+      "id": "20_orca_running_tool_and_completed_ttl",
+      "input": {
+        "domain_sessions": [
+          {
+            "adopted_native_id": "nat-tool",
+            "record": {
+              "lastTurn": {
+                "state": "open"
+              },
+              "lease": {
+                "claimStatus": "live"
+              },
+              "provider": "antigravity",
+              "updatedAt": "2026-12-22T09:59:55Z"
+            },
+            "session_id": "s-tool"
+          },
+          {
+            "adopted_native_id": "nat-done-in",
+            "record": {
+              "lastTurn": {
+                "state": "settled"
+              },
+              "lease": {
+                "claimStatus": "idle"
+              },
+              "provider": "hermes",
+              "updatedAt": "2026-12-22T09:59:50Z"
+            },
+            "session_id": "s-done-in"
+          },
+          {
+            "adopted_native_id": "nat-done-out",
+            "record": {
+              "lastTurn": {
+                "state": "settled"
+              },
+              "lease": {
+                "claimStatus": "idle"
+              },
+              "provider": "qoder",
+              "updatedAt": "2026-12-22T09:59:00Z"
+            },
+            "session_id": "s-done-out"
+          }
+        ],
+        "journal_items": [
+          {
+            "kind": "tool-call",
+            "lifecycle_state": "running",
+            "ordinal": 5,
+            "payload": {
+              "body": {
+                "name": "edit_file"
+              }
+            },
+            "session_id": "s-tool"
+          },
+          {
+            "kind": "turn",
+            "lifecycle_state": "completed",
+            "ordinal": 6,
+            "payload": {},
+            "session_id": "s-done-in",
+            "turn_completed_at": "2026-12-22T09:59:50Z"
+          },
+          {
+            "kind": "turn",
+            "lifecycle_state": "completed",
+            "ordinal": 7,
+            "payload": {},
+            "session_id": "s-done-out",
+            "turn_completed_at": "2026-12-22T09:59:00Z"
+          }
+        ],
+        "now": "2026-12-22T10:00:00Z"
+      },
+      "op": "orca_sqlite_discovery"
+    },
+    {
+      "expected": {
+        "activities": [],
+        "parent_resolutions": [
+          {
+            "orca_session_id": "child-1",
+            "parent_native_session_id": "nat-p-orch",
+            "parent_orca_session_id": "p-orch",
+            "role_hint": "Verifier"
+          },
+          {
+            "orca_session_id": "child-2",
+            "parent_native_session_id": "nat-p-jrn",
+            "parent_orca_session_id": "p-jrn",
+            "role_hint": "Subagent"
+          }
+        ],
+        "wal_shm_side_effects": []
+      },
+      "id": "21_orca_parent_priority_orch_beats_journal",
+      "input": {
+        "dispatches": [
+          {
+            "assignee": "orca_session_id:child-1",
+            "creator": "orca_session_id:p-orch",
+            "id": "d-1",
+            "presence": "working",
+            "start_options": {
+              "agent": "codex",
+              "name": "Verifier"
+            },
+            "status": "running"
+          }
+        ],
+        "domain_sessions": [
+          {
+            "adopted_native_id": "nat-p-orch",
+            "record": {
+              "provider": "claude",
+              "updatedAt": "2026-12-22T09:59:50Z"
+            },
+            "session_id": "p-orch"
+          },
+          {
+            "adopted_native_id": "nat-p-jrn",
+            "record": {
+              "provider": "claude",
+              "updatedAt": "2026-12-22T09:59:50Z"
+            },
+            "session_id": "p-jrn"
+          },
+          {
+            "adopted_native_id": "nat-c1",
+            "record": {
+              "provider": "codex",
+              "updatedAt": "2026-12-22T09:59:55Z"
+            },
+            "session_id": "child-1"
+          },
+          {
+            "adopted_native_id": "nat-c2",
+            "record": {
+              "provider": "hermes",
+              "updatedAt": "2026-12-22T09:59:55Z"
+            },
+            "session_id": "child-2"
+          }
+        ],
+        "now": "2026-12-22T10:00:00Z",
+        "resolve_parents": [
+          {
+            "agent_id": "codex",
+            "native_session_id": "nat-c1",
+            "orca_session_id": "child-1"
+          },
+          {
+            "agent_id": "hermes",
+            "native_session_id": "nat-c2",
+            "orca_session_id": "child-2"
+          }
+        ],
+        "subagent_names": [
+          {
+            "session_id": "p-jrn",
+            "subagent_id": "child-1"
+          },
+          {
+            "session_id": "p-jrn",
+            "subagent_id": "child-2"
+          }
+        ]
+      },
+      "op": "orca_sqlite_discovery"
+    },
+    {
+      "expected": {
+        "activities": [],
+        "parent_resolutions": [],
+        "wal_shm_side_effects": []
+      },
+      "id": "22_orca_slept_session_not_live",
+      "input": {
+        "domain_sessions": [
+          {
+            "adopted_native_id": "nat-slept",
+            "record": {
+              "lastTurn": {
+                "state": "settled"
+              },
+              "lease": {
+                "claimStatus": "live"
+              },
+              "provider": "claude",
+              "reopenedAt": "2026-12-22T09:59:00Z",
+              "sleptAt": "2026-12-22T09:59:58Z",
+              "updatedAt": "2026-12-22T09:59:55Z"
+            },
+            "session_id": "s-slept"
+          }
+        ],
+        "journal_items": [
+          {
+            "kind": "approval",
+            "lifecycle_state": "pending",
+            "ordinal": 1,
+            "payload": {},
+            "session_id": "s-slept"
+          }
+        ],
+        "now": "2026-12-22T10:00:00Z"
+      },
+      "op": "orca_sqlite_discovery"
+    },
+    {
+      "expected": {
+        "activities": [
+          {
+            "agent_id": "claude_code",
+            "detail": "回合已完成",
+            "native_session_id": "nat-stale",
+            "orca_session_id": "s-stale",
+            "owner_pid": null,
+            "parent_orca_session_id": null,
+            "phase": "completed",
+            "subagent_group_key": "",
+            "workspace_label": ""
+          }
+        ],
+        "parent_resolutions": [],
+        "wal_shm_side_effects": []
+      },
+      "id": "23_orca_stale_approval_before_completed_ignored",
+      "input": {
+        "domain_sessions": [
+          {
+            "adopted_native_id": "nat-stale",
+            "record": {
+              "lastTurn": {
+                "state": "settled"
+              },
+              "lease": {
+                "claimStatus": "live"
+              },
+              "provider": "claude",
+              "updatedAt": "2026-12-22T09:59:55Z"
+            },
+            "session_id": "s-stale"
+          }
+        ],
+        "journal_items": [
+          {
+            "kind": "approval",
+            "lifecycle_state": "pending",
+            "ordinal": 3,
+            "payload": {},
+            "session_id": "s-stale"
+          },
+          {
+            "kind": "turn",
+            "lifecycle_state": "completed",
+            "ordinal": 5,
+            "payload": {},
+            "session_id": "s-stale",
+            "turn_completed_at": "2026-12-22T09:59:55Z"
+          }
+        ],
+        "now": "2026-12-22T10:00:00Z"
+      },
+      "op": "orca_sqlite_discovery"
+    },
+    {
+      "expected": {
+        "merged": [
+          {
+            "agent_id": "codex",
+            "detail": "等待审批 · cargo",
+            "host_app": "orca",
+            "is_subagent": true,
+            "label": "codex",
+            "orca_session_id": "o-child",
+            "parent_orca_session_id": "o-parent",
+            "parent_session_id": "parent-claude-99",
+            "phase": "waiting_approval",
+            "pid": null,
+            "session_key": "log:codex:worker-1234",
+            "source": "session_log",
+            "started_at": "2026-12-22T09:59:50Z",
+            "subagent_id": "worker-1234",
+            "subagent_type": "Verifier",
+            "updated_at": "2026-12-22T10:00:00Z",
+            "workspace_label": "diatom"
+          }
+        ]
+      },
+      "id": "24_fusion_inplace_child_promotion_no_ghost",
+      "input": {
+        "merged": [
+          {
+            "agent_id": "codex",
+            "detail": "",
+            "host_app": "",
+            "is_subagent": false,
+            "label": "codex",
+            "orca_session_id": null,
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "running",
+            "pid": null,
+            "session_key": "log:codex:worker-1234",
+            "source": "session_log",
+            "started_at": "2026-12-22T09:59:50Z",
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T09:59:58Z",
+            "workspace_label": ""
+          }
+        ],
+        "orca_sessions": [
+          {
+            "agent_id": "codex",
+            "detail": "等待审批 · cargo",
+            "host_app": "orca",
+            "is_subagent": true,
+            "label": "codex",
+            "orca_session_id": "o-child",
+            "parent_orca_session_id": "o-parent",
+            "parent_session_id": "parent-claude-99",
+            "phase": "waiting_approval",
+            "pid": null,
+            "session_key": "orca:codex:worker-1234",
+            "source": "orca_session",
+            "started_at": null,
+            "subagent_id": "worker-1234",
+            "subagent_type": "Verifier",
+            "updated_at": "2026-12-22T10:00:00Z",
+            "workspace_label": "diatom"
+          }
+        ]
+      },
+      "op": "orca_fusion"
+    },
+    {
+      "expected": {
+        "merged": [
+          {
+            "agent_id": "claude_code",
+            "detail": "等待输入",
+            "host_app": "orca",
+            "is_subagent": false,
+            "label": "claude_code",
+            "orca_session_id": "o-1",
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "waiting",
+            "pid": null,
+            "session_key": "log:claude_code:s1",
+            "source": "session_log",
+            "started_at": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T10:00:00Z",
+            "workspace_label": ""
+          }
+        ]
+      },
+      "id": "25_fusion_monotonic_completed_to_waiting_guard",
+      "input": {
+        "merged": [
+          {
+            "agent_id": "claude_code",
+            "detail": "回合已完成",
+            "host_app": "",
+            "is_subagent": false,
+            "label": "claude_code",
+            "orca_session_id": null,
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "completed",
+            "pid": null,
+            "session_key": "log:claude_code:s1",
+            "source": "session_log",
+            "started_at": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T09:59:55Z",
+            "workspace_label": ""
+          }
+        ],
+        "orca_sessions": [
+          {
+            "agent_id": "claude_code",
+            "detail": "等待输入",
+            "host_app": "",
+            "is_subagent": false,
+            "label": "claude_code",
+            "orca_session_id": "o-1",
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "waiting",
+            "pid": null,
+            "session_key": "orca:claude_code:s1",
+            "source": "orca_session",
+            "started_at": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T10:00:00Z",
+            "workspace_label": ""
+          }
+        ],
+        "prev": [
+          {
+            "agent_id": "claude_code",
+            "detail": "等待输入",
+            "host_app": "",
+            "is_subagent": false,
+            "label": "claude_code",
+            "orca_session_id": null,
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "waiting",
+            "pid": null,
+            "session_key": "log:claude_code:s1",
+            "source": "session_log",
+            "started_at": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T10:00:00Z",
+            "workspace_label": ""
+          }
+        ]
+      },
+      "op": "orca_fusion"
+    },
+    {
+      "expected": {
+        "merged": [
+          {
+            "agent_id": "claude_code",
+            "detail": "回合已完成",
+            "host_app": "orca",
+            "is_subagent": false,
+            "label": "claude_code",
+            "orca_session_id": "o-shared",
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "running",
+            "pid": null,
+            "session_key": "hook:claude_code:nat-abc",
+            "source": "hook",
+            "started_at": "2026-12-22T09:59:40Z",
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T10:00:00Z",
+            "workspace_label": "ws1"
+          }
+        ]
+      },
+      "id": "26_fusion_cross_agent_by_orca_session_id",
+      "input": {
+        "merged": [
+          {
+            "agent_id": "claude_code",
+            "detail": "",
+            "host_app": "",
+            "is_subagent": false,
+            "label": "claude_code",
+            "orca_session_id": "o-shared",
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "running",
+            "pid": null,
+            "session_key": "hook:claude_code:nat-abc",
+            "source": "hook",
+            "started_at": "2026-12-22T09:59:40Z",
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T09:59:59Z",
+            "workspace_label": ""
+          }
+        ],
+        "orca_sessions": [
+          {
+            "agent_id": "codex",
+            "detail": "回合已完成",
+            "host_app": "",
+            "is_subagent": false,
+            "label": "codex",
+            "orca_session_id": "o-shared",
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "completed",
+            "pid": null,
+            "session_key": "orca:codex:other",
+            "source": "orca_session",
+            "started_at": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T10:00:00Z",
+            "workspace_label": "ws1"
+          }
+        ]
+      },
+      "op": "orca_fusion"
+    },
+    {
+      "expected": {
+        "ticks": [
+          {
+            "has_live_activity": false,
+            "primary_phase": "completed",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "回合已完成",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "completed",
+                "pid": 500,
+                "session_key": "hook:claude_code:s1",
+                "source": "hook",
+                "started_at": "2026-12-22T09:59:50Z",
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:00Z",
+                "workspace_label": ""
+              }
+            ],
+            "tray_activity": "none"
+          },
+          {
+            "has_live_activity": false,
+            "primary_phase": "completed",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "回合已完成",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "completed",
+                "pid": 500,
+                "session_key": "hook:claude_code:s1",
+                "source": "hook",
+                "started_at": "2026-12-22T09:59:50Z",
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:00Z",
+                "workspace_label": ""
+              }
+            ],
+            "tray_activity": "none"
+          },
+          {
+            "has_live_activity": false,
+            "primary_phase": "none",
+            "sessions": [],
+            "tray_activity": "none"
+          }
+        ]
+      },
+      "id": "27_fsm_inv4_completed_dwell_8s_decay_to_idle",
+      "input": {
+        "completed_dwell_seconds": 8.0,
+        "exit_grace_seconds": 2.5,
+        "ticks": [
+          {
+            "hooks": [
+              {
+                "agent_id": "claude_code",
+                "detail": "回合已完成",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "completed",
+                "pid": 500,
+                "session_key": "hook:claude_code:s1",
+                "source": "hook",
+                "started_at": "2026-12-22T09:59:50Z",
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:00Z",
+                "workspace_label": ""
+              }
+            ],
+            "now": "2026-12-22T10:00:00Z"
+          },
+          {
+            "hooks": [],
+            "now": "2026-12-22T10:00:07Z"
+          },
+          {
+            "hooks": [],
+            "now": "2026-12-22T10:00:09Z"
+          }
+        ]
+      },
+      "op": "merge_agent_signals"
+    },
+    {
+      "expected": {
+        "ticks": [
+          {
+            "has_live_activity": true,
+            "primary_phase": "running",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "思考中",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": null,
+                "session_key": "hook:claude_code:s2",
+                "source": "hook",
+                "started_at": "2026-12-22T09:59:55Z",
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:00Z",
+                "workspace_label": ""
+              }
+            ],
+            "tray_activity": "running"
+          },
+          {
+            "has_live_activity": true,
+            "primary_phase": "running",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "思考中",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": null,
+                "session_key": "hook:claude_code:s2",
+                "source": "hook",
+                "started_at": "2026-12-22T09:59:55Z",
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:00Z",
+                "workspace_label": ""
+              }
+            ],
+            "tray_activity": "running"
+          },
+          {
+            "has_live_activity": false,
+            "primary_phase": "completed",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "回合已完成",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "completed",
+                "pid": null,
+                "session_key": "hook:claude_code:s2",
+                "source": "hook",
+                "started_at": "2026-12-22T09:59:55Z",
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:03Z",
+                "workspace_label": ""
+              }
+            ],
+            "tray_activity": "none"
+          },
+          {
+            "has_live_activity": true,
+            "primary_phase": "running",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "进程活跃",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": 900,
+                "session_key": "proc:claude_code:900",
+                "source": "process_active",
+                "started_at": "2026-12-22T10:00:07Z",
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:07Z",
+                "workspace_label": ""
+              },
+              {
+                "agent_id": "claude_code",
+                "detail": "回合已完成",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "completed",
+                "pid": null,
+                "session_key": "hook:claude_code:s2",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:03Z",
+                "workspace_label": ""
+              }
+            ],
+            "tray_activity": "running"
+          }
+        ]
+      },
+      "id": "28_fsm_exit_grace_2_5s_and_pidless_cooldown_3s",
+      "input": {
+        "completed_dwell_seconds": 8.0,
+        "exit_grace_seconds": 2.5,
+        "ticks": [
+          {
+            "hooks": [
+              {
+                "agent_id": "claude_code",
+                "detail": "思考中",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": null,
+                "session_key": "hook:claude_code:s2",
+                "source": "hook",
+                "started_at": "2026-12-22T09:59:55Z",
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:00Z",
+                "workspace_label": ""
+              }
+            ],
+            "now": "2026-12-22T10:00:00Z"
+          },
+          {
+            "hooks": [],
+            "now": "2026-12-22T10:00:02Z"
+          },
+          {
+            "hooks": [
+              {
+                "agent_id": "claude_code",
+                "detail": "回合已完成",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "completed",
+                "pid": null,
+                "session_key": "hook:claude_code:s2",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:03Z",
+                "workspace_label": ""
+              }
+            ],
+            "now": "2026-12-22T10:00:03Z",
+            "processes": [
+              {
+                "agent_id": "claude_code",
+                "detail": "进程活跃",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": 900,
+                "session_key": "proc:claude_code:900",
+                "source": "process_active",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:03Z",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "hooks": [
+              {
+                "agent_id": "claude_code",
+                "detail": "回合已完成",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "completed",
+                "pid": null,
+                "session_key": "hook:claude_code:s2",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:03Z",
+                "workspace_label": ""
+              }
+            ],
+            "now": "2026-12-22T10:00:07Z",
+            "processes": [
+              {
+                "agent_id": "claude_code",
+                "detail": "进程活跃",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": 900,
+                "session_key": "proc:claude_code:900",
+                "source": "process_active",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:07Z",
+                "workspace_label": ""
+              }
+            ]
+          }
+        ]
+      },
+      "op": "merge_agent_signals"
+    },
+    {
+      "expected": {
+        "ticks": [
+          {
+            "has_live_activity": true,
+            "primary_phase": "running",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "执行工具",
+                "host_app": "",
+                "is_subagent": true,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": "p1",
+                "phase": "running",
+                "pid": 701,
+                "session_key": "hook:claude_code:p1:sub:sub12345678",
+                "source": "hook",
+                "started_at": "2026-12-22T10:00:00Z",
+                "subagent_id": "sub12345678",
+                "subagent_type": "Research",
+                "updated_at": "2026-12-22T10:00:00Z",
+                "workspace_label": ""
+              }
+            ],
+            "tray_activity": "running"
+          }
+        ]
+      },
+      "id": "29_fsm_hook_subagent_promotion_from_log",
+      "input": {
+        "ticks": [
+          {
+            "hooks": [
+              {
+                "agent_id": "claude_code",
+                "detail": "执行工具",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": 701,
+                "session_key": "hook:claude_code:sub12345678",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:00Z",
+                "workspace_label": ""
+              }
+            ],
+            "logs": [
+              {
+                "agent_id": "claude_code",
+                "detail": "执行工具",
+                "host_app": "",
+                "is_subagent": true,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": "p1",
+                "phase": "running",
+                "pid": null,
+                "session_key": "log:claude_code:p1:sub:sub12345678",
+                "source": "session_log",
+                "started_at": null,
+                "subagent_id": "sub12345678",
+                "subagent_type": "Research",
+                "updated_at": "2026-12-22T10:00:00Z",
+                "workspace_label": ""
+              }
+            ],
+            "now": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "op": "merge_agent_signals"
+    },
+    {
+      "expected": {
+        "ticks": [
+          {
+            "has_live_activity": false,
+            "primary_phase": "none",
+            "sessions": [],
+            "tray_activity": "none"
+          }
+        ]
+      },
+      "id": "30_fsm_disabled_prefs_clears_all",
+      "input": {
+        "prefs": {
+          "enabled": false
+        },
+        "ticks": [
+          {
+            "hooks": [
+              {
+                "agent_id": "claude_code",
+                "detail": "",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "claude_code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": null,
+                "session_key": "hook:claude_code:s1",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:00Z",
+                "workspace_label": ""
+              }
+            ],
+            "now": "2026-12-22T10:00:00Z"
+          }
+        ]
+      },
+      "op": "merge_agent_signals"
+    },
+    {
+      "expected": {
+        "elapsed": "01:24",
+        "groups": [
+          {
+            "agent_id": "claude_code",
+            "conversation_id": "p1",
+            "conversation_tag": "",
+            "display_phase_collapsed": "waiting_approval",
+            "display_phase_expanded": "waiting",
+            "effective_phase": "waiting_approval",
+            "group_key": "orca:claude_code:p1",
+            "has_waiting_subagent": true,
+            "host_app": "orca",
+            "parent_status": "等待子任务",
+            "parent_title": "Claude Code · diatom",
+            "parent_title_short": "Claude · diatom",
+            "parent_waiting_subagents": true,
+            "subagents": [
+              {
+                "phase": "waiting_approval",
+                "role": "Verifier",
+                "session_key": "orca:codex:c1",
+                "status": "等待审批 · git push"
+              },
+              {
+                "phase": "running",
+                "role": "子代理",
+                "session_key": "orca:hermes:c2",
+                "status": "执行 rg"
+              }
+            ],
+            "workspace_label": "diatom"
+          }
+        ],
+        "visible_keys": [
+          "orca:claude_code:p1",
+          "orca:codex:c1",
+          "orca:hermes:c2"
+        ]
+      },
+      "id": "31_grouping_inv6_min_phase_aggregation",
+      "input": {
+        "elapsed_started_at": "2026-12-22T10:00:41Z",
+        "now": "2026-12-22T10:02:05Z",
+        "sessions": [
+          {
+            "agent_id": "claude_code",
+            "detail": "等待子任务",
+            "host_app": "orca",
+            "is_subagent": false,
+            "label": "Claude Code",
+            "orca_session_id": "o-p1",
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "waiting",
+            "pid": null,
+            "session_key": "orca:claude_code:p1",
+            "source": "orca_session",
+            "started_at": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T10:02:00Z",
+            "workspace_label": "diatom"
+          },
+          {
+            "agent_id": "codex",
+            "detail": "等待审批 · git push",
+            "host_app": "orca",
+            "is_subagent": true,
+            "label": "Codex",
+            "orca_session_id": "o-c1",
+            "parent_orca_session_id": "o-p1",
+            "parent_session_id": "o-p1",
+            "phase": "waiting_approval",
+            "pid": null,
+            "session_key": "orca:codex:c1",
+            "source": "orca_session",
+            "started_at": "2026-12-22T10:01:00Z",
+            "subagent_id": "c1",
+            "subagent_type": "Verifier",
+            "updated_at": "2026-12-22T10:02:05Z",
+            "workspace_label": "diatom"
+          },
+          {
+            "agent_id": "hermes",
+            "detail": "执行 rg",
+            "host_app": "orca",
+            "is_subagent": true,
+            "label": "Hermes",
+            "orca_session_id": "o-c2",
+            "parent_orca_session_id": "o-p1",
+            "parent_session_id": "o-p1",
+            "phase": "running",
+            "pid": null,
+            "session_key": "orca:hermes:c2",
+            "source": "orca_session",
+            "started_at": "2026-12-22T10:01:10Z",
+            "subagent_id": "c2",
+            "subagent_type": "",
+            "updated_at": "2026-12-22T10:02:05Z",
+            "workspace_label": "diatom"
+          }
+        ]
+      },
+      "op": "grouping"
+    },
+    {
+      "expected": {
+        "elapsed": "2h05",
+        "groups": [
+          {
+            "agent_id": "claude_code",
+            "conversation_id": "conv-abcd1111",
+            "conversation_tag": "abcd11",
+            "display_phase_collapsed": "running",
+            "display_phase_expanded": "running",
+            "effective_phase": "running",
+            "group_key": "hook:claude_code:conv-abcd1111",
+            "has_waiting_subagent": false,
+            "host_app": "",
+            "parent_status": "思考中",
+            "parent_title": "Claude Code · abcd11",
+            "parent_title_short": "Claude · abcd11",
+            "parent_waiting_subagents": false,
+            "subagents": [],
+            "workspace_label": ""
+          },
+          {
+            "agent_id": "claude_code",
+            "conversation_id": "conv-abcd2222",
+            "conversation_tag": "abcd22",
+            "display_phase_collapsed": "completed",
+            "display_phase_expanded": "completed",
+            "effective_phase": "completed",
+            "group_key": "hook:claude_code:conv-abcd2222",
+            "has_waiting_subagent": false,
+            "host_app": "",
+            "parent_status": "已完成",
+            "parent_title": "Claude Code · abcd22",
+            "parent_title_short": "Claude · abcd22",
+            "parent_waiting_subagents": false,
+            "subagents": [],
+            "workspace_label": ""
+          }
+        ],
+        "visible_keys": [
+          "hook:claude_code:conv-abcd1111",
+          "hook:claude_code:conv-abcd2222"
+        ]
+      },
+      "id": "32_grouping_conversation_tags_and_compact",
+      "input": {
+        "compact": true,
+        "elapsed_started_at": "2026-12-22T10:00:00Z",
+        "now": "2026-12-22T12:05:00Z",
+        "sessions": [
+          {
+            "agent_id": "claude_code",
+            "detail": "思考中",
+            "host_app": "",
+            "is_subagent": false,
+            "label": "Claude Code",
+            "orca_session_id": null,
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "running",
+            "pid": null,
+            "session_key": "hook:claude_code:conv-abcd1111",
+            "source": "hook",
+            "started_at": "2026-12-22T12:00:00Z",
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T12:05:00Z",
+            "workspace_label": ""
+          },
+          {
+            "agent_id": "claude_code",
+            "detail": "回合已完成",
+            "host_app": "",
+            "is_subagent": false,
+            "label": "Claude Code",
+            "orca_session_id": null,
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "completed",
+            "pid": null,
+            "session_key": "hook:claude_code:conv-abcd2222",
+            "source": "hook",
+            "started_at": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T12:04:00Z",
+            "workspace_label": ""
+          }
+        ]
+      },
+      "op": "grouping"
+    },
+    {
+      "expected": {
+        "elapsed": "",
+        "groups": [
+          {
+            "agent_id": "claude_code",
+            "conversation_id": "p9",
+            "conversation_tag": "",
+            "display_phase_collapsed": "running",
+            "display_phase_expanded": "idle",
+            "effective_phase": "running",
+            "group_key": "conv:claude_code:p9",
+            "has_waiting_subagent": false,
+            "host_app": "",
+            "parent_status": "等待中",
+            "parent_title": "Claude Code",
+            "parent_title_short": "Claude",
+            "parent_waiting_subagents": true,
+            "subagents": [
+              {
+                "phase": "running",
+                "role": "子代理",
+                "session_key": "log:claude_code:p9:sub:a",
+                "status": "执行中"
+              },
+              {
+                "phase": "completed",
+                "role": "子代理",
+                "session_key": "log:claude_code:p9:sub:b",
+                "status": "已完成"
+              }
+            ],
+            "workspace_label": ""
+          },
+          {
+            "agent_id": "codex",
+            "conversation_id": "p8",
+            "conversation_tag": "",
+            "display_phase_collapsed": "running",
+            "display_phase_expanded": "running",
+            "effective_phase": "running",
+            "group_key": "log:codex:p8:sub:z",
+            "has_waiting_subagent": false,
+            "host_app": "",
+            "parent_status": null,
+            "parent_title": "Codex",
+            "parent_title_short": "Codex",
+            "parent_waiting_subagents": false,
+            "subagents": [
+              {
+                "phase": "running",
+                "role": "子代理",
+                "session_key": "log:codex:p8:sub:z",
+                "status": "执行中 · 执行测试"
+              }
+            ],
+            "workspace_label": ""
+          }
+        ],
+        "visible_keys": [
+          "log:claude_code:p9:sub:a",
+          "log:claude_code:p9:sub:b",
+          "log:codex:p8:sub:z"
+        ]
+      },
+      "id": "33_grouping_orphan_bucket_and_bare_orphan",
+      "input": {
+        "now": "2026-12-22T10:00:00Z",
+        "sessions": [
+          {
+            "agent_id": "claude_code",
+            "detail": "执行工具",
+            "host_app": "",
+            "is_subagent": true,
+            "label": "Claude Code",
+            "orca_session_id": null,
+            "parent_orca_session_id": null,
+            "parent_session_id": "p9",
+            "phase": "running",
+            "pid": null,
+            "session_key": "log:claude_code:p9:sub:a",
+            "source": "session_log",
+            "started_at": "2026-12-22T09:59:50Z",
+            "subagent_id": "a",
+            "subagent_type": "",
+            "updated_at": "2026-12-22T10:00:00Z",
+            "workspace_label": ""
+          },
+          {
+            "agent_id": "claude_code",
+            "detail": "子代理已完成",
+            "host_app": "",
+            "is_subagent": true,
+            "label": "Claude Code",
+            "orca_session_id": null,
+            "parent_orca_session_id": null,
+            "parent_session_id": "p9",
+            "phase": "completed",
+            "pid": null,
+            "session_key": "log:claude_code:p9:sub:b",
+            "source": "session_log",
+            "started_at": null,
+            "subagent_id": "b",
+            "subagent_type": "",
+            "updated_at": "2026-12-22T09:59:55Z",
+            "workspace_label": ""
+          },
+          {
+            "agent_id": "codex",
+            "detail": "执行测试",
+            "host_app": "",
+            "is_subagent": true,
+            "label": "Codex",
+            "orca_session_id": null,
+            "parent_orca_session_id": null,
+            "parent_session_id": "p8",
+            "phase": "running",
+            "pid": null,
+            "session_key": "log:codex:p8:sub:z",
+            "source": "session_log",
+            "started_at": "2026-12-22T09:59:40Z",
+            "subagent_id": "z",
+            "subagent_type": "",
+            "updated_at": "2026-12-22T10:00:00Z",
+            "workspace_label": ""
+          }
+        ]
+      },
+      "op": "grouping"
+    },
+    {
+      "expected": {
+        "elapsed": "",
+        "groups": [
+          {
+            "agent_id": "claude_code",
+            "conversation_id": "w1",
+            "conversation_tag": "",
+            "display_phase_collapsed": "waiting",
+            "display_phase_expanded": "waiting",
+            "effective_phase": "waiting",
+            "group_key": "hook:claude_code:w1",
+            "has_waiting_subagent": false,
+            "host_app": "",
+            "parent_status": "等待输入",
+            "parent_title": "Claude Code",
+            "parent_title_short": "Claude",
+            "parent_waiting_subagents": false,
+            "subagents": [],
+            "workspace_label": ""
+          },
+          {
+            "agent_id": "codex",
+            "conversation_id": "1",
+            "conversation_tag": "",
+            "display_phase_collapsed": "idle",
+            "display_phase_expanded": "idle",
+            "effective_phase": "idle",
+            "group_key": "proc:codex:1",
+            "has_waiting_subagent": false,
+            "host_app": "",
+            "parent_status": "等待中",
+            "parent_title": "Codex",
+            "parent_title_short": "Codex",
+            "parent_waiting_subagents": false,
+            "subagents": [],
+            "workspace_label": ""
+          }
+        ],
+        "visible_keys": [
+          "hook:claude_code:w1",
+          "proc:codex:1"
+        ]
+      },
+      "id": "34_grouping_include_idle_and_waiting_input",
+      "input": {
+        "include_idle": true,
+        "now": "2026-12-22T10:00:00Z",
+        "sessions": [
+          {
+            "agent_id": "claude_code",
+            "detail": "等待输入",
+            "host_app": "",
+            "is_subagent": false,
+            "label": "Claude Code",
+            "orca_session_id": null,
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "waiting",
+            "pid": null,
+            "session_key": "hook:claude_code:w1",
+            "source": "hook",
+            "started_at": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T10:00:00Z",
+            "workspace_label": ""
+          },
+          {
+            "agent_id": "codex",
+            "detail": "进程待机",
+            "host_app": "",
+            "is_subagent": false,
+            "label": "Codex",
+            "orca_session_id": null,
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "idle",
+            "pid": null,
+            "session_key": "proc:codex:1",
+            "source": "process",
+            "started_at": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T09:59:00Z",
+            "workspace_label": ""
+          }
+        ]
+      },
+      "op": "grouping"
+    },
+    {
+      "expected": {
+        "id_checks": [
+          true,
+          false,
+          true,
+          false
+        ],
+        "ticks": [
+          {
+            "cooldown_count": 1,
+            "events": [
+              {
+                "agent_id": "claude_code",
+                "category": "agent_waiting_approval",
+                "detail": "等待审批",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "session_key": "hook:claude_code:abcd1234-5678",
+                "subagent_type": "",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "cooldown_count": 1,
+            "events": []
+          },
+          {
+            "cooldown_count": 2,
+            "events": [
+              {
+                "agent_id": "claude_code",
+                "category": "agent_completed",
+                "detail": "已完成",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "session_key": "hook:claude_code:abcd1234-5678",
+                "subagent_type": "",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "cooldown_count": 2,
+            "events": []
+          },
+          {
+            "cooldown_count": 2,
+            "events": []
+          },
+          {
+            "cooldown_count": 0,
+            "events": []
+          }
+        ]
+      },
+      "id": "35_notify_approval_and_complete_cooldown",
+      "input": {
+        "id_pairs": [
+          [
+            "abcd1234",
+            "abcd1234-5678-90ef"
+          ],
+          [
+            "short1",
+            "short123"
+          ],
+          [
+            "abcdef123456",
+            "abcdef123456xyz"
+          ],
+          [
+            "abcd1234",
+            "abcd1234z"
+          ]
+        ],
+        "prefs": {
+          "notify_cooldown_seconds": 30,
+          "notify_on_approval": true,
+          "notify_on_complete": true
+        },
+        "ticks": [
+          {
+            "now": "2026-12-22T10:00:00Z",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "等待审批",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "waiting_approval",
+                "pid": null,
+                "session_key": "hook:claude_code:abcd1234-5678",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:00Z",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:10Z",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "等待审批",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "waiting_approval",
+                "pid": null,
+                "session_key": "hook:claude_code:abcd1234-5678",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:10Z",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:15Z",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "已完成",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "completed",
+                "pid": null,
+                "session_key": "hook:claude_code:abcd1234-5678",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:15Z",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:20Z",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": null,
+                "session_key": "hook:claude_code:abcd1234",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:20Z",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:25Z",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "已完成",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "completed",
+                "pid": null,
+                "session_key": "hook:claude_code:abcd1234",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:25Z",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:50Z",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "已完成",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "completed",
+                "pid": null,
+                "session_key": "hook:claude_code:abcd1234",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:50Z",
+                "workspace_label": ""
+              }
+            ]
+          }
+        ]
+      },
+      "op": "notifications"
+    },
+    {
+      "expected": {
+        "id_checks": [],
+        "ticks": [
+          {
+            "cooldown_count": 0,
+            "events": []
+          },
+          {
+            "cooldown_count": 0,
+            "events": []
+          }
+        ]
+      },
+      "id": "36_notify_subagent_complete_gating_and_stale_wait",
+      "input": {
+        "prefs": {
+          "notify_cooldown_seconds": 30,
+          "notify_on_complete": true,
+          "notify_on_subagent_complete": false
+        },
+        "ticks": [
+          {
+            "now": "2026-12-22T10:00:00Z",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "waiting",
+                "pid": null,
+                "session_key": "log:claude_code:s1",
+                "source": "session_log",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:00Z",
+                "workspace_label": ""
+              },
+              {
+                "agent_id": "codex",
+                "detail": "",
+                "host_app": "",
+                "is_subagent": true,
+                "label": "Codex",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": "p1",
+                "phase": "running",
+                "pid": null,
+                "session_key": "hook:codex:p1:sub:c1",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": "c1",
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:00Z",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:05Z",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "completed",
+                "pid": null,
+                "session_key": "log:claude_code:s1",
+                "source": "session_log",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T09:59:55Z",
+                "workspace_label": ""
+              },
+              {
+                "agent_id": "codex",
+                "detail": "",
+                "host_app": "",
+                "is_subagent": true,
+                "label": "Codex",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": "p1",
+                "phase": "completed",
+                "pid": null,
+                "session_key": "hook:codex:p1:sub:c1",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": "c1",
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:05Z",
+                "workspace_label": ""
+              }
+            ]
+          }
+        ]
+      },
+      "op": "notifications"
+    },
+    {
+      "expected": {
+        "id_checks": [],
+        "ticks": [
+          {
+            "cooldown_count": 1,
+            "events": [
+              {
+                "agent_id": "claude_code",
+                "category": "agent_completed",
+                "detail": "",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "session_key": "hook:claude_code:clk1",
+                "subagent_type": "",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "cooldown_count": 1,
+            "events": []
+          },
+          {
+            "cooldown_count": 1,
+            "events": []
+          }
+        ]
+      },
+      "id": "37_notify_clock_skew_clamp",
+      "input": {
+        "prefs": {
+          "notify_cooldown_seconds": 30,
+          "notify_on_complete": true
+        },
+        "ticks": [
+          {
+            "now": "2026-12-22T10:00:10Z",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "completed",
+                "pid": null,
+                "session_key": "hook:claude_code:clk1",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:10Z",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:07Z",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "running",
+                "pid": null,
+                "session_key": "hook:claude_code:clk1",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:07Z",
+                "workspace_label": ""
+              }
+            ]
+          },
+          {
+            "now": "2026-12-22T10:00:08Z",
+            "sessions": [
+              {
+                "agent_id": "claude_code",
+                "detail": "",
+                "host_app": "",
+                "is_subagent": false,
+                "label": "Claude Code",
+                "orca_session_id": null,
+                "parent_orca_session_id": null,
+                "parent_session_id": null,
+                "phase": "completed",
+                "pid": null,
+                "session_key": "hook:claude_code:clk1",
+                "source": "hook",
+                "started_at": null,
+                "subagent_id": null,
+                "subagent_type": "",
+                "updated_at": "2026-12-22T10:00:08Z",
+                "workspace_label": ""
+              }
+            ]
+          }
+        ]
+      },
+      "op": "notifications"
+    },
+    {
+      "expected": {
+        "active_count": 2,
+        "has_live_activity": false,
+        "idle_count": 1,
+        "main_count": 3,
+        "primary_phase": "completed",
+        "running_count": 0,
+        "standby_count": 1,
+        "structural_key": [
+          [
+            "claude_code",
+            "waiting",
+            "hook",
+            "hook:claude_code:w1",
+            "等待子任务",
+            null,
+            false,
+            null,
+            null,
+            "",
+            "",
+            "",
+            null,
+            null,
+            null
+          ],
+          [
+            "codex",
+            "completed",
+            "hook",
+            "hook:codex:c1",
+            "已完成",
+            null,
+            false,
+            null,
+            null,
+            "",
+            "",
+            "",
+            null,
+            null,
+            1797933540
+          ],
+          [
+            "hermes",
+            "idle",
+            "process",
+            "proc:hermes:1",
+            "",
+            null,
+            false,
+            null,
+            null,
+            "",
+            "",
+            "",
+            null,
+            null,
+            null
+          ]
+        ],
+        "subagent_count": 0,
+        "tray_activity": "none",
+        "waiting_count": 0
+      },
+      "id": "38_snapshot_has_live_activity_excludes_waiting",
+      "input": {
+        "observed_at": "2026-12-22T10:00:00Z",
+        "sessions": [
+          {
+            "agent_id": "claude_code",
+            "detail": "等待子任务",
+            "host_app": "",
+            "is_subagent": false,
+            "label": "Claude Code",
+            "orca_session_id": null,
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "waiting",
+            "pid": null,
+            "session_key": "hook:claude_code:w1",
+            "source": "hook",
+            "started_at": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T10:00:00Z",
+            "workspace_label": ""
+          },
+          {
+            "agent_id": "codex",
+            "detail": "已完成",
+            "host_app": "",
+            "is_subagent": false,
+            "label": "Codex",
+            "orca_session_id": null,
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "completed",
+            "pid": null,
+            "session_key": "hook:codex:c1",
+            "source": "hook",
+            "started_at": "2026-12-22T09:59:00Z",
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T09:59:55Z",
+            "workspace_label": ""
+          },
+          {
+            "agent_id": "hermes",
+            "detail": "",
+            "host_app": "",
+            "is_subagent": false,
+            "label": "Hermes",
+            "orca_session_id": null,
+            "parent_orca_session_id": null,
+            "parent_session_id": null,
+            "phase": "idle",
+            "pid": null,
+            "session_key": "proc:hermes:1",
+            "source": "process",
+            "started_at": null,
+            "subagent_id": null,
+            "subagent_type": "",
+            "updated_at": "2026-12-22T09:58:00Z",
+            "workspace_label": ""
+          }
+        ]
+      },
+      "op": "snapshot_props"
+    }
+  ],
+  "schema_version": 1,
+  "subcommand": "suite4-agents-orca",
+  "suite": "suite4_agents_orca"
+}

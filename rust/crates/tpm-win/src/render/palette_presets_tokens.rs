@@ -434,6 +434,31 @@ pub const fn resolve_chart_colors(is_dark: bool, id: PaletteId) -> [&'static str
         CHART_LIGHT[i]
     }
 }
+const TOKEN_TREND_LIGHT: [[&str; 3]; 6] = [
+    ["#0060D1", "#7C3AED", "#0D9488"], // Blue: blue / violet / teal
+    ["#3F4756", "#6D28D9", "#0F766E"], // Graphite: slate / violet / teal
+    ["#4F46E5", "#0D9488", "#C2410C"], // Indigo: indigo / teal / amber-rust
+    ["#0B7A70", "#2563EB", "#B45309"], // Teal: teal / blue / amber
+    ["#246653", "#9A3412", "#4338CA"], // Warm: forest / rust / indigo
+    ["#083EA0", "#5B21B6", "#0F6B5E"], // HC: navy / deep-violet / deep-teal
+];
+const TOKEN_TREND_DARK: [[&str; 3]; 6] = [
+    ["#5AA8FF", "#C084FC", "#2DD4BF"], // Blue: sky / lavender / mint
+    ["#C2C9D6", "#C084FC", "#2DD4BF"], // Graphite: silver / lavender / mint
+    ["#8B95FF", "#2DD4BF", "#F59E0B"], // Indigo: periwinkle / mint / amber
+    ["#2DD4BF", "#60A5FA", "#FBBF24"], // Teal: mint / sky / gold
+    ["#5CC4A5", "#FB923C", "#A5B4FC"], // Warm: sage / coral / periwinkle
+    ["#7CC9FF", "#D8B4FE", "#5EEAD4"], // HC: light-sky / light-violet / light-mint
+];
+/// Distinct 3-category hues (`输入 / 输出 / 缓存读`) for `Token 用量趋势` and Hero micro-bar (`F-09`).
+pub const fn resolve_token_trend_colors(is_dark: bool, id: PaletteId) -> [&'static str; 3] {
+    let i = id.index();
+    if is_dark {
+        TOKEN_TREND_DARK[i]
+    } else {
+        TOKEN_TREND_LIGHT[i]
+    }
+}
 #[allow(dead_code)] // Wired in Wave R11 Stage 2
 pub const fn resolve_heatmap_colors(is_dark: bool, id: PaletteId) -> [&'static str; 5] {
     let i = id.index();

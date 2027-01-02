@@ -1,44 +1,25 @@
 ﻿[CmdletBinding()]
 param(
-    [string]$TargetExe,
-    [string]$VenvPath
+    [string]$TargetExe
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $name = "Token Plan Monitor"
-if ($TargetExe) {
-    $targetPath = $TargetExe
-    $targetArgs = ""
-    $requiredPaths = @($targetPath)
+$targetPath = if ($TargetExe) { $TargetExe } else { Join-Path $root "dist\TokenPlanMonitor\TokenPlanMonitor.exe" }
+if (-not (Test-Path -LiteralPath $targetPath -PathType Leaf)) {
+    throw "Required file not found: $targetPath"
 }
-else {
-    $venvRoot = if ($VenvPath) { $VenvPath } else { Join-Path $root ".venv" }
-    $targetPath = Join-Path $venvRoot "Scripts\pythonw.exe"
-    $targetArgs = "-m token_plan_monitor"
-    $workingDir = $root
-    $icon = Join-Path $root "assets\app.ico"
-    $requiredPaths = @($targetPath, $icon)
-}
+
+$targetPath = (Resolve-Path -LiteralPath $targetPath).Path
+$workingDir = Split-Path -Parent $targetPath
+$iconLocation = "$targetPath,0"
+$targetArgs = ""
 $destinations = @(
     [Environment]::GetFolderPath("Desktop"),
     [Environment]::GetFolderPath("Programs")
 )
 
-foreach ($path in $requiredPaths) {
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        throw "Required file not found: $path"
-    }
-}
-$targetPath = (Resolve-Path -LiteralPath $targetPath).Path
-if ($TargetExe) {
-    $workingDir = Split-Path -Parent $targetPath
-    $iconLocation = "$targetPath,0"
-}
-else {
-    $icon = (Resolve-Path -LiteralPath $icon).Path
-    $iconLocation = "$icon,0"
-}
 foreach ($directory in $destinations) {
     if (-not $directory -or -not (Test-Path -LiteralPath $directory -PathType Container)) {
         throw "Shortcut destination not found: $directory"

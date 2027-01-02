@@ -196,7 +196,7 @@ import Testing
         #expect(fixtureCol.statusLabel == "运行中")
     }
 
-    @Test func uiP11ExpandedIslandOuterWidthStrictly368() {
+    @Test func uiP11ExpandedIslandOuterWidthStrictly384() {
         #expect(IslandGridMetrics.expandedRowWidth == 364)
         #expect(IslandGridMetrics.expandedOuterWidth() == 384)
         let layout = AgentRowGrid.islandLayout(

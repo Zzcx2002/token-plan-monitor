@@ -93,7 +93,7 @@ fn build_h3_jobs(
     ])
 }
 
-fn scene_overview_plan_critical_and_status_ok_dark(
+pub(crate) fn scene_overview_plan_critical_and_status_ok_dark(
     dark_base: &ViewState,
     renderer: &SharedRenderer,
 ) -> Result<RawSurfaceFrame, String> {
@@ -109,7 +109,7 @@ fn scene_overview_plan_critical_and_status_ok_dark(
                 used_percent: 24.0,
                 threshold_percent: 20.0,
                 tone: "normal".to_string(),
-                reset_label: "03:15 后重置".to_string(),
+                reset_label: "3h 15m".to_string(),
                 risk: String::new(),
                 quota: None,
                 used: None,
@@ -135,7 +135,7 @@ fn scene_overview_plan_critical_and_status_ok_dark(
                 used_percent: 95.0,
                 threshold_percent: 20.0,
                 tone: "warning".to_string(),
-                reset_label: "00:42 后重置".to_string(),
+                reset_label: "42m".to_string(),
                 risk: "余量偏紧".to_string(),
                 quota: None,
                 used: None,
@@ -156,7 +156,7 @@ fn scene_overview_plan_critical_and_status_ok_dark(
         std::sync::Arc::make_mut(m3)
             .dashboard
             .hero
-            .nearest_reset_label = "00:42 后重置".to_string();
+            .nearest_reset_label = "42m".to_string();
     }
     let ov = OverviewTabState::default();
     let tk = TokensTabState::default();

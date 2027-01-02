@@ -58,7 +58,11 @@ pub fn draw_badge_pill(
             Some(rgba_color(soft.error_border)),
             palette.danger_text,
         ),
-        BadgeTone::Success => (palette.status_ok_tint, None, palette.status_ok_text),
+        BadgeTone::Success => (
+            palette.status_ok_tint,
+            (palette.name == "dark").then(|| hex_color("#34A86B", 255)),
+            palette.status_ok_text,
+        ),
         BadgeTone::Muted => (palette.well_inset, None, palette.muted),
     };
     if is_hc {

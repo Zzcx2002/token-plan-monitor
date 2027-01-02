@@ -1,0 +1,1063 @@
+{
+  "case_count": 30,
+  "cases": [
+    {
+      "expected": {
+        "body_utf8": "",
+        "headers": {
+          "Authorization": "HMAC-SHA256 Credential=AKLT-DEMO-SYNTHETIC-0001/20260615/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=33b6ce69f27163540728ff996fb99caf32367984c09dfaa450f52e7ccb1a7dd5",
+          "Content-Type": "application/json; charset=utf-8",
+          "Host": "open.volcengineapi.com",
+          "X-Content-Sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "X-Date": "20260615T083045Z"
+        },
+        "method": "POST",
+        "ok": true,
+        "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+      },
+      "id": "01_volcengine_sigv4_empty_body",
+      "input": {
+        "access_key_id": "AKLT-DEMO-SYNTHETIC-0001",
+        "action": "GetAFPUsage",
+        "body": "",
+        "now": "2026-06-15T08:30:45Z",
+        "region": "cn-beijing",
+        "secret_access_key": "synthetic-volc-secret-key-0001"
+      },
+      "op": "sign_volcengine"
+    },
+    {
+      "expected": {
+        "body_utf8": "{\"Filter\":\"active/plan 100%\"}",
+        "headers": {
+          "Authorization": "HMAC-SHA256 Credential=AKLT-DEMO-SYNTHETIC-0002/20260615/cn-shanghai/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=b859e6336b4b9402dcd78e3785c2aa142d8eca83ec84b59fb6c7bc37eacca88c",
+          "Content-Type": "application/json; charset=utf-8",
+          "Host": "open.volcengineapi.com",
+          "X-Content-Sha256": "23f172ed85521a5ad023b2194a0701526caa316a5ea7f90b8542138c72f164ff",
+          "X-Date": "20260615T091200Z"
+        },
+        "method": "POST",
+        "ok": true,
+        "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&PageSize=20&ProjectName=demo%20team%2Falpha&Region=cn-shanghai&Version=2024-01-01"
+      },
+      "id": "02_volcengine_sigv4_json_body_extra_query",
+      "input": {
+        "access_key_id": "AKLT-DEMO-SYNTHETIC-0002",
+        "action": "GetCodingPlanUsage",
+        "body": "{\"Filter\":\"active/plan 100%\"}",
+        "extra_query": {
+          "PageSize": "20",
+          "ProjectName": "demo team/alpha"
+        },
+        "now": "2026-06-15T09:12:00Z",
+        "region": "cn-shanghai",
+        "secret_access_key": "synthetic-volc-secret+key/with=chars"
+      },
+      "op": "sign_volcengine"
+    },
+    {
+      "expected": {
+        "category": "configuration",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "03_volcengine_sigv4_missing_ak",
+      "input": {
+        "access_key_id": "   ",
+        "action": "GetAFPUsage",
+        "now": "2026-06-15T08:30:45Z",
+        "region": "cn-beijing",
+        "secret_access_key": "synthetic-secret"
+      },
+      "op": "sign_volcengine"
+    },
+    {
+      "expected": {
+        "body_utf8": "",
+        "headers": {
+          "authorization": "ACS3-HMAC-SHA256 Credential=LTAI-DEMO-SYNTHETIC-0001,SignedHeaders=content-type;host;x-acs-action;x-acs-content-sha256;x-acs-date;x-acs-signature-nonce;x-acs-version,Signature=60336f12bdb0612d25268f09315191ccd16c7946add1513d93ee6df6bae6402a",
+          "content-type": "application/json",
+          "host": "modelstudio.cn-beijing.aliyuncs.com",
+          "x-acs-action": "GenerateCLIAccessToken",
+          "x-acs-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "x-acs-date": "2026-06-15T10:00:00Z",
+          "x-acs-signature-nonce": "11111111-2222-4333-8444-555555555555",
+          "x-acs-version": "2026-02-10"
+        },
+        "method": "POST",
+        "ok": true,
+        "url": "https://modelstudio.cn-beijing.aliyuncs.com/modelstudio/cli/generateAccessToken"
+      },
+      "id": "04_aliyun_acs3_token_mint",
+      "input": {
+        "access_key_id": "LTAI-DEMO-SYNTHETIC-0001",
+        "action": "GenerateCLIAccessToken",
+        "body": "",
+        "host": "modelstudio.cn-beijing.aliyuncs.com",
+        "method": "POST",
+        "nonce": "11111111-2222-4333-8444-555555555555",
+        "now": "2026-06-15T10:00:00Z",
+        "path": "/modelstudio/cli/generateAccessToken",
+        "query": "",
+        "secret_access_key": "synthetic-aliyun-secret-0001",
+        "version": "2026-02-10"
+      },
+      "op": "sign_aliyun_acs3"
+    },
+    {
+      "expected": {
+        "body_utf8": "{\"BillingCycle\":\"2026-06\"}",
+        "headers": {
+          "authorization": "ACS3-HMAC-SHA256 Credential=STS-DEMO-SYNTHETIC-0002,SignedHeaders=content-type;host;x-acs-action;x-acs-content-sha256;x-acs-date;x-acs-security-token;x-acs-signature-nonce;x-acs-version,Signature=1c5769a4ed0282dc069c5392db360118e9ac4092ca92414b088d527b3e1bead6",
+          "content-type": "application/json",
+          "host": "business.aliyuncs.com",
+          "x-acs-action": "QueryAccountBalance",
+          "x-acs-content-sha256": "2f55cf79cb3545cc8e6883870adf679bbc7facf1eec7d1d51eac604f534bca49",
+          "x-acs-date": "2026-06-15T11:22:33Z",
+          "x-acs-security-token": "CAIS-DEMO-SYNTHETIC-STS-TOKEN",
+          "x-acs-signature-nonce": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+          "x-acs-version": "2017-12-14"
+        },
+        "method": "POST",
+        "ok": true,
+        "url": "https://business.aliyuncs.com/?BillingCycle=2026-06&PageNum=1"
+      },
+      "id": "05_aliyun_acs3_with_sts_query_body",
+      "input": {
+        "access_key_id": "STS-DEMO-SYNTHETIC-0002",
+        "action": "QueryAccountBalance",
+        "body": "{\"BillingCycle\":\"2026-06\"}",
+        "host": "business.aliyuncs.com",
+        "method": "POST",
+        "nonce": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "now": "2026-06-15T11:22:33Z",
+        "path": "/",
+        "query": "BillingCycle=2026-06&PageNum=1",
+        "secret_access_key": "synthetic-aliyun-secret-0002",
+        "security_token": "CAIS-DEMO-SYNTHETIC-STS-TOKEN",
+        "version": "2017-12-14"
+      },
+      "op": "sign_aliyun_acs3"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "snapshot": {
+          "plan_name": "Agent Plan Pro",
+          "plan_type": "agent_plan",
+          "queried_at": "2026-06-15T12:00:00Z",
+          "windows": [
+            {
+              "kind": "five_hour",
+              "quota": 1000.0,
+              "reset_at": "2026-06-15T16:00:00Z",
+              "used": 250.0,
+              "used_percent": 25.0
+            },
+            {
+              "kind": "weekly",
+              "quota": 5000.0,
+              "reset_at": "2026-06-20T00:00:00Z",
+              "used": 1250.5,
+              "used_percent": 25.009999999999998
+            },
+            {
+              "kind": "monthly",
+              "quota": 20000.0,
+              "reset_at": "2026-07-01T00:00:00Z",
+              "used": 4000.0,
+              "used_percent": 20.0
+            }
+          ]
+        }
+      },
+      "id": "06_volcengine_agent_plan_full_three_windows",
+      "input": {
+        "body": {
+          "Result": {
+            "AFPFiveHour": {
+              "Quota": 1000,
+              "ResetTime": 1781539200,
+              "Used": 250
+            },
+            "AFPMonthly": {
+              "Quota": 20000,
+              "ResetTime": "2026-07-01T00:00:00Z",
+              "Used": 4000
+            },
+            "AFPWeekly": {
+              "Quota": 5000,
+              "ResetTime": 1781913600000,
+              "Used": 1250.5
+            },
+            "PlanType": "pro"
+          }
+        },
+        "queried_at": "2026-06-15T12:00:00Z"
+      },
+      "op": "volcengine_parse_agent"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "snapshot": {
+          "plan_name": "Agent Plan Enterprise",
+          "plan_type": "agent_plan",
+          "queried_at": "2026-06-15T12:00:00Z",
+          "windows": [
+            {
+              "kind": "weekly",
+              "quota": 800.0,
+              "reset_at": "2026-06-21T16:00:00Z",
+              "used": 160.0,
+              "used_percent": 20.0
+            }
+          ]
+        }
+      },
+      "id": "07_volcengine_agent_plan_zero_quota_skip",
+      "input": {
+        "body": {
+          "Result": {
+            "AFPFiveHour": {
+              "Quota": 0,
+              "ResetTime": 0,
+              "Used": 0
+            },
+            "AFPWeekly": {
+              "Quota": 800,
+              "ResetTime": "2026-06-22T00:00:00+08:00",
+              "Used": 160
+            },
+            "PlanType": "Enterprise"
+          }
+        },
+        "queried_at": "2026-06-15T12:00:00Z"
+      },
+      "op": "volcengine_parse_agent"
+    },
+    {
+      "expected": {
+        "category": "parse",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "08_volcengine_agent_plan_malformed_parse_error",
+      "input": {
+        "body": {
+          "Result": {
+            "AFPFiveHour": {
+              "Quota": "not-a-number",
+              "Used": 10
+            }
+          }
+        },
+        "queried_at": "2026-06-15T12:00:00Z"
+      },
+      "op": "volcengine_parse_agent"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "snapshot": {
+          "plan_name": "Coding Plan",
+          "plan_type": "coding_plan",
+          "queried_at": "2026-06-15T12:00:00Z",
+          "windows": [
+            {
+              "kind": "five_hour",
+              "quota": null,
+              "reset_at": "2026-06-15T17:00:00Z",
+              "used": null,
+              "used_percent": 18.5
+            },
+            {
+              "kind": "weekly",
+              "quota": null,
+              "reset_at": "2026-06-22T00:00:00Z",
+              "used": null,
+              "used_percent": 42.0
+            },
+            {
+              "kind": "monthly",
+              "quota": null,
+              "reset_at": "2026-07-01T00:00:00Z",
+              "used": null,
+              "used_percent": 65.25
+            }
+          ]
+        }
+      },
+      "id": "09_volcengine_coding_plan_aliases_and_dedupe",
+      "input": {
+        "body": {
+          "Result": {
+            "QuotaUsage": [
+              {
+                "Level": "rolling_5h",
+                "Percent": 18.5,
+                "ResetTimestamp": 1781542800
+              },
+              {
+                "Percent": 99.0,
+                "ResetTime": 1781542900,
+                "Type": "5h"
+              },
+              {
+                "Period": "7d",
+                "ResetTime": "2026-06-22T00:00:00Z",
+                "UsedPercent": 42.0
+              },
+              {
+                "ResetTimestamp": 1782864000,
+                "UsagePercent": 65.25,
+                "Window": "month"
+              }
+            ]
+          }
+        },
+        "queried_at": "2026-06-15T12:00:00Z"
+      },
+      "op": "volcengine_parse_coding"
+    },
+    {
+      "expected": {
+        "category": "parse",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "10_volcengine_coding_plan_invalid_array",
+      "input": {
+        "body": {
+          "Result": {
+            "QuotaUsage": "should-be-list"
+          }
+        },
+        "queried_at": "2026-06-15T12:00:00Z"
+      },
+      "op": "volcengine_parse_coding"
+    },
+    {
+      "expected": {
+        "category": "authentication",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "11_volcengine_http_auth_error_metadata",
+      "input": {
+        "body_text": "{\"ResponseMetadata\":{\"Error\":{\"Code\":\"SignatureDoesNotMatch\",\"Message\":\"bad sig\"}}}",
+        "headers": {},
+        "now": "2026-06-15T12:00:00Z",
+        "status": 400
+      },
+      "op": "volcengine_http_classify"
+    },
+    {
+      "expected": {
+        "category": "transient_provider",
+        "ok": false,
+        "retry_after": 15.0
+      },
+      "id": "12_volcengine_http_429_retry_after",
+      "input": {
+        "body_text": "{\"ResponseMetadata\":{\"Error\":{\"Code\":\"Throttling\",\"Message\":\"rate limited\"}}}",
+        "headers": {
+          "Retry-After": "15"
+        },
+        "now": "2026-06-15T12:00:00Z",
+        "status": 429
+      },
+      "op": "volcengine_http_classify"
+    },
+    {
+      "expected": {
+        "category": "parse",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "13_volcengine_http_200_non_json_parse_error",
+      "input": {
+        "body_text": "<html>gateway ok but not json</html>",
+        "headers": {},
+        "now": "2026-06-15T12:00:00Z",
+        "status": 200
+      },
+      "op": "volcengine_http_classify"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "snapshot": {
+          "plan_name": "Token Plan 个人版 Standard",
+          "plan_type": "token_plan",
+          "queried_at": "2026-06-15T12:00:00Z",
+          "windows": [
+            {
+              "kind": "five_hour",
+              "quota": null,
+              "reset_at": "2026-06-15T17:00:00Z",
+              "used": null,
+              "used_percent": 12.5
+            },
+            {
+              "kind": "weekly",
+              "quota": null,
+              "reset_at": "2026-06-20T00:00:00Z",
+              "used": null,
+              "used_percent": 30.0
+            },
+            {
+              "kind": "monthly",
+              "quota": null,
+              "reset_at": "2026-07-01T00:00:00Z",
+              "used": null,
+              "used_percent": 45.0
+            }
+          ]
+        }
+      },
+      "id": "14_bailian_token_plan_datav2_and_spec",
+      "input": {
+        "envelope": {
+          "data": {
+            "DataV2": {
+              "data": {
+                "data": {
+                  "per1MonthPercentage": 0.45,
+                  "per1MonthResetTime": 1782864000000,
+                  "per1WeekPercentage": 0.3,
+                  "per1WeekResetTime": 1781913600000,
+                  "per2DayPercentage": 0.99,
+                  "per5HourPercentage": 0.125,
+                  "per5HourResetTime": 1781542800000
+                }
+              }
+            }
+          }
+        },
+        "queried_at": "2026-06-15T12:00:00Z",
+        "subscription_envelope": {
+          "data": {
+            "DataV2": {
+              "data": {
+                "specCode": "standard"
+              }
+            }
+          }
+        }
+      },
+      "op": "bailian_parse_token_plan"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "snapshot": {
+          "plan_name": "Coding Plan Pro",
+          "plan_type": "coding_plan",
+          "queried_at": "2026-06-15T12:00:00Z",
+          "windows": [
+            {
+              "kind": "five_hour",
+              "quota": 120.0,
+              "reset_at": "2026-06-15T17:00:00Z",
+              "used": 30.0,
+              "used_percent": 25.0
+            },
+            {
+              "kind": "weekly",
+              "quota": 600.0,
+              "reset_at": "2026-06-22T00:00:00Z",
+              "used": 150.0,
+              "used_percent": 25.0
+            }
+          ]
+        }
+      },
+      "id": "15_bailian_coding_plan_valid_instance",
+      "input": {
+        "envelope": {
+          "data": {
+            "data": {
+              "codingPlanInstanceInfos": [
+                {
+                  "codingPlanQuotaInfo": {
+                    "per5HourTotalQuota": 100,
+                    "per5HourUsedQuota": 100
+                  },
+                  "instanceType": "Basic",
+                  "status": "EXPIRED"
+                },
+                {
+                  "codingPlanQuotaInfo": {
+                    "per5HourQuotaNextRefreshTime": 1781542800000,
+                    "per5HourTotalQuota": 120,
+                    "per5HourUsedQuota": 30,
+                    "perBillMonthTotalQuota": 0,
+                    "perBillMonthUsedQuota": 0,
+                    "perWeekQuotaNextRefreshTime": "2026-06-22T00:00:00Z",
+                    "perWeekTotalQuota": 600,
+                    "perWeekUsedQuota": 150
+                  },
+                  "instanceType": "Pro",
+                  "status": "VALID"
+                }
+              ]
+            }
+          }
+        },
+        "queried_at": "2026-06-15T12:00:00Z"
+      },
+      "op": "bailian_parse_coding_plan"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "outcome": "token_expired"
+      },
+      "id": "16_bailian_gateway_not_logined_token_expired",
+      "input": {
+        "body_text": "{\"data\":{\"success\":false,\"errorCode\":\"Console.NotLogined\",\"errorMsg\":\"session expired\"}}",
+        "headers": {},
+        "now": "2026-06-15T12:00:00Z",
+        "status": 200
+      },
+      "op": "bailian_gateway_classify"
+    },
+    {
+      "expected": {
+        "category": "authentication",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "17_bailian_gateway_team_not_authorised",
+      "input": {
+        "body_text": "{\"success\":false,\"code\":\"Team.NotAuthorised\",\"message\":\"no team access\"}",
+        "headers": {},
+        "now": "2026-06-15T12:00:00Z",
+        "status": 200
+      },
+      "op": "bailian_gateway_classify"
+    },
+    {
+      "expected": {
+        "category": "authentication",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "18_bailian_pop_invalid_access_key",
+      "input": {
+        "body_text": "{\"Success\":false,\"Code\":\"InvalidAccessKeyId.NotFound\",\"Message\":\"Specified access key is not found\"}",
+        "headers": {},
+        "now": "2026-06-15T12:00:00Z",
+        "status": 400
+      },
+      "op": "bailian_pop_classify"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "snapshot": {
+          "plan_name": "Token Plan Pro",
+          "plan_type": "token_plan",
+          "queried_at": "2026-06-15T12:00:00Z",
+          "windows": [
+            {
+              "kind": "monthly",
+              "label": "当前周期",
+              "quota": 1000.0,
+              "reset_at": "2026-12-31T23:59:59Z",
+              "used": 275.0,
+              "used_percent": 27.500000000000004
+            }
+          ]
+        }
+      },
+      "id": "19_mimo_credits_long_cycle_and_remaining",
+      "input": {
+        "body": {
+          "code": 0,
+          "data": {
+            "period": {
+              "end_at": "2026-12-31T23:59:59Z",
+              "start_at": "2026-01-01T00:00:00Z"
+            },
+            "plan_code": "pro",
+            "quota": {
+              "remaining_credits": 725,
+              "total_credits": 1000
+            }
+          }
+        },
+        "queried_at": "2026-06-15T12:00:00Z"
+      },
+      "op": "mimo_parse_snapshot"
+    },
+    {
+      "expected": {
+        "category": "no_active_plan",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "20_mimo_no_active_plan_empty_quota",
+      "input": {
+        "body": {
+          "data": {
+            "plan_code": "",
+            "quota": null
+          }
+        },
+        "queried_at": "2026-06-15T12:00:00Z"
+      },
+      "op": "mimo_parse_snapshot"
+    },
+    {
+      "expected": {
+        "category": "provider",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "21_mimo_http_redirect_rejected",
+      "input": {
+        "body_text": "",
+        "headers": {
+          "Location": "https://evil.example.invalid/"
+        },
+        "now": "2026-06-15T12:00:00Z",
+        "status": 302
+      },
+      "op": "mimo_http_classify"
+    },
+    {
+      "expected": {
+        "category": "no_active_plan",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "22_mimo_http_404_no_active_plan",
+      "input": {
+        "body_text": "{\"error\":{\"code\":\"token_plan_not_found\",\"message\":\"no subscription\"}}",
+        "headers": {},
+        "now": "2026-06-15T12:00:00Z",
+        "status": 404
+      },
+      "op": "mimo_http_classify"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "snapshot": {
+          "plan_name": "Google AI Ultra",
+          "plan_type": "antigravity_plan",
+          "queried_at": "2026-06-15T12:00:00Z",
+          "windows": [
+            {
+              "kind": "five_hour",
+              "label": "Gemini 5 小时",
+              "quota": null,
+              "reset_at": "2026-06-15T17:00:00Z",
+              "used": null,
+              "used_percent": 28.0
+            },
+            {
+              "kind": "weekly",
+              "label": "Gemini 每周",
+              "quota": null,
+              "reset_at": "2026-06-21T00:00:00Z",
+              "used": null,
+              "used_percent": 55.0
+            },
+            {
+              "kind": "monthly",
+              "label": "Claude · GPT",
+              "quota": null,
+              "reset_at": "2026-06-15T15:00:00Z",
+              "used": null,
+              "used_percent": 80.0
+            }
+          ]
+        }
+      },
+      "id": "23_antigravity_tier1_groups_with_user_status_tier",
+      "input": {
+        "endpoints": [
+          {
+            "csrf_token": "demo-csrf-token",
+            "host": "127.0.0.1",
+            "pid": 4242,
+            "port": 51234,
+            "scheme": "https"
+          }
+        ],
+        "now": "2026-06-15T12:00:00Z",
+        "responses": [
+          {
+            "body": {
+              "quotaSummary": {
+                "groups": [
+                  {
+                    "buckets": [
+                      {
+                        "bucketId": "g_5h",
+                        "remainingFraction": 0.72,
+                        "resetTime": "2026-06-15T17:00:00Z",
+                        "window": "5h"
+                      },
+                      {
+                        "bucketId": "g_weekly",
+                        "remainingFraction": 0.45,
+                        "resetTime": "2026-06-21T00:00:00Z",
+                        "window": "weekly"
+                      }
+                    ],
+                    "displayName": "Gemini Pro"
+                  },
+                  {
+                    "buckets": [
+                      {
+                        "bucketId": "3p_5h",
+                        "remainingFraction": 0.2,
+                        "resetTime": "2026-06-15T15:00:00Z",
+                        "window": "5h"
+                      },
+                      {
+                        "bucketId": "3p_weekly",
+                        "remainingFraction": 0.6,
+                        "resetTime": "2026-06-20T00:00:00Z",
+                        "window": "weekly"
+                      }
+                    ],
+                    "displayName": "Claude Sonnet & GPT"
+                  }
+                ]
+              }
+            },
+            "method_path": "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+            "status": 200
+          },
+          {
+            "body": {
+              "userStatus": {
+                "userTier": {
+                  "name": "Google AI Ultra"
+                }
+              }
+            },
+            "method_path": "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+            "status": 200
+          }
+        ]
+      },
+      "op": "antigravity_client_query"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "snapshot": {
+          "plan_name": "Pro",
+          "plan_type": "antigravity_plan",
+          "queried_at": "2026-06-15T12:00:00Z",
+          "windows": [
+            {
+              "kind": "five_hour",
+              "label": "Gemini 主模型",
+              "quota": null,
+              "reset_at": "2026-06-15T16:00:00Z",
+              "used": null,
+              "used_percent": 20.0
+            },
+            {
+              "kind": "weekly",
+              "label": "Claude · GPT",
+              "quota": null,
+              "reset_at": "2026-06-20T00:00:00Z",
+              "used": null,
+              "used_percent": 50.0
+            },
+            {
+              "kind": "monthly",
+              "label": "AI Credits",
+              "quota": 500.0,
+              "reset_at": null,
+              "used": 150.0,
+              "used_percent": 30.0
+            }
+          ]
+        }
+      },
+      "id": "24_antigravity_tier2_user_status_fallback_ai_credits",
+      "input": {
+        "endpoints": [
+          {
+            "csrf_token": "demo-csrf-2",
+            "host": "127.0.0.1",
+            "pid": 4243,
+            "port": 51235,
+            "scheme": "https"
+          }
+        ],
+        "now": "2026-06-15T12:00:00Z",
+        "responses": [
+          {
+            "body": {},
+            "method_path": "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+            "status": 404
+          },
+          {
+            "body": {
+              "userStatus": {
+                "cascadeModelConfigData": {
+                  "clientModelConfigs": [
+                    {
+                      "label": "Gemini 2.5 Pro",
+                      "quotaInfo": {
+                        "remainingFraction": 0.8,
+                        "resetTime": "2026-06-15T16:00:00Z"
+                      }
+                    },
+                    {
+                      "label": "OpenAI o3",
+                      "quotaInfo": {
+                        "remainingFraction": 0.5,
+                        "resetTime": "2026-06-20T00:00:00Z"
+                      }
+                    }
+                  ]
+                },
+                "planStatus": {
+                  "availablePromptCredits": 350,
+                  "planInfo": {
+                    "monthlyPromptCredits": 500,
+                    "planName": "Pro"
+                  }
+                }
+              }
+            },
+            "method_path": "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+            "status": 200
+          }
+        ]
+      },
+      "op": "antigravity_client_query"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "snapshot": {
+          "plan_name": "Antigravity",
+          "plan_type": "antigravity_plan",
+          "queried_at": "2026-06-15T12:00:00Z",
+          "windows": [
+            {
+              "kind": "five_hour",
+              "label": "Gemini 主模型",
+              "quota": null,
+              "reset_at": "2026-06-15T18:00:00Z",
+              "used": null,
+              "used_percent": 100.0
+            },
+            {
+              "kind": "monthly",
+              "label": "Gemini Flash",
+              "quota": null,
+              "reset_at": "2026-06-15T19:00:00Z",
+              "used": null,
+              "used_percent": 37.5
+            }
+          ]
+        }
+      },
+      "id": "25_antigravity_tier3_model_configs_proto3_zero_default",
+      "input": {
+        "endpoints": [
+          {
+            "csrf_token": "demo-csrf-3",
+            "host": "127.0.0.1",
+            "pid": 4244,
+            "port": 51236,
+            "scheme": "http"
+          }
+        ],
+        "now": "2026-06-15T12:00:00Z",
+        "responses": [
+          {
+            "body": {},
+            "method_path": "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+            "status": 200
+          },
+          {
+            "body": {},
+            "method_path": "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+            "status": 500
+          },
+          {
+            "body": {
+              "clientModelConfigs": [
+                {
+                  "label": "Gemini 2.5 Pro",
+                  "quotaInfo": {
+                    "resetTime": "2026-06-15T18:00:00Z"
+                  }
+                },
+                {
+                  "label": "Gemini 2.5 Flash Lite",
+                  "quotaInfo": {
+                    "remainingFraction": 0.625,
+                    "resetTime": "2026-06-15T19:00:00Z"
+                  }
+                }
+              ]
+            },
+            "method_path": "/exa.language_server_pb.LanguageServerService/GetCommandModelConfigs",
+            "status": 200
+          }
+        ]
+      },
+      "op": "antigravity_client_query"
+    },
+    {
+      "expected": {
+        "csrf_token": "tok_abc_123",
+        "ports": [
+          55111,
+          55112
+        ]
+      },
+      "id": "26_antigravity_parse_csrf_and_ports",
+      "input": {
+        "args": "language_server_windows_x64.exe --csrf_token=tok_abc_123 --https_server_port=55111 --http_server_port 55112 --extension_server_port=55111"
+      },
+      "op": "antigravity_parse_args"
+    },
+    {
+      "expected": {
+        "ok": true,
+        "snapshot": {
+          "plan_name": "Codex Pro",
+          "plan_type": "codex_plan",
+          "queried_at": "2026-06-15T12:00:00Z",
+          "windows": [
+            {
+              "kind": "five_hour",
+              "label": "2 小时",
+              "quota": null,
+              "reset_at": "2026-06-15T17:00:00Z",
+              "used": null,
+              "used_percent": 22.5
+            },
+            {
+              "kind": "weekly",
+              "label": "3 天",
+              "quota": null,
+              "reset_at": "2026-06-18T00:00:00Z",
+              "used": null,
+              "used_percent": 64.0
+            }
+          ]
+        }
+      },
+      "id": "27_codex_rpc_rate_limits_custom_windows_and_plan",
+      "input": {
+        "queried_at": "2026-06-15T12:00:00Z",
+        "raw": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "planType": "pro",
+            "rateLimitsByLimitId": {
+              "codex": {
+                "primary": {
+                  "resetsAt": 1781542800,
+                  "usedPercent": 22.5,
+                  "windowDurationMins": 120
+                },
+                "secondary": {
+                  "resetsAt": "2026-06-18T00:00:00Z",
+                  "usedPercent": 64.0,
+                  "windowDurationMins": 4320
+                }
+              },
+              "other": {
+                "primary": {
+                  "usedPercent": 95,
+                  "windowDurationMins": 300
+                }
+              }
+            }
+          }
+        }
+      },
+      "op": "codex_parse_rate_limits"
+    },
+    {
+      "expected": {
+        "found": true,
+        "observed_at": "2026-06-15T10:00:00Z",
+        "snapshot": {
+          "plan_name": "Codex Plus",
+          "plan_type": "codex_plan",
+          "queried_at": "2026-06-15T10:00:00Z",
+          "windows": [
+            {
+              "kind": "five_hour",
+              "quota": null,
+              "reset_at": "2026-06-15T16:13:20Z",
+              "used": null,
+              "used_percent": 12.0
+            }
+          ]
+        }
+      },
+      "id": "28_codex_session_jsonl_reverse_scan_codex_priority",
+      "input": {
+        "lines": [
+          "{\"timestamp\":\"2026-06-15T10:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"rate_limits\":{\"limit_id\":\"codex\",\"plan_type\":\"plus\",\"primary\":{\"used_percent\":12,\"window_minutes\":300,\"resets_at\":1781540000}}}}",
+          "not json at all rate_limits",
+          "{\"timestamp\":\"2026-06-15T11:30:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"rate_limits\":{\"limit_id\":\"codex_spark\",\"plan_type\":\"plus\",\"primary\":{\"used_percent\":88,\"window_minutes\":45,\"resets_at\":1781541000}}}}"
+        ],
+        "now": "2026-06-15T12:00:00Z"
+      },
+      "op": "codex_parse_jsonl"
+    },
+    {
+      "expected": {
+        "category": "authentication",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "29_codex_rpc_error_not_logged_in",
+      "input": {
+        "resp": {
+          "error": {
+            "code": -32001,
+            "message": "User is not authenticated; please run codex login"
+          },
+          "id": 2,
+          "jsonrpc": "2.0"
+        }
+      },
+      "op": "codex_rpc_error_classify"
+    },
+    {
+      "expected": {
+        "category": "no_active_plan",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "30_codex_rpc_error_no_plan",
+      "input": {
+        "resp": {
+          "error": {
+            "code": "no_plan",
+            "message": "api_key mode has no rate limit plan"
+          },
+          "id": 2,
+          "jsonrpc": "2.0"
+        }
+      },
+      "op": "codex_rpc_error_classify"
+    }
+  ],
+  "schema_version": 1,
+  "subcommand": "suite1-provider",
+  "suite": "suite1_providers"
+}

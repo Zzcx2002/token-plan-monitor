@@ -44,7 +44,7 @@ enum BentoLayoutMetrics {
         return max(120, contentWidth)
     }
 
-    /// `>= 780pt` -> 9-column attribution table; `< 780pt` -> 6-column table.
+    /// `>= 800pt` -> 9-column attribution table; `< 800pt` -> 6-column table.
     static func attributionColumnCount(contentWidth: CGFloat) -> Int {
         contentWidth >= attribution9ColMinWidth ? 9 : 6
     }

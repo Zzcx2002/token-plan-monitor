@@ -30,12 +30,14 @@ pub(crate) const HEATMAP_ROWS: usize = 7;
 pub(crate) const HEATMAP_CELL_DP: f32 = 10.0;
 pub(crate) const HEATMAP_GAP_DP: f32 = 3.0;
 pub(crate) const HEATMAP_RADIUS_DP: f32 = 2.5;
-pub(crate) const HEATMAP_BEFORE_NOTE: &str = "早于数据起始日的格子留空显示";
+pub(crate) const HEATMAP_BEFORE_NOTE: &str = "早于数据起始日的格子以虚线占位";
 pub(crate) const HEATMAP_GRID_W_DP: f32 =
     HEATMAP_COLS as f32 * HEATMAP_CELL_DP + (HEATMAP_COLS as f32 - 1.0) * HEATMAP_GAP_DP;
-pub(crate) const HEATMAP_RIGHT_COL_OFFSET_DP: f32 = HEATMAP_GRID_W_DP + 24.0;
+pub(crate) const HEATMAP_RIGHT_COL_OFFSET_DP: f32 = HEATMAP_GRID_W_DP + 30.0;
+pub(crate) const HEATMAP_CARD_H_DP: f32 = 172.0;
+pub(crate) const HEATMAP_TOOLTIP_RIGHT_MARGIN_DP: f32 = 8.0;
 
-/// Place heatmap hover tooltip in the clean `62dp` band below the `12x7` grid,
+/// Place heatmap hover tooltip in the clean `70dp` band below the `12x7` grid,
 /// clear of the attribution summary line, `"近 12 周活跃热力"` header, grid, and right column.
 #[cfg(any(test, feature = "ui-snapshot"))]
 #[inline]
@@ -57,7 +59,7 @@ pub(crate) fn heatmap_tooltip_anchor_for_cell(
         .map(|l| estimate_text_width_dp(l, 11.0))
         .fold(40.0_f32, f32::max)
         + 16.0;
-    let max_tx = (gx + HEATMAP_RIGHT_COL_OFFSET_DP - 4.0 - tw).max(gx);
+    let max_tx = (gx + HEATMAP_RIGHT_COL_OFFSET_DP - HEATMAP_TOOLTIP_RIGHT_MARGIN_DP - tw).max(gx);
     let desired_tx = cell_x.clamp(gx, max_tx);
     ((desired_tx - 12.0).max(8.0), header_bottom + 172.0)
 }
@@ -231,7 +233,7 @@ pub(crate) fn render_bento_heatmap_with_currency(
 
     let pid = dash.ui_prefs.palette;
     let hm = resolve_heatmap_colors(is_dark, pid);
-    let card_h = 164.0;
+    let card_h = HEATMAP_CARD_H_DP;
     draw_bento_card(
         pm,
         origin_x,
@@ -291,9 +293,7 @@ pub(crate) fn render_bento_heatmap_with_currency(
         );
     }
 
-    let grid_w =
-        HEATMAP_COLS as f32 * HEATMAP_CELL_DP + (HEATMAP_COLS as f32 - 1.0) * HEATMAP_GAP_DP;
-    let rx = gx + grid_w + 24.0;
+    let rx = gx + HEATMAP_RIGHT_COL_OFFSET_DP;
     let rw = (origin_x + content_w - 16.0 - rx).max(80.0);
     let (sw_step, sw_w, sw_x0, hi_dx, leg_y) = if rw >= 120.0 {
         (15.0_f32, cell_px, 22.0_f32, 100.0_f32, header_bottom + 12.0)

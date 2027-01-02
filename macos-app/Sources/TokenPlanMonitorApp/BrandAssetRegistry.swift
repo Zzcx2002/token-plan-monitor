@@ -158,13 +158,40 @@ struct BrandIconView: View {
     let size: CGFloat
     let theme: ResolvedTheme
     var island: Bool = false
+    var nonCircularDarkSurface: Bool = false
 
-    var body: some View {
-        let darkSurface = theme.isDark || island
-        let usesOpenClawBacking = BrandAssetRegistry.usesOpenclawDarkBacking(
+    static func usesCircularBacking(
+        id: String,
+        darkSurface: Bool,
+        island: Bool,
+        nonCircularDarkSurface: Bool
+    ) -> Bool {
+        !nonCircularDarkSurface && BrandAssetRegistry.usesOpenclawDarkBacking(
             id: id,
             dark: darkSurface,
             island: island
+        )
+    }
+
+    static func resolvedImage(
+        id: String,
+        darkSurface: Bool,
+        island: Bool,
+        nonCircularDarkSurface: Bool
+    ) -> NSImage? {
+        if nonCircularDarkSurface && darkSurface {
+            return BrandAssetRegistry.nonCircularDarkIconImage(for: id)
+        }
+        return BrandAssetRegistry.iconImage(for: id, dark: darkSurface, island: island)
+    }
+
+    var body: some View {
+        let darkSurface = theme.isDark || island
+        let usesOpenClawBacking = Self.usesCircularBacking(
+            id: id,
+            darkSurface: darkSurface,
+            island: island,
+            nonCircularDarkSurface: nonCircularDarkSurface
         )
         let backingDiameter = usesOpenClawBacking
             ? BrandAssetRegistry.openclawBackingDiameter(forIconSize: size)
@@ -178,7 +205,12 @@ struct BrandIconView: View {
                     .fill(OpenClawBackingTokens.backingColor(highContrast: theme.isHighContrast).color)
                     .frame(width: backingDiameter, height: backingDiameter)
             }
-            if let image = BrandAssetRegistry.iconImage(for: id, dark: darkSurface, island: island) {
+            if let image = Self.resolvedImage(
+                id: id,
+                darkSurface: darkSurface,
+                island: island,
+                nonCircularDarkSurface: nonCircularDarkSurface
+            ) {
                 let rendered = Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)

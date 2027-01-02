@@ -45,6 +45,192 @@ enum HistoryChartColors {
         case (true, true): return RGBA(hex: "#FCD34D")
         }
     }
+
+    /// Exact Wave H4-A §2.1 X-axis tick text colors (Std AA / HC AAA).
+    static func axisTickColor(isDark: Bool, isHighContrast: Bool) -> RGBA {
+        switch (isDark, isHighContrast) {
+        case (false, false): return RGBA(hex: "#525D70")
+        case (true, false): return RGBA(hex: "#9AA3B5")
+        case (false, true): return RGBA(hex: "#353840")
+        case (true, true): return RGBA(hex: "#CFD6E4")
+        }
+    }
+}
+
+struct HistoryXAxisTick: Equatable, Identifiable {
+    let id: Int
+    let xNorm: Double
+    let label: String
+}
+
+enum HistoryXAxisTickBuilder {
+    static let minSlotWidth: CGFloat = 44.0
+    static let minHorizontalGap: CGFloat = 8.0
+
+    static func estimatedLabelWidth(for label: String) -> CGFloat {
+        max(32.0, CGFloat(label.count) * 6.5)
+    }
+
+    static func targetTickBounds(for rangeLabel: String) -> ClosedRange<Int> {
+        switch rangeLabel {
+        case "24h": return 4...6
+        case "7d": return 4...7
+        case "30d", "90d": return 4...6
+        default: return 4...6
+        }
+    }
+
+    static func formatLabel(_ raw: String, rangeLabel: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if rangeLabel == "24h" {
+            let parts = trimmed.split(whereSeparator: { $0 == "T" || $0 == " " })
+            if let timePart = parts.last(where: { $0.contains(":") }) {
+                let comps = timePart.split(separator: ":")
+                if comps.count >= 2 {
+                    return "\(comps[0].prefix(2)):\(comps[1].prefix(2))"
+                }
+            }
+            return trimmed
+        }
+        let datePart = trimmed.split(whereSeparator: { $0 == "T" || $0 == " " }).first.map(String.init) ?? trimmed
+        let normalized = datePart.replacingOccurrences(of: "/", with: "-")
+        let segs = normalized.split(separator: "-")
+        if segs.count >= 3, segs[0].count == 4 {
+            return "\(segs[1].prefix(2))-\(segs[2].prefix(2))"
+        }
+        if segs.count == 2 {
+            return "\(segs[0].prefix(2))-\(segs[1].prefix(2))"
+        }
+        return normalized
+    }
+
+    static func buildTicks(
+        samples: [(xNorm: Double, rawLabel: String)],
+        rangeLabel: String,
+        plotWidth: CGFloat
+    ) -> [HistoryXAxisTick] {
+        let sorted = samples
+            .filter { $0.xNorm.isFinite }
+            .map { (xNorm: max(0.0, min(1.0, $0.xNorm)), label: formatLabel($0.rawLabel, rangeLabel: rangeLabel)) }
+            .filter { !$0.label.isEmpty }
+            .sorted { $0.xNorm < $1.xNorm }
+        guard !sorted.isEmpty else { return [] }
+
+        var unique: [(xNorm: Double, label: String)] = []
+        for item in sorted {
+            if let last = unique.last, last.label == item.label {
+                continue
+            }
+            unique.append(item)
+        }
+        guard unique.count > 1 else {
+            return [HistoryXAxisTick(id: 0, xNorm: unique[0].xNorm, label: unique[0].label)]
+        }
+
+        let effectiveWidth = max(plotWidth, 88.0)
+        let maxByWidth = max(2, Int(floor(effectiveWidth / minSlotWidth)))
+        let bounds = targetTickBounds(for: rangeLabel)
+        let preferredMax = rangeLabel == "7d" ? bounds.upperBound : min(bounds.upperBound, 5)
+        let targetCount: Int
+        if unique.count <= 2 || maxByWidth <= 2 {
+            targetCount = 2
+        } else {
+            targetCount = min(unique.count, min(max(bounds.lowerBound, preferredMax), maxByWidth))
+        }
+
+        var selectedIndices: [Int] = [0]
+        if targetCount > 2 {
+            let startX = unique[0].xNorm
+            let spanX = max(0.0001, unique[unique.count - 1].xNorm - startX)
+            var used = Set<Int>([0, unique.count - 1])
+            for i in 1..<(targetCount - 1) {
+                let goal = startX + spanX * Double(i) / Double(targetCount - 1)
+                let candidates = (1..<(unique.count - 1)).filter { !used.contains($0) }
+                if let best = candidates.min(by: { abs(unique[$0].xNorm - goal) < abs(unique[$1].xNorm - goal) }) {
+                    selectedIndices.append(best)
+                    used.insert(best)
+                }
+            }
+        }
+        selectedIndices.append(unique.count - 1)
+        selectedIndices.sort()
+
+        func span(for idx: Int) -> (left: CGFloat, right: CGFloat) {
+            let item = unique[idx]
+            let w = estimatedLabelWidth(for: item.label)
+            if idx == selectedIndices.first && item.xNorm <= 0.05 {
+                return (0, min(effectiveWidth, w))
+            }
+            if idx == selectedIndices.last && item.xNorm >= 0.95 {
+                return (max(0, effectiveWidth - w), effectiveWidth)
+            }
+            let center = max(w * 0.5, min(effectiveWidth - w * 0.5, CGFloat(item.xNorm) * effectiveWidth))
+            return (center - w * 0.5, center + w * 0.5)
+        }
+
+        guard let firstIdx = selectedIndices.first, let lastIdx = selectedIndices.last else { return [] }
+        let lastSpan = span(for: lastIdx)
+        var kept: [Int] = [firstIdx]
+        var prevRight = span(for: firstIdx).right
+        for idx in selectedIndices.dropFirst().dropLast() {
+            let s = span(for: idx)
+            if s.left - prevRight >= minHorizontalGap && lastSpan.left - s.right >= minHorizontalGap {
+                kept.append(idx)
+                prevRight = s.right
+            }
+        }
+        if lastIdx != firstIdx {
+            kept.append(lastIdx)
+        }
+
+        return kept.enumerated().map { offset, idx in
+            HistoryXAxisTick(id: offset, xNorm: unique[idx].xNorm, label: unique[idx].label)
+        }
+    }
+}
+
+struct HistoryXAxisTicksRow: View {
+    let samples: [(xNorm: Double, rawLabel: String)]
+    let rangeLabel: String
+    let palette: SchemeAPalette
+
+    var body: some View {
+        let tickColor = HistoryChartColors.axisTickColor(
+            isDark: palette.isDark,
+            isHighContrast: palette.isHighContrast
+        ).color
+        GeometryReader { geo in
+            let plotWidth = max(1, geo.size.width)
+            let ticks = HistoryXAxisTickBuilder.buildTicks(
+                samples: samples,
+                rangeLabel: rangeLabel,
+                plotWidth: plotWidth
+            )
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(ticks.enumerated()), id: \.element.id) { idx, tick in
+                    let estW = HistoryXAxisTickBuilder.estimatedLabelWidth(for: tick.label)
+                    let centerX: CGFloat = {
+                        if idx == 0 && tick.xNorm <= 0.05 {
+                            return min(plotWidth - estW * 0.5, estW * 0.5)
+                        }
+                        if idx == ticks.count - 1 && tick.xNorm >= 0.95 {
+                            return max(estW * 0.5, plotWidth - estW * 0.5)
+                        }
+                        let rawX = CGFloat(tick.xNorm) * plotWidth
+                        return max(estW * 0.5, min(plotWidth - estW * 0.5, rawX))
+                    }()
+                    Text(tick.label)
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(tickColor)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .position(x: centerX, y: 8)
+                }
+            }
+        }
+        .frame(height: 16)
+    }
 }
 
 extension FFIBridge.Runtime {
@@ -101,7 +287,13 @@ struct HistoryPlanChartView: View {
 
     private var accessibilitySummary: String {
         let remStr = latestRemainingPct.map { String(format: "%.1f%%", $0) } ?? "暂无"
-        return "套餐余量历史，区间 \(rangeLabel)，共 \(cycles.count) 段周期 \(totalSamples) 个采样点，最新剩余 \(remStr)，重置断线 \(resetMarksX.count) 处，告警线 \(Int(thresholdPct.rounded()))%"
+        return "套餐余量历史，区间 \(rangeLabel)，共 \(cycles.count) 段周期 \(totalSamples) 个采样点，最新剩余 \(remStr)，重置断线 \(resetMarksX.count) 处，告警阈值 \(Int(thresholdPct.rounded()))%"
+    }
+
+    private var axisSamples: [(xNorm: Double, rawLabel: String)] {
+        cycles.flatMap { cycle in
+            cycle.samples.map { (xNorm: $0.xNorm, rawLabel: $0.timestampLabel) }
+        }
     }
 
     var body: some View {
@@ -219,8 +411,15 @@ struct HistoryPlanChartView: View {
                     .frame(maxWidth: .infinity)
                 }
 
+                HistoryXAxisTicksRow(
+                    samples: axisSamples,
+                    rangeLabel: rangeLabel,
+                    palette: palette
+                )
+                .padding(.leading, 40)
+
                 HStack(spacing: 10) {
-                    Text("告警线 \(Int(clampedThreshold.rounded()))%")
+                    Text("告警阈值 \(Int(clampedThreshold.rounded()))%")
                         .font(.system(size: 10, weight: .semibold).monospacedDigit())
                         .foregroundStyle(thresholdColor.color)
                     if !resetMarksX.isEmpty {
@@ -293,20 +492,22 @@ struct HistoryMeteredChartView: View {
                 }
                 .frame(height: 176)
 
-                HStack {
-                    Text(points.first?.bucket ?? "")
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(palette.muted.color)
-                    Spacer()
-                    if let budget = dailyBudget, budget.isFinite, budget > 0 {
+                HistoryXAxisTicksRow(
+                    samples: points.enumerated().map { idx, p in
+                        let xNorm = points.count > 1 ? Double(idx) / Double(points.count - 1) : 0.5
+                        return (xNorm: xNorm, rawLabel: p.bucket)
+                    },
+                    rangeLabel: rangeLabel,
+                    palette: palette
+                )
+
+                if let budget = dailyBudget, budget.isFinite, budget > 0 {
+                    HStack {
+                        Spacer()
                         Text(String(format: "日预算 %@%.2f", currencySymbol, budget))
                             .font(.system(size: 10, weight: .medium).monospacedDigit())
                             .foregroundStyle(palette.textSecondary.color)
-                        Spacer()
                     }
-                    Text(points.last?.bucket ?? "")
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(palette.muted.color)
                 }
             }
             .accessibilityElement(children: .ignore)

@@ -238,7 +238,8 @@ struct OverviewPage: View {
                             BrandIconView(
                                 id: Self.modelBrandId(in: model.name),
                                 size: 14,
-                                theme: theme
+                                theme: theme,
+                                nonCircularDarkSurface: true
                             )
                             Text(model.name)
                                 .font(.system(size: 11, weight: .medium))

@@ -1,0 +1,1715 @@
+{
+  "case_count": 28,
+  "cases": [
+    {
+      "expected": {
+        "balance": {
+          "cash_balance": "200",
+          "credit_balance": "20",
+          "currency": "CNY",
+          "frozen_balance": "5",
+          "granted_balance": "38.4",
+          "is_available": true,
+          "points": [
+            {
+              "expires_at": null,
+              "label": "代金券/赠金",
+              "remaining": "38.4",
+              "total": null,
+              "unit": "CNY"
+            },
+            {
+              "expires_at": null,
+              "label": "信用额度",
+              "remaining": "20",
+              "total": null,
+              "unit": "CNY"
+            }
+          ],
+          "queried_at": "2026-12-22T10:00:00Z",
+          "total_available": "258.4"
+        },
+        "ok": true
+      },
+      "id": "01_volcengine_balance_cash_coupon_credit",
+      "input": {
+        "body": {
+          "Result": {
+            "AvailableBalance": "258.40",
+            "CashBalance": "200.00",
+            "CouponAmount": "38.40",
+            "CreditLimit": "20.00",
+            "Currency": "RMB",
+            "FreezeAmount": "5.00"
+          }
+        },
+        "queried_at": "2026-12-22T10:00:00Z"
+      },
+      "op": "volcengine_balance"
+    },
+    {
+      "expected": {
+        "bills": [
+          {
+            "account_id": "volc_main",
+            "actual_cost": "15",
+            "currency": "CNY",
+            "date": "2026-12-20",
+            "discount_cost": "2",
+            "grant_offset": "1",
+            "model": "doubao-seed-2-0-pro",
+            "original_cost": "18",
+            "source": "volcengine_bill",
+            "usage": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "reasoning_tokens": 0,
+              "requests": 0
+            }
+          },
+          {
+            "account_id": "volc_main",
+            "actual_cost": "4.5",
+            "currency": "CNY",
+            "date": "2026-12-22",
+            "discount_cost": "0.5",
+            "grant_offset": "0",
+            "model": "deepseek-v3",
+            "original_cost": "5",
+            "source": "volcengine_bill",
+            "usage": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "reasoning_tokens": 0,
+              "requests": 0
+            }
+          }
+        ],
+        "ok": true,
+        "truncated": false
+      },
+      "id": "02_volcengine_bills_multipage_ark_filter",
+      "input": {
+        "account_id": "volc_main",
+        "end_date": "2026-12-22",
+        "now": "2026-12-22T12:00:00Z",
+        "pages": [
+          {
+            "body": {
+              "Result": {
+                "HasNext": true,
+                "List": [
+                  {
+                    "CouponAmount": "1.000",
+                    "Currency": "CNY",
+                    "ExpenseDate": "2026-12-20 00:00:00",
+                    "ModelName": "doubao-seed-2-0-pro",
+                    "OriginalBillAmount": "15.000",
+                    "PayableAmount": "12.345",
+                    "PreferentialBillAmount": "1.655",
+                    "Product": "Ark"
+                  },
+                  {
+                    "Currency": "CNY",
+                    "ExpenseDate": "2026-12-20",
+                    "ModelName": "ecs-c1",
+                    "PayableAmount": "99.00",
+                    "Product": "ECS"
+                  }
+                ]
+              }
+            },
+            "status": 200
+          },
+          {
+            "body": {
+              "Result": {
+                "HasNext": false,
+                "List": [
+                  {
+                    "CouponAmount": "0",
+                    "Currency": "CNY",
+                    "ExpenseDate": "2026-12-20",
+                    "ModelName": "doubao-seed-2-0-pro",
+                    "OriginalBillAmount": "3.000",
+                    "PayableAmount": "2.655",
+                    "PreferentialBillAmount": "0.345",
+                    "ProductZh": "火山方舟推理"
+                  },
+                  {
+                    "BillingDate": "2026-12-22",
+                    "CouponAmount": "0",
+                    "Currency": "CNY",
+                    "Element": "deepseek-v3",
+                    "OriginalBillAmount": "5.00",
+                    "PayableAmount": "4.50",
+                    "PreferentialBillAmount": "0.50",
+                    "Product": "maas"
+                  }
+                ]
+              }
+            },
+            "status": 200
+          }
+        ],
+        "region": "cn-beijing",
+        "start_date": "2026-12-20"
+      },
+      "op": "volcengine_bills"
+    },
+    {
+      "expected": {
+        "category": "authentication",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "03_volcengine_http_auth_error",
+      "input": {
+        "action": "QueryBalanceAcct",
+        "body_text": "{\"ResponseMetadata\": {\"Error\": {\"Code\": \"AccessDenied\", \"Message\": \"no billing perm\"}}}",
+        "headers": {},
+        "now": "2026-12-22T12:00:00Z",
+        "status": 403
+      },
+      "op": "volcengine_http_classify"
+    },
+    {
+      "expected": {
+        "category": "transient_provider",
+        "ok": false,
+        "retry_after": 45.0
+      },
+      "id": "04_volcengine_http_transient_retry_after",
+      "input": {
+        "action": "ListSplitBillDetail",
+        "body_text": "{\"ResponseMetadata\": {\"Error\": {\"Code\": \"Throttling.Api\", \"Message\": \"rate limit\", \"RetryAfterSeconds\": 45}}}",
+        "headers": {},
+        "now": "2026-12-22T12:00:00Z",
+        "status": 429
+      },
+      "op": "volcengine_http_classify"
+    },
+    {
+      "expected": {
+        "category": "provider",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "05_volcengine_http_unknown_code_fail_closed",
+      "input": {
+        "action": "ListSplitBillDetail",
+        "body_text": "{\"ResponseMetadata\": {\"Error\": {\"Code\": \"InvalidParameter\", \"Message\": \"bad BillPeriod\"}}}",
+        "headers": {},
+        "now": "2026-12-22T12:00:00Z",
+        "status": 500
+      },
+      "op": "volcengine_http_classify"
+    },
+    {
+      "expected": {
+        "balance": {
+          "cash_balance": "1000",
+          "credit_balance": "234.56",
+          "currency": "CNY",
+          "frozen_balance": null,
+          "granted_balance": null,
+          "is_available": true,
+          "points": [
+            {
+              "expires_at": null,
+              "label": "信用额度",
+              "remaining": "234.56",
+              "total": null,
+              "unit": "CNY"
+            }
+          ],
+          "queried_at": "2026-12-22T10:05:00Z",
+          "total_available": "1234.56"
+        },
+        "ok": true
+      },
+      "id": "06_bailian_balance_comma_and_mybank_credit",
+      "input": {
+        "body": {
+          "Data": {
+            "AvailableAmount": "1,234.56",
+            "AvailableCashAmount": "1,000.00",
+            "CreditAmount": "200.50",
+            "Currency": "CNY",
+            "MybankCreditAmount": "34.06"
+          },
+          "Success": true
+        },
+        "queried_at": "2026-12-22T10:05:00Z"
+      },
+      "op": "bailian_balance"
+    },
+    {
+      "expected": {
+        "bills": [
+          {
+            "account_id": "bailian_main",
+            "actual_cost": "1000.25",
+            "currency": "CNY",
+            "date": "2026-12-21",
+            "discount_cost": "150",
+            "grant_offset": "49.75",
+            "model": "qwen3-max",
+            "original_cost": "1200",
+            "source": "aliyun_bss",
+            "usage": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "reasoning_tokens": 0,
+              "requests": 0
+            }
+          },
+          {
+            "account_id": "bailian_main",
+            "actual_cost": "12.5",
+            "currency": "CNY",
+            "date": "2026-12-22",
+            "discount_cost": "2.5",
+            "grant_offset": "0",
+            "model": "qwen-plus",
+            "original_cost": "15",
+            "source": "aliyun_bss",
+            "usage": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "reasoning_tokens": 0,
+              "requests": 0
+            }
+          },
+          {
+            "account_id": "bailian_main",
+            "actual_cost": "3.1",
+            "currency": "CNY",
+            "date": "2026-12-22",
+            "discount_cost": "0",
+            "grant_offset": "0",
+            "model": "qwen3-flash",
+            "original_cost": "3.1",
+            "source": "aliyun_bss",
+            "usage": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "reasoning_tokens": 0,
+              "requests": 0
+            }
+          }
+        ],
+        "ok": true,
+        "truncated": false
+      },
+      "id": "07_bailian_bills_pagination_and_model_norm",
+      "input": {
+        "account_id": "bailian_main",
+        "end_date": "2026-12-22",
+        "now": "2026-12-22T12:00:00Z",
+        "pages": [
+          {
+            "body": {
+              "Data": {
+                "Items": [
+                  {
+                    "BillingDate": "2026-12-21",
+                    "Currency": "CNY",
+                    "DeductedByCoupons": "49.75",
+                    "InstanceConfig": "region:cn-beijing;model=Qwen3-Max;tier:pro",
+                    "InvoiceDiscount": "150.00",
+                    "PretaxAmount": "1,000.25",
+                    "PretaxGrossAmount": "1,200.00",
+                    "ProductCode": "sfm_bailian"
+                  },
+                  {
+                    "BillingDate": "2026-12-21",
+                    "PretaxAmount": "88.00",
+                    "ProductCode": "oss",
+                    "ProductName": "Object Storage"
+                  }
+                ],
+                "NextToken": "tok_page_2"
+              },
+              "Success": true
+            },
+            "status": 200
+          },
+          {
+            "body": {
+              "Data": {
+                "Items": [
+                  {
+                    "BillingDate": "2026-12-22",
+                    "Currency": "CNY",
+                    "DeductedByCoupons": "0",
+                    "InvoiceDiscount": "2.50",
+                    "PretaxAmount": "12.50",
+                    "PretaxGrossAmount": "15.00",
+                    "ProductDetail": "dashscope-qwen-plus (按量计费)",
+                    "ProductName": "百炼大模型服务"
+                  },
+                  {
+                    "BillingDate": "2026-12-22",
+                    "Currency": "CNY",
+                    "DeductedByCoupons": "0",
+                    "InstanceConfig": "模型:qwen3-flash;unit:1k",
+                    "InvoiceDiscount": "0",
+                    "PretaxAmount": "3.10",
+                    "PretaxGrossAmount": "3.10",
+                    "ProductCode": "dashscope"
+                  }
+                ],
+                "NextToken": ""
+              },
+              "Success": true
+            },
+            "status": 200
+          }
+        ],
+        "start_date": "2026-12-21"
+      },
+      "op": "bailian_bills"
+    },
+    {
+      "expected": {
+        "bills": [
+          {
+            "account_id": "bailian_loop",
+            "actual_cost": "1.5",
+            "currency": "CNY",
+            "date": "2026-12-22",
+            "discount_cost": "0",
+            "grant_offset": "0",
+            "model": "qwen3-plus",
+            "original_cost": "0",
+            "source": "aliyun_bss",
+            "usage": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "reasoning_tokens": 0,
+              "requests": 0
+            }
+          }
+        ],
+        "ok": true,
+        "truncated": true
+      },
+      "id": "08_bailian_bills_repeated_next_token_truncated",
+      "input": {
+        "account_id": "bailian_loop",
+        "end_date": "2026-12-22",
+        "now": "2026-12-22T12:00:00Z",
+        "pages": [
+          {
+            "body": {
+              "Data": {
+                "Items": [
+                  {
+                    "BillingDate": "2026-12-22",
+                    "Currency": "CNY",
+                    "InstanceConfig": "model:qwen3-plus",
+                    "PretaxAmount": "1.00",
+                    "ProductCode": "bailian"
+                  }
+                ],
+                "NextToken": "loop_tok"
+              },
+              "Success": true
+            },
+            "status": 200
+          },
+          {
+            "body": {
+              "Data": {
+                "Items": [
+                  {
+                    "BillingDate": "2026-12-22",
+                    "Currency": "CNY",
+                    "InstanceConfig": "model:qwen3-plus",
+                    "PretaxAmount": "0.50",
+                    "ProductCode": "bailian"
+                  }
+                ],
+                "NextToken": "loop_tok"
+              },
+              "Success": true
+            },
+            "status": 200
+          }
+        ],
+        "start_date": "2026-12-22"
+      },
+      "op": "bailian_bills"
+    },
+    {
+      "expected": {
+        "balance": {
+          "cash_balance": "80",
+          "credit_balance": null,
+          "currency": "CNY",
+          "frozen_balance": null,
+          "granted_balance": "15.25",
+          "is_available": true,
+          "points": [
+            {
+              "expires_at": null,
+              "label": "赠金余额",
+              "remaining": "15.25",
+              "total": null,
+              "unit": "CNY"
+            },
+            {
+              "expires_at": null,
+              "label": "USD 余额",
+              "remaining": "12.5",
+              "total": null,
+              "unit": "USD"
+            }
+          ],
+          "queried_at": "2026-12-22T10:10:00Z",
+          "total_available": "95.25"
+        },
+        "ok": true
+      },
+      "id": "09_deepseek_balance_multi_currency_points",
+      "input": {
+        "body_text": "{\"is_available\": true, \"balance_infos\": [{\"currency\": \"USD\", \"total_balance\": \"12.50\", \"granted_balance\": \"2.50\", \"topped_up_balance\": \"10.00\"}, {\"currency\": \"CNY\", \"total_balance\": \"95.25\", \"granted_balance\": \"15.25\", \"topped_up_balance\": \"80.00\"}]}",
+        "currency": "CNY",
+        "headers": {},
+        "queried_at": "2026-12-22T10:10:00Z",
+        "status": 200
+      },
+      "op": "deepseek_balance"
+    },
+    {
+      "expected": {
+        "category": "authentication",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "10_deepseek_balance_401_auth_error",
+      "input": {
+        "body_text": "{\"error\": {\"type\": \"authentication_error\", \"message\": \"bad key\"}}",
+        "currency": "CNY",
+        "headers": {},
+        "queried_at": "2026-12-22T10:10:00Z",
+        "status": 401
+      },
+      "op": "deepseek_balance"
+    },
+    {
+      "expected": {
+        "balance": {
+          "cash_balance": "100",
+          "credit_balance": "20",
+          "currency": "CNY",
+          "frozen_balance": "1.5",
+          "granted_balance": "30",
+          "is_available": true,
+          "points": [
+            {
+              "expires_at": null,
+              "label": "赠金余额",
+              "remaining": "30",
+              "total": null,
+              "unit": "CNY"
+            },
+            {
+              "expires_at": null,
+              "label": "授信额度",
+              "remaining": "20",
+              "total": null,
+              "unit": "CNY"
+            },
+            {
+              "expires_at": null,
+              "label": "平台积分",
+              "remaining": "600",
+              "total": null,
+              "unit": "积分"
+            },
+            {
+              "expires_at": null,
+              "label": "USD 余额",
+              "remaining": "5",
+              "total": null,
+              "unit": "USD"
+            }
+          ],
+          "queried_at": "2026-12-22T10:15:00Z",
+          "total_available": "150"
+        },
+        "ok": true
+      },
+      "id": "11_mimo_balance_gift_credit_points",
+      "input": {
+        "body": {
+          "code": 0,
+          "data": {
+            "balance_infos": [
+              {
+                "cash_balance": "100.00",
+                "credit_available": "20.00",
+                "currency": "CNY",
+                "frozen_balance": "1.50",
+                "gift_balance": "30.00",
+                "points": "600",
+                "total_available": "150.00"
+              },
+              {
+                "currency": "USD",
+                "total_available": "5.00"
+              }
+            ]
+          }
+        },
+        "currency": "CNY",
+        "queried_at": "2026-12-22T10:15:00Z"
+      },
+      "op": "mimo_balance"
+    },
+    {
+      "expected": {
+        "bills": [
+          {
+            "account_id": "mimo_main",
+            "actual_cost": "1",
+            "currency": "CNY",
+            "date": "2026-12-20",
+            "discount_cost": "0.3",
+            "grant_offset": "0.2",
+            "model": "mimo-v2-pro",
+            "original_cost": "1.5",
+            "source": "mimo_daily_bill",
+            "usage": {
+              "cache_read_tokens": 3000,
+              "cache_write_tokens": 0,
+              "input_tokens": 7000,
+              "output_tokens": 2000,
+              "reasoning_tokens": 0,
+              "requests": 5
+            }
+          },
+          {
+            "account_id": "mimo_main",
+            "actual_cost": "0.42",
+            "currency": "CNY",
+            "date": "2026-12-22",
+            "discount_cost": null,
+            "grant_offset": null,
+            "model": "mimo-v2-flash",
+            "original_cost": null,
+            "source": "mimo_daily_bill",
+            "usage": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "input_tokens": 5000,
+              "output_tokens": 1000,
+              "reasoning_tokens": 0,
+              "requests": 2
+            }
+          }
+        ],
+        "ok": true,
+        "truncated": false
+      },
+      "id": "12_mimo_bills_dedupe_cursor_and_prompt_tokens",
+      "input": {
+        "account_id": "mimo_main",
+        "end_date": "2026-12-22",
+        "now": "2026-12-22T12:00:00Z",
+        "pages": [
+          {
+            "body": {
+              "code": 0,
+              "data": {
+                "has_more": true,
+                "items": [
+                  {
+                    "cached_tokens": 3000,
+                    "completion_tokens": 2000,
+                    "currency": "CNY",
+                    "date": "2026-12-20",
+                    "discount_amount": "0.30",
+                    "final_paid_amount": "1.0",
+                    "gift_amount": "0.20",
+                    "model": "mimo-v2-pro",
+                    "original_amount": "1.50",
+                    "prompt_tokens": 10000,
+                    "requests": 5
+                  }
+                ],
+                "next_cursor": "cur_2"
+              }
+            },
+            "status": 200
+          },
+          {
+            "body": {
+              "code": 0,
+              "data": {
+                "has_more": false,
+                "items": [
+                  {
+                    "cached_tokens": 3000,
+                    "completion_tokens": 2000,
+                    "currency": "CNY",
+                    "date": "2026-12-20",
+                    "discount_amount": "0.3",
+                    "final_paid_amount": "1.00",
+                    "gift_amount": "0.2",
+                    "model": "mimo-v2-pro",
+                    "original_amount": "1.5",
+                    "prompt_tokens": 10000,
+                    "requests": 5
+                  },
+                  {
+                    "actual_amount": "0.42",
+                    "currency": "CNY",
+                    "date": "2026-12-22",
+                    "input_tokens": 5000,
+                    "model": "mimo-v2-flash",
+                    "output_tokens": 1000,
+                    "requests": 2
+                  }
+                ]
+              }
+            },
+            "status": 200
+          }
+        ],
+        "start_date": "2026-12-20"
+      },
+      "op": "mimo_bills"
+    },
+    {
+      "expected": {
+        "balance": {
+          "cash_balance": null,
+          "credit_balance": null,
+          "currency": "USD",
+          "frozen_balance": null,
+          "granted_balance": null,
+          "is_available": true,
+          "points": [
+            {
+              "expires_at": null,
+              "label": "OpenRouter Credits",
+              "remaining": "37.655",
+              "total": "50",
+              "unit": "USD"
+            }
+          ],
+          "queried_at": "2026-12-22T10:20:00Z",
+          "total_available": "37.655"
+        },
+        "ok": true
+      },
+      "id": "13_openai_compat_openrouter_credits",
+      "input": {
+        "api_key": "sk-or-demo",
+        "base_url": "https://openrouter.ai/api/v1",
+        "body_text": "{\"data\": {\"total_credits\": \"50.00\", \"total_usage\": \"12.345\"}}",
+        "queried_at": "2026-12-22T10:20:00Z",
+        "status": 200
+      },
+      "op": "openai_compat_balance"
+    },
+    {
+      "expected": {
+        "category": "configuration",
+        "ok": false,
+        "retry_after": null
+      },
+      "id": "14_openai_compat_ssrf_loopback_rejected",
+      "input": {
+        "api_key": "sk-demo",
+        "base_url": "https://127.0.0.1:8443/v1",
+        "queried_at": "2026-12-22T10:20:00Z"
+      },
+      "op": "openai_compat_balance"
+    },
+    {
+      "expected": {
+        "events": [
+          {
+            "account_id": "local_claude_log",
+            "cache_saved_cost": "0.045",
+            "currency": "USD",
+            "estimated_cost": "0.036875",
+            "host": "orca",
+            "id": "cl-db32db4cb6ef5736",
+            "latency_ms": 0,
+            "model": "claude-opus-4-6",
+            "pricing_rule_id": "builtin.global.claude-opus-4-6",
+            "provider": "openai_compatible",
+            "rid": "req_claude_001",
+            "source": "local_log",
+            "status_code": 200,
+            "t": "2026-12-22T10:01:00Z",
+            "usage": {
+              "cache_read_tokens": 10000,
+              "cache_write_tokens": 1500,
+              "input_tokens": 2000,
+              "output_tokens": 500,
+              "reasoning_included_in_output": false,
+              "reasoning_tokens": 0,
+              "requests": 1
+            },
+            "v": 1
+          },
+          {
+            "account_id": "local_claude_log",
+            "cache_saved_cost": null,
+            "currency": "USD",
+            "estimated_cost": "0.00035",
+            "host": "orca",
+            "id": "cl-cab25dadfbe448fe",
+            "latency_ms": 0,
+            "model": "claude-haiku-4-5",
+            "pricing_rule_id": "builtin.global.claude-haiku-4-5",
+            "provider": "openai_compatible",
+            "rid": null,
+            "source": "local_log",
+            "status_code": 200,
+            "t": "2026-12-22T10:02:00Z",
+            "usage": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "input_tokens": 100,
+              "output_tokens": 50,
+              "reasoning_included_in_output": false,
+              "reasoning_tokens": 0,
+              "requests": 1
+            },
+            "v": 1
+          }
+        ]
+      },
+      "id": "15_jsonl_claude_cache_creation_and_bad_lines",
+      "input": {
+        "fallback_ts": "2026-12-22T10:00:00Z",
+        "file_name": "proj-session.jsonl",
+        "host": "orca",
+        "lines": [
+          "not-valid-json",
+          "{\"message\": {\"model\": \"claude-opus-4-6\", \"usage\": {\"input_tokens\": 0, \"output_tokens\": 0}}}",
+          "{\"timestamp\": \"2026-12-22T10:01:00Z\", \"requestId\": \"req_claude_001\", \"message\": {\"model\": \"claude-opus-4-6\", \"usage\": {\"input_tokens\": 2000, \"output_tokens\": 500, \"cache_read_input_tokens\": 10000, \"cache_creation\": {\"ephemeral_5m_input_tokens\": 1200, \"ephemeral_1h_input_tokens\": 300}}}}",
+          "{\"timestamp\": \"2026-12-22T10:02:00Z\", \"message\": {\"model\": \"claude-haiku-4-5\", \"usage\": {\"input_tokens\": 100, \"output_tokens\": 50}}}"
+        ]
+      },
+      "op": "jsonl_claude"
+    },
+    {
+      "expected": {
+        "events": [
+          {
+            "account_id": "local_codex_log",
+            "cache_saved_cost": "0.00045",
+            "currency": "USD",
+            "estimated_cost": "0.0038",
+            "id": "cx-fa7edf95bad4e6f2",
+            "latency_ms": 0,
+            "model": "gpt-5",
+            "pricing_rule_id": "builtin.global.gpt-5",
+            "provider": "openai_compatible",
+            "rid": null,
+            "source": "local_log",
+            "status_code": 200,
+            "t": "2026-12-22T10:01:00Z",
+            "usage": {
+              "cache_read_tokens": 400,
+              "cache_write_tokens": 0,
+              "input_tokens": 600,
+              "output_tokens": 300,
+              "reasoning_included_in_output": true,
+              "reasoning_tokens": 120,
+              "requests": 1
+            },
+            "v": 1
+          },
+          {
+            "account_id": "local_codex_log",
+            "cache_saved_cost": "0.000112",
+            "currency": "USD",
+            "estimated_cost": "0.002512",
+            "id": "cx-2c773aabe0c02f40",
+            "latency_ms": 0,
+            "model": "gpt-5",
+            "pricing_rule_id": "builtin.global.gpt-5",
+            "provider": "openai_compatible",
+            "rid": "resp_codex_2",
+            "source": "local_log",
+            "status_code": 200,
+            "t": "2026-12-22T10:02:00Z",
+            "usage": {
+              "cache_read_tokens": 100,
+              "cache_write_tokens": 0,
+              "input_tokens": 400,
+              "output_tokens": 200,
+              "reasoning_included_in_output": true,
+              "reasoning_tokens": 80,
+              "requests": 1
+            },
+            "v": 1
+          }
+        ],
+        "final_model": "gpt-5",
+        "final_total_tokens": 2000
+      },
+      "id": "16_jsonl_codex_stateful_cumulative_dedup",
+      "input": {
+        "fallback_ts": "2026-12-22T10:00:00Z",
+        "file_name": "rollout-2026-12-22.jsonl",
+        "lines": [
+          "{\"payload\": {\"collaboration_mode\": {\"settings\": {\"model\": \"gpt-5\"}}}}",
+          "{\"timestamp\": \"2026-12-22T10:01:00Z\", \"payload\": {\"info\": {\"last_token_usage\": {\"input_tokens\": 1000, \"cached_input_tokens\": 400, \"output_tokens\": 300, \"reasoning_output_tokens\": 120}, \"total_token_usage\": {\"total_tokens\": 1300}}}}",
+          "{\"timestamp\": \"2026-12-22T10:01:05Z\", \"payload\": {\"info\": {\"last_token_usage\": {\"input_tokens\": 1000, \"output_tokens\": 300}, \"total_token_usage\": {\"total_tokens\": 1300}}}}",
+          "{\"timestamp\": \"2026-12-22T10:02:00Z\", \"id\": \"resp_codex_2\", \"payload\": {\"info\": {\"last_token_usage\": {\"prompt_tokens\": 500, \"prompt_tokens_details\": {\"cached_tokens\": 100}, \"completion_tokens\": 200, \"completion_tokens_details\": {\"reasoning_tokens\": 80}}, \"total_token_usage\": {\"total_tokens\": 2000}}}}"
+        ]
+      },
+      "op": "jsonl_codex"
+    },
+    {
+      "expected": {
+        "events": [
+          {
+            "account_id": "local_antigravity_log",
+            "cache_saved_cost": "0.0216",
+            "currency": "USD",
+            "estimated_cost": "0.0258",
+            "id": "agy_0bff692a21a475ffdd227cf2",
+            "latency_ms": 0,
+            "model": "gemini-3.1-pro",
+            "pricing_rule_id": "builtin.global.gemini-3.1-pro",
+            "provider": "openai_compatible",
+            "rid": null,
+            "source": "local_log",
+            "status_code": 200,
+            "t": "2026-12-22T10:05:00Z",
+            "usage": {
+              "cache_read_tokens": 12000,
+              "cache_write_tokens": 500,
+              "input_tokens": 4000,
+              "output_tokens": 900,
+              "reasoning_included_in_output": false,
+              "reasoning_tokens": 300,
+              "requests": 1
+            },
+            "v": 1
+          },
+          {
+            "account_id": "local_antigravity_log",
+            "cache_saved_cost": null,
+            "currency": "USD",
+            "estimated_cost": "0.006",
+            "id": "agy_f0f1f9c0fb1ca664403ae549",
+            "latency_ms": 0,
+            "model": "gemini-4-neon",
+            "pricing_rule_id": "builtin.global.gemini-4-neon",
+            "provider": "openai_compatible",
+            "rid": null,
+            "source": "local_log",
+            "status_code": 200,
+            "t": "2026-12-22T10:06:40Z",
+            "usage": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "input_tokens": 1000,
+              "output_tokens": 200,
+              "reasoning_included_in_output": false,
+              "reasoning_tokens": 0,
+              "requests": 1
+            },
+            "v": 1
+          }
+        ]
+      },
+      "id": "17_jsonl_antigravity_planner_done_filter",
+      "input": {
+        "conv_id": "conv-abc",
+        "fallback_ts": "2026-12-22T10:00:00Z",
+        "lines": [
+          "{\"type\": \"USER_MESSAGE\", \"status\": \"DONE\", \"input_tokens\": 500}",
+          "{\"type\": \"PLANNER_RESPONSE\", \"status\": \"RUNNING\", \"input_tokens\": 500, \"output_tokens\": 100}",
+          "{\"type\": \"PLANNER_RESPONSE\", \"status\": \"DONE\", \"model\": \"gemini-3.1-pro\", \"step_index\": 7, \"input_tokens\": 4000, \"output_tokens\": 900, \"cache_read_tokens\": 12000, \"cache_creation_input_tokens\": 500, \"thinking_tokens\": 300, \"created_at\": \"2026-12-22T10:05:00Z\"}",
+          "{\"type\": \"PLANNER_RESPONSE\", \"status\": \"done\", \"model_name\": \"gemini-4-neon\", \"input_tokens\": 1000, \"output_tokens\": 200, \"created_at\": 1797934000000}"
+        ],
+        "path_display": "conv-abc/.system_generated/logs/transcript.jsonl"
+      },
+      "op": "jsonl_antigravity"
+    },
+    {
+      "expected": {
+        "events": [
+          {
+            "account_id": "local_openclaw_log",
+            "cache_saved_cost": "0.0072",
+            "currency": "CNY",
+            "estimated_cost": "0.0108",
+            "id": "ocl-5a8bcddc7a6ce203",
+            "latency_ms": 0,
+            "model": "deepseek-chat",
+            "pricing_rule_id": "builtin.deepseek.chat",
+            "provider": "openai_compatible",
+            "rid": "resp_ocl_1",
+            "source": "local_log",
+            "status_code": 200,
+            "t": "2026-12-22T10:06:00Z",
+            "usage": {
+              "cache_read_tokens": 4000,
+              "cache_write_tokens": 100,
+              "input_tokens": 2500,
+              "output_tokens": 600,
+              "reasoning_included_in_output": false,
+              "reasoning_tokens": 0,
+              "requests": 1
+            },
+            "v": 1
+          },
+          {
+            "account_id": "local_openclaw_log",
+            "cache_saved_cost": null,
+            "currency": "CNY",
+            "estimated_cost": "0.0052",
+            "id": "ocl-efe8f84985cffb94",
+            "latency_ms": 0,
+            "model": "glm-5",
+            "pricing_rule_id": "builtin.global.glm-5",
+            "provider": "openai_compatible",
+            "rid": null,
+            "source": "local_log",
+            "status_code": 200,
+            "t": "2026-12-22T10:07:00Z",
+            "usage": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "input_tokens": 500,
+              "output_tokens": 200,
+              "reasoning_included_in_output": false,
+              "reasoning_tokens": 0,
+              "requests": 1
+            },
+            "v": 1
+          }
+        ]
+      },
+      "id": "18_jsonl_openclaw_assistant_and_roles",
+      "input": {
+        "fallback_ts": "2026-12-22T10:00:00Z",
+        "file_name": "main.jsonl",
+        "lines": [
+          "{\"type\": \"message\", \"message\": {\"role\": \"user\", \"usage\": {\"input\": 100, \"output\": 10}}}",
+          "{\"type\": \"message\", \"id\": \"msg_1\", \"timestamp\": \"2026-12-22T10:06:00Z\", \"message\": {\"role\": \"assistant\", \"model\": \"deepseek-chat\", \"responseId\": \"resp_ocl_1\", \"usage\": {\"input\": 2500, \"output\": 600, \"cacheRead\": 4000, \"cacheWrite\": 100}}}",
+          "{\"type\": \"message\", \"id\": \"msg_2\", \"timestamp\": \"2026-12-22T10:07:00Z\", \"message\": {\"role\": \"assistant\", \"provider\": \"glm-5\", \"usage\": {\"input\": 500, \"output\": 200}}}"
+        ]
+      },
+      "op": "jsonl_openclaw"
+    },
+    {
+      "expected": {
+        "events": []
+      },
+      "id": "19_jsonl_openclaw_trajectory_file_rejected",
+      "input": {
+        "fallback_ts": "2026-12-22T10:00:00Z",
+        "file_name": "run-1.trajectory.jsonl",
+        "lines": [
+          "{\"type\": \"message\", \"id\": \"msg_1\", \"timestamp\": \"2026-12-22T10:06:00Z\", \"message\": {\"role\": \"assistant\", \"model\": \"deepseek-chat\", \"usage\": {\"input\": 500, \"output\": 100}}}"
+        ]
+      },
+      "op": "jsonl_openclaw"
+    },
+    {
+      "expected": {
+        "cursor_offset": 331,
+        "poll1_events": [
+          {
+            "account_id": "local_claude_log",
+            "cache_saved_cost": null,
+            "currency": "USD",
+            "estimated_cost": "0.0024",
+            "host": "orca",
+            "id": "cl-6155ee6cd79147da",
+            "latency_ms": 0,
+            "model": "claude-sonnet-4-6",
+            "pricing_rule_id": "builtin.global.claude-sonnet-4-6",
+            "provider": "openai_compatible",
+            "rid": "req_inc_1",
+            "source": "local_log",
+            "status_code": 200,
+            "t": "2026-12-22T10:10:00Z",
+            "usage": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "input_tokens": 300,
+              "output_tokens": 100,
+              "reasoning_included_in_output": false,
+              "reasoning_tokens": 0,
+              "requests": 1
+            },
+            "v": 1
+          }
+        ],
+        "poll2_events": [
+          {
+            "account_id": "local_claude_log",
+            "cache_saved_cost": null,
+            "currency": "USD",
+            "estimated_cost": "0.0036",
+            "host": "orca",
+            "id": "cl-cba00d5adb11e0fa",
+            "latency_ms": 0,
+            "model": "claude-sonnet-4-6",
+            "pricing_rule_id": "builtin.global.claude-sonnet-4-6",
+            "provider": "openai_compatible",
+            "rid": "req_inc_2",
+            "source": "local_log",
+            "status_code": 200,
+            "t": "2026-12-22T10:11:00Z",
+            "usage": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "input_tokens": 450,
+              "output_tokens": 150,
+              "reasoning_included_in_output": false,
+              "reasoning_tokens": 0,
+              "requests": 1
+            },
+            "v": 1
+          }
+        ]
+      },
+      "id": "20_jsonl_incremental_append_partial_line",
+      "input": {
+        "append_content": "T10:11:00Z\", \"requestId\": \"req_inc_2\", \"message\": {\"model\": \"claude-sonnet-4-6\", \"usage\": {\"input_tokens\": 450, \"output_tokens\": 150}}}\n{corrupt\n",
+        "initial_content": "{\"timestamp\": \"2026-12-22T10:10:00Z\", \"requestId\": \"req_inc_1\", \"message\": {\"model\": \"claude-sonnet-4-6\", \"usage\": {\"input_tokens\": 300, \"output_tokens\": 100}}}\n{\"timestamp\": \"2026-12-22",
+        "kind": "claude",
+        "rel_path": "proj/sess.jsonl",
+        "root_is_orca": true
+      },
+      "op": "jsonl_incremental_file"
+    },
+    {
+      "expected": {
+        "polls": [
+          {
+            "dirty": true,
+            "events": [
+              {
+                "account_id": "local_mimocode_log",
+                "cache_saved_cost": "0.0015",
+                "currency": "CNY",
+                "estimated_cost": "0.01338",
+                "host": "orca",
+                "id": "mc-ca0df2c95aa144c1",
+                "latency_ms": 0,
+                "model": "mimo-v2.6-pro",
+                "pricing_rule_id": "builtin.mimo.v2.6-pro",
+                "provider": "openai_compatible",
+                "rid": "m1",
+                "source": "local_log",
+                "status_code": 200,
+                "t": "2026-12-22T10:00:05Z",
+                "usage": {
+                  "cache_read_tokens": 500,
+                  "cache_write_tokens": 100,
+                  "input_tokens": 1200,
+                  "output_tokens": 400,
+                  "reasoning_included_in_output": false,
+                  "reasoning_tokens": 80,
+                  "requests": 1
+                },
+                "v": 1
+              }
+            ],
+            "last_id": "m2",
+            "pending_ids": []
+          },
+          {
+            "dirty": false,
+            "events": [],
+            "last_id": "m2",
+            "pending_ids": []
+          }
+        ],
+        "sidecar_files_absent": true
+      },
+      "id": "21_sqlite_mimocode_readonly_and_orca_dir",
+      "input": {
+        "db_name": "mimocode.db",
+        "init_sql": "\n            CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT);\n            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INT, time_updated INT, data TEXT);\n            INSERT INTO session VALUES ('s1', 'C:/work/orca/workspaces/repo-a');\n            INSERT INTO message VALUES ('m1', 's1', 1797933600000, 1797933605000,\n                '{\"role\":\"assistant\",\"finish\":\"stop\",\"modelID\":\"mimo-v2.6-pro\",\"time\":{\"completed\":1797933605000},\"tokens\":{\"input\":1200,\"output\":400,\"reasoning\":80,\"cache\":{\"read\":500,\"write\":100}}}');\n            INSERT INTO message VALUES ('m2', 's1', 1797933606000, 1797933606000,\n                '{\"role\":\"user\",\"tokens\":{\"input\":999}}');\n        ",
+        "kind": "mimo_code",
+        "steps": [
+          {
+            "orca_workspace_roots": []
+          },
+          {
+            "orca_workspace_roots": []
+          }
+        ]
+      },
+      "op": "sqlite_session_poll"
+    },
+    {
+      "expected": {
+        "polls": [
+          {
+            "dirty": true,
+            "events": [
+              {
+                "account_id": "local_opencode_log",
+                "cache_saved_cost": "0.0027",
+                "currency": "USD",
+                "estimated_cost": "0.0048",
+                "id": "oc-648e56fa599533c2",
+                "latency_ms": 0,
+                "model": "claude-sonnet-4-6",
+                "pricing_rule_id": "builtin.global.claude-sonnet-4-6",
+                "provider": "openai_compatible",
+                "rid": "msg_b",
+                "source": "local_log",
+                "status_code": 200,
+                "t": "2026-12-22T10:00:03Z",
+                "usage": {
+                  "cache_read_tokens": 1000,
+                  "cache_write_tokens": 0,
+                  "input_tokens": 500,
+                  "output_tokens": 200,
+                  "reasoning_included_in_output": false,
+                  "reasoning_tokens": 0,
+                  "requests": 1
+                },
+                "v": 1
+              }
+            ],
+            "last_id": "msg_b",
+            "pending_ids": [
+              "msg_a"
+            ]
+          },
+          {
+            "dirty": true,
+            "events": [
+              {
+                "account_id": "local_opencode_log",
+                "cache_saved_cost": "0.00054",
+                "currency": "USD",
+                "estimated_cost": "0.007898",
+                "id": "oc-97bf10bd2fb649a7",
+                "latency_ms": 0,
+                "model": "claude-sonnet-4-6",
+                "pricing_rule_id": "builtin.global.claude-sonnet-4-6",
+                "provider": "openai_compatible",
+                "rid": "msg_a",
+                "source": "local_log",
+                "status_code": 200,
+                "t": "2026-12-22T10:00:04Z",
+                "usage": {
+                  "cache_read_tokens": 200,
+                  "cache_write_tokens": 50,
+                  "input_tokens": 800,
+                  "output_tokens": 350,
+                  "reasoning_included_in_output": false,
+                  "reasoning_tokens": 0,
+                  "requests": 1
+                },
+                "v": 1
+              }
+            ],
+            "last_id": "msg_b",
+            "pending_ids": []
+          }
+        ],
+        "sidecar_files_absent": true
+      },
+      "id": "22_sqlite_opencode_pending_ids_lifecycle",
+      "input": {
+        "db_name": "opencode.db",
+        "init_sql": "\n            CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT);\n            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INT, time_updated INT, data TEXT);\n            INSERT INTO session VALUES ('oc_s1', 'C:/work/proj');\n            INSERT INTO message VALUES ('msg_a', 'oc_s1', 1797933600000, 1797933601000,\n                '{\"role\":\"assistant\",\"modelID\":\"claude-sonnet-4-6\",\"time\":{\"created\":1797933600000},\"tokens\":{\"input\":100,\"output\":10}}');\n            INSERT INTO message VALUES ('msg_b', 'oc_s1', 1797933602000, 1797933603000,\n                '{\"role\":\"assistant\",\"finish\":\"stop\",\"modelID\":\"claude-sonnet-4-6\",\"time\":{\"completed\":1797933603000},\"tokens\":{\"input\":500,\"output\":200,\"cache\":{\"read\":1000,\"write\":0}}}');\n        ",
+        "kind": "opencode",
+        "steps": [
+          {},
+          {
+            "update_sql": "\n                    UPDATE message SET data = '{\"role\":\"assistant\",\"finish\":\"stop\",\"modelID\":\"claude-sonnet-4-6\",\"time\":{\"completed\":1797933604000},\"tokens\":{\"input\":800,\"output\":350,\"cache\":{\"read\":200,\"write\":50}}}'\n                    WHERE id = 'msg_a';\n                "
+          }
+        ]
+      },
+      "op": "sqlite_session_poll"
+    },
+    {
+      "expected": {
+        "polls": [
+          {
+            "dirty": true,
+            "events": [
+              {
+                "account_id": "local_opencode_log",
+                "cache_saved_cost": null,
+                "currency": "USD",
+                "estimated_cost": "0.000275",
+                "host": "orca",
+                "id": "oc-2900ca5c49dbf26c",
+                "latency_ms": 0,
+                "model": "gpt-5-mini",
+                "pricing_rule_id": "builtin.global.gpt-5-mini",
+                "provider": "openai_compatible",
+                "rid": "m_01",
+                "source": "local_log",
+                "status_code": 200,
+                "t": "2026-12-22T10:00:10Z",
+                "usage": {
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "input_tokens": 300,
+                  "output_tokens": 100,
+                  "reasoning_included_in_output": false,
+                  "reasoning_tokens": 0,
+                  "requests": 1
+                },
+                "v": 1
+              }
+            ],
+            "last_id": "m_01",
+            "pending_ids": []
+          },
+          {
+            "dirty": true,
+            "events": [
+              {
+                "account_id": "local_opencode_log",
+                "cache_saved_cost": null,
+                "currency": "USD",
+                "estimated_cost": "0.0004",
+                "host": "orca",
+                "id": "oc-bf4c4c7c629f919a",
+                "latency_ms": 0,
+                "model": "gpt-5-mini",
+                "pricing_rule_id": "builtin.global.gpt-5-mini",
+                "provider": "openai_compatible",
+                "rid": "m_02",
+                "source": "local_log",
+                "status_code": 200,
+                "t": "2026-12-22T10:00:10.500000Z",
+                "usage": {
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "input_tokens": 400,
+                  "output_tokens": 150,
+                  "reasoning_included_in_output": false,
+                  "reasoning_tokens": 0,
+                  "requests": 1
+                },
+                "v": 1
+              }
+            ],
+            "last_id": "m_02",
+            "pending_ids": []
+          }
+        ],
+        "sidecar_files_absent": true
+      },
+      "id": "23_sqlite_opencode_watermark_tiebreak",
+      "input": {
+        "db_name": "opencode.db",
+        "init_sql": "\n            CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT);\n            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INT, time_updated INT, data TEXT);\n            INSERT INTO session VALUES ('oc_s2', 'C:/work/proj');\n            INSERT INTO message VALUES ('m_01', 'oc_s2', 1797933600000, 1797933610000,\n                '{\"role\":\"assistant\",\"finish\":\"stop\",\"model\":\"gpt-5-mini\",\"time\":{\"completed\":1797933610000},\"tokens\":{\"input\":300,\"output\":100}}');\n        ",
+        "kind": "opencode",
+        "steps": [
+          {
+            "orca_native_ids": [
+              [
+                "opencode",
+                "oc_s2",
+                "orca-sess-99"
+              ]
+            ]
+          },
+          {
+            "orca_native_ids": [
+              [
+                "opencode",
+                "oc_s2",
+                "orca-sess-99"
+              ]
+            ],
+            "update_sql": "\n                    INSERT INTO message VALUES ('m_02', 'oc_s2', 1797933610000, 1797933610000,\n                        '{\"role\":\"assistant\",\"finish\":\"stop\",\"model\":\"gpt-5-mini\",\"time\":{\"completed\":1797933610500},\"tokens\":{\"input\":400,\"output\":150}}');\n                "
+          }
+        ]
+      },
+      "op": "sqlite_session_poll"
+    },
+    {
+      "expected": {
+        "polls": [
+          {
+            "dirty": true,
+            "events": [
+              {
+                "account_id": "local_hermes_log",
+                "cache_saved_cost": "0.009",
+                "currency": "USD",
+                "estimated_cost": "0.019125",
+                "id": "hm-bfc3af26a94b8237",
+                "latency_ms": 0,
+                "model": "claude-opus-4-6",
+                "pricing_rule_id": "builtin.global.claude-opus-4-6",
+                "provider": "openai_compatible",
+                "rid": null,
+                "source": "local_log",
+                "status_code": 200,
+                "t": "2026-12-22T10:00:00Z",
+                "usage": {
+                  "cache_read_tokens": 2000,
+                  "cache_write_tokens": 100,
+                  "input_tokens": 1000,
+                  "output_tokens": 500,
+                  "reasoning_included_in_output": true,
+                  "reasoning_tokens": 150,
+                  "requests": 2
+                },
+                "v": 1
+              }
+            ],
+            "watermark_count": 1
+          },
+          {
+            "dirty": true,
+            "events": [
+              {
+                "account_id": "local_hermes_log",
+                "cache_saved_cost": "0.00225",
+                "currency": "USD",
+                "estimated_cost": "0.01075",
+                "id": "hm-591dcc5807b85773",
+                "latency_ms": 0,
+                "model": "claude-opus-4-6",
+                "pricing_rule_id": "builtin.global.claude-opus-4-6",
+                "provider": "openai_compatible",
+                "rid": null,
+                "source": "local_log",
+                "status_code": 200,
+                "t": "2026-12-22T10:05:00Z",
+                "usage": {
+                  "cache_read_tokens": 500,
+                  "cache_write_tokens": 0,
+                  "input_tokens": 600,
+                  "output_tokens": 300,
+                  "reasoning_included_in_output": true,
+                  "reasoning_tokens": 100,
+                  "requests": 2
+                },
+                "v": 1
+              }
+            ],
+            "watermark_count": 1
+          }
+        ],
+        "sidecar_files_absent": true
+      },
+      "id": "24_hermes_six_tuple_watermark_delta",
+      "input": {
+        "init_sql": "\n            CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, last_activity_at REAL);\n            CREATE TABLE session_model_usage (\n                session_id TEXT, model TEXT, billing_provider TEXT, billing_base_url TEXT,\n                billing_mode TEXT, task TEXT, input_tokens INT, output_tokens INT,\n                cache_read_tokens INT, cache_write_tokens INT, reasoning_tokens INT,\n                requests INT, last_seen REAL\n            );\n            INSERT INTO sessions VALUES ('h1', 'C:/work/app', 1797933600);\n            INSERT INTO session_model_usage VALUES (\n                'h1', 'claude-opus-4-6', 'anthropic', 'https://api.anthropic.com', 'api', 'code',\n                1000, 500, 2000, 100, 150, 2, 1797933600\n            );\n        ",
+        "steps": [
+          {
+            "now_utc": "2026-12-22T12:00:00Z"
+          },
+          {
+            "now_utc": "2026-12-22T12:05:00Z",
+            "update_sql": "\n                    UPDATE session_model_usage\n                    SET input_tokens = 1600, output_tokens = 800, cache_read_tokens = 2500,\n                        cache_write_tokens = 100, reasoning_tokens = 250, requests = 4, last_seen = 1797933900\n                    WHERE session_id = 'h1';\n                "
+          }
+        ]
+      },
+      "op": "hermes_sqlite_poll"
+    },
+    {
+      "expected": {
+        "polls": [
+          {
+            "dirty": true,
+            "events": [
+              {
+                "account_id": "local_hermes_log",
+                "cache_saved_cost": "0.001125",
+                "currency": "USD",
+                "estimated_cost": "0.026375",
+                "id": "hm-8b7d70dd72f19c40",
+                "latency_ms": 0,
+                "model": "gpt-5",
+                "pricing_rule_id": "builtin.global.gpt-5",
+                "provider": "openai_compatible",
+                "rid": null,
+                "source": "local_log",
+                "status_code": 200,
+                "t": "2026-12-22T10:00:00Z",
+                "usage": {
+                  "cache_read_tokens": 1000,
+                  "cache_write_tokens": 0,
+                  "input_tokens": 5000,
+                  "output_tokens": 2000,
+                  "reasoning_included_in_output": true,
+                  "reasoning_tokens": 300,
+                  "requests": 5
+                },
+                "v": 1
+              }
+            ],
+            "watermark_count": 1
+          },
+          {
+            "dirty": true,
+            "events": [],
+            "watermark_count": 1
+          },
+          {
+            "dirty": true,
+            "events": [
+              {
+                "account_id": "local_hermes_log",
+                "cache_saved_cost": "0.000225",
+                "currency": "USD",
+                "estimated_cost": "0.004025",
+                "id": "hm-726ac01c52876ae1",
+                "latency_ms": 0,
+                "model": "gpt-5",
+                "pricing_rule_id": "builtin.global.gpt-5",
+                "provider": "openai_compatible",
+                "rid": null,
+                "source": "local_log",
+                "status_code": 200,
+                "t": "2026-12-22T10:04:00Z",
+                "usage": {
+                  "cache_read_tokens": 200,
+                  "cache_write_tokens": 0,
+                  "input_tokens": 800,
+                  "output_tokens": 300,
+                  "reasoning_included_in_output": true,
+                  "reasoning_tokens": 50,
+                  "requests": 1
+                },
+                "v": 1
+              }
+            ],
+            "watermark_count": 1
+          }
+        ],
+        "sidecar_files_absent": true
+      },
+      "id": "25_hermes_counter_rollback_reset",
+      "input": {
+        "init_sql": "\n            CREATE TABLE session_model_usage (\n                session_id TEXT, model TEXT, billing_provider TEXT, billing_base_url TEXT,\n                billing_mode TEXT, task TEXT, input_tokens INT, output_tokens INT,\n                cache_read_tokens INT, cache_write_tokens INT, reasoning_tokens INT,\n                requests INT, last_seen REAL\n            );\n            INSERT INTO session_model_usage VALUES (\n                'h_rb', 'gpt-5', 'openai', 'https://api.openai.com/v1', 'api', 'main',\n                5000, 2000, 1000, 0, 300, 5, 1797933600\n            );\n        ",
+        "steps": [
+          {
+            "now_utc": "2026-12-22T12:00:00Z"
+          },
+          {
+            "now_utc": "2026-12-22T12:02:00Z",
+            "update_sql": "\n                    UPDATE session_model_usage\n                    SET input_tokens = 1000, output_tokens = 400, cache_read_tokens = 0, reasoning_tokens = 50, requests = 1, last_seen = 1797933720\n                    WHERE session_id = 'h_rb';\n                "
+          },
+          {
+            "now_utc": "2026-12-22T12:04:00Z",
+            "update_sql": "\n                    UPDATE session_model_usage\n                    SET input_tokens = 1800, output_tokens = 700, cache_read_tokens = 200, reasoning_tokens = 100, requests = 2, last_seen = 1797933840\n                    WHERE session_id = 'h_rb';\n                "
+          }
+        ]
+      },
+      "op": "hermes_sqlite_poll"
+    },
+    {
+      "expected": {
+        "polls": [
+          {
+            "dirty": true,
+            "events": [
+              {
+                "account_id": "local_hermes_log",
+                "cache_saved_cost": "0.00144",
+                "currency": "CNY",
+                "estimated_cost": "0.01576",
+                "id": "hm-a436c7bd8f8267e3",
+                "latency_ms": 0,
+                "model": "deepseek-reasoner",
+                "pricing_rule_id": "builtin.deepseek.reasoner",
+                "provider": "openai_compatible",
+                "rid": null,
+                "source": "local_log",
+                "status_code": 200,
+                "t": "2026-12-22T10:00:00Z",
+                "usage": {
+                  "cache_read_tokens": 800,
+                  "cache_write_tokens": 0,
+                  "input_tokens": 3000,
+                  "output_tokens": 1200,
+                  "reasoning_included_in_output": true,
+                  "reasoning_tokens": 400,
+                  "requests": 3
+                },
+                "v": 1
+              }
+            ],
+            "watermark_count": 1
+          }
+        ],
+        "sidecar_files_absent": true
+      },
+      "id": "26_hermes_missing_smu_sessions_fallback",
+      "input": {
+        "init_sql": "\n            CREATE TABLE sessions (\n                id TEXT PRIMARY KEY, model TEXT, billing_provider TEXT, billing_base_url TEXT,\n                billing_mode TEXT, input_tokens INT, output_tokens INT,\n                cache_read_input_tokens INT, cache_creation_input_tokens INT,\n                reasoning_tokens INT, api_calls INT, last_activity_at REAL, cwd TEXT\n            );\n            INSERT INTO sessions VALUES (\n                'h_legacy', 'deepseek-reasoner', 'deepseek', 'https://api.deepseek.com', 'api',\n                3000, 1200, 800, 0, 400, 3, 1797933600, 'C:/work/legacy'\n            );\n        ",
+        "steps": [
+          {
+            "now_utc": "2026-12-22T12:00:00Z"
+          }
+        ]
+      },
+      "op": "hermes_sqlite_poll"
+    },
+    {
+      "expected": {
+        "polls": [
+          {
+            "dirty": true,
+            "events": [
+              {
+                "account_id": "local_hermes_log",
+                "cache_saved_cost": null,
+                "currency": "USD",
+                "estimated_cost": "0.0075",
+                "host": "orca",
+                "id": "hm-94a23d780f416d5e",
+                "latency_ms": 0,
+                "model": "claude-sonnet-4-6",
+                "pricing_rule_id": "builtin.global.claude-sonnet-4-6",
+                "provider": "openai_compatible",
+                "rid": null,
+                "source": "local_log",
+                "status_code": 200,
+                "t": "2026-12-22T10:00:00Z",
+                "usage": {
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "input_tokens": 1000,
+                  "output_tokens": 300,
+                  "reasoning_included_in_output": true,
+                  "reasoning_tokens": 0,
+                  "requests": 1
+                },
+                "v": 1
+              },
+              {
+                "account_id": "local_hermes_log",
+                "cache_saved_cost": null,
+                "currency": "CNY",
+                "estimated_cost": "0.0039",
+                "host": "orca",
+                "id": "hm-208462e630d4f847",
+                "latency_ms": 0,
+                "model": "mimo-v2-pro",
+                "pricing_rule_id": "builtin.mimo.v2-pro",
+                "provider": "openai_compatible",
+                "rid": null,
+                "source": "local_log",
+                "status_code": 200,
+                "t": "2026-12-22T10:00:00Z",
+                "usage": {
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "input_tokens": 500,
+                  "output_tokens": 200,
+                  "reasoning_included_in_output": true,
+                  "reasoning_tokens": 0,
+                  "requests": 1
+                },
+                "v": 1
+              }
+            ],
+            "watermark_count": 2
+          }
+        ],
+        "sidecar_files_absent": true
+      },
+      "id": "27_hermes_proxy_self_exclusion_and_orca_host",
+      "input": {
+        "init_sql": "\n            CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, last_activity_at REAL);\n            CREATE TABLE session_model_usage (\n                session_id TEXT, model TEXT, billing_provider TEXT, billing_base_url TEXT,\n                billing_mode TEXT, task TEXT, input_tokens INT, output_tokens INT,\n                cache_read_tokens INT, cache_write_tokens INT, reasoning_tokens INT,\n                requests INT, last_seen REAL\n            );\n            INSERT INTO sessions VALUES ('h_proxy', 'C:/work/a', 1797933600);\n            INSERT INTO sessions VALUES ('h_orca_cwd', 'C:/work/orca/workspaces/w1', 1797933600);\n            INSERT INTO sessions VALUES ('h_orca_id', 'C:/plain/dir', 1797933600);\n            INSERT INTO sessions VALUES ('h_stale', 'C:/plain/old', 1700000000);\n            INSERT INTO session_model_usage VALUES ('h_proxy', 'gpt-5', 'openai', 'http://127.0.0.1:18765/v1', 'api', 't', 900, 100, 0, 0, 0, 1, 1797933600);\n            INSERT INTO session_model_usage VALUES ('h_proxy', 'gpt-5', 'openai', 'http://localhost:18765/v1', 'api', 't2', 900, 100, 0, 0, 0, 1, 1797933600);\n            INSERT INTO session_model_usage VALUES ('h_orca_cwd', 'claude-sonnet-4-6', 'anthropic', 'http://127.0.0.1:9999/v1', 'api', 't', 1000, 300, 0, 0, 0, 1, 1797933600);\n            INSERT INTO session_model_usage VALUES ('h_orca_id', 'mimo-v2-pro', 'mimo', 'https://api.xiaomimimo.com/v1', 'api', 't', 500, 200, 0, 0, 0, 1, 1797933600);\n            INSERT INTO session_model_usage VALUES ('h_stale', 'gpt-5', 'openai', 'https://api.openai.com/v1', 'api', 't', 500, 200, 0, 0, 0, 1, 1700000000);\n        ",
+        "steps": [
+          {
+            "local_proxy_ports": [
+              18765
+            ],
+            "now_utc": "2026-12-22T12:00:00Z",
+            "orca_native_ids": [
+              [
+                "hermes",
+                "h_orca_id",
+                "orca-h-1"
+              ]
+            ]
+          }
+        ]
+      },
+      "op": "hermes_sqlite_poll"
+    },
+    {
+      "expected": {
+        "polls": [
+          {
+            "dirty": true,
+            "events": [
+              {
+                "account_id": "local_opencode_log",
+                "cache_saved_cost": "0.000135",
+                "currency": "USD",
+                "estimated_cost": "0.003975",
+                "id": "oc-5fb7aa6bbc07108d",
+                "latency_ms": 0,
+                "model": "claude-sonnet-4-6",
+                "pricing_rule_id": "builtin.global.claude-sonnet-4-6",
+                "provider": "openai_compatible",
+                "rid": "msg_u1",
+                "source": "local_log",
+                "status_code": 200,
+                "t": "2026-12-22T10:00:01Z",
+                "usage": {
+                  "cache_read_tokens": 50,
+                  "cache_write_tokens": 0,
+                  "input_tokens": 420,
+                  "output_tokens": 180,
+                  "reasoning_included_in_output": false,
+                  "reasoning_tokens": 0,
+                  "requests": 1
+                },
+                "v": 1
+              }
+            ],
+            "last_id": "msg_u1",
+            "pending_ids": []
+          }
+        ],
+        "sidecar_files_absent": true
+      },
+      "id": "28_sqlite_opencode_unicode_special_path",
+      "input": {
+        "db_name": "测试#1 a%20b_opencode.db",
+        "init_sql": "\n            CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT);\n            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INT, time_updated INT, data TEXT);\n            INSERT INTO session VALUES ('oc_u1', 'C:/work/unicode');\n            INSERT INTO message VALUES ('msg_u1', 'oc_u1', 1797933600000, 1797933601000,\n                '{\"role\":\"assistant\",\"finish\":\"stop\",\"modelID\":\"claude-sonnet-4-6\",\"time\":{\"completed\":1797933601000},\"tokens\":{\"input\":420,\"output\":180,\"cache\":{\"read\":50,\"write\":0}}}');\n        ",
+        "kind": "opencode",
+        "steps": [
+          {}
+        ]
+      },
+      "op": "sqlite_session_poll"
+    }
+  ],
+  "schema_version": 1,
+  "subcommand": "suite2-metered-readers",
+  "suite": "suite2_metered_readers"
+}

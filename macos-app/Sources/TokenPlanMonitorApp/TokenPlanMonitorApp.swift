@@ -270,6 +270,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 exit(1)
             }
         }
+        if let previewH4AIndex = CommandLine.arguments.firstIndex(of: "--export-previews-h4a") {
+            let outputPath: String = {
+                if let outIdx = CommandLine.arguments.firstIndex(of: "--out"),
+                   CommandLine.arguments.count > outIdx + 1
+                {
+                    return CommandLine.arguments[outIdx + 1]
+                }
+                if CommandLine.arguments.count > previewH4AIndex + 1,
+                   !CommandLine.arguments[previewH4AIndex + 1].hasPrefix("--")
+                {
+                    return CommandLine.arguments[previewH4AIndex + 1]
+                }
+                return "/tmp/tpm_h4a_preview"
+            }()
+            do {
+                try PreviewExporterH4A.exportAll(
+                    to: URL(fileURLWithPath: outputPath, isDirectory: true)
+                )
+                print("PREVIEW_H4A_EXPORT_OK \(outputPath)")
+                exit(0)
+            } catch {
+                fputs("PREVIEW_H4A_EXPORT_FAILED \(error)\n", stderr)
+                exit(1)
+            }
+        }
         return false
     }
 

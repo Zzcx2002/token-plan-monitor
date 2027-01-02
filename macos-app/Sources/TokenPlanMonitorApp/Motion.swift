@@ -47,7 +47,6 @@ enum MotionMetrics {
     static let validationShakeDecay = 9.5
     static let validationShakeFrequencyHz = 5.5
     static let quotaBarDeadbandFraction = 0.005
-    static let phaseTimerInterval: TimeInterval = 1.0 / 64.0
     static let transientTickMs = 15
     static let phaseTickMs = 30
 

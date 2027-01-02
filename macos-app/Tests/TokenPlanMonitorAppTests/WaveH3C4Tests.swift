@@ -9,8 +9,8 @@ struct WaveH3C4Tests {
     @Test("D4-P2-14 cacheHitRatePct denominator includes cacheWrite")
     func cacheHitRateDenominatorIncludesCacheWrite() {
         let pct = TokenTotals.cacheHitRatePct(input: 100, cacheRead: 300, cacheWrite: 100)
-        #expect(pct != nil)
-        #expect(abs((pct ?? 0) - 60.0) < 0.001)
+        #expect(pct.isFinite)
+        #expect(abs(pct - 60.0) < 0.001)
         #expect(TokenTotals.cacheHitRatePct(input: 0, cacheRead: 0, cacheWrite: 0) == 0.0)
     }
 

@@ -24,7 +24,7 @@ enum PreviewExporterH3 {
                 directory: directory,
                 fileName: expectedFileNames[0],
                 view: desktopCardFourLayoutsView(),
-                size: CGSize(width: 960, height: 680),
+                size: CGSize(width: 960, height: 560),
                 scale: 2,
                 opaque: true,
                 mode: "standardDark",
@@ -304,7 +304,7 @@ enum PreviewExporterH3 {
         let p = SchemeAPalette.blueLight
         let snap = enrichedSnapshot(variant: .overviewStaleLight, palette: .blue)
         return VStack(alignment: .leading, spacing: 14) {
-            Text("HistoryView 套餐/按量 + 周期档位 + 重置线/告警线 + 折叠明细 (P1-3)")
+            Text("历史趋势 套餐/按量 + 周期档位 + 重置断线/告警阈值 + 折叠明细")
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(p.text.color)
             HistoryPage(snapshot: snap)
@@ -364,7 +364,7 @@ enum PreviewExporterH3 {
                             Text("异常提示")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(errColor)
-                            Text("非计时 —")
+                            Text("无活跃计时")
                                 .font(.system(size: 10, weight: .medium).monospacedDigit())
                                 .foregroundStyle(elapsedColor)
                             Spacer(minLength: 0)
@@ -403,7 +403,7 @@ enum PreviewExporterH3 {
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Hookup 1040pt 3x3 网格 + 24h models.json 缓存徽章 + 640pt Base URL (P1-5 / L-1)")
+                Text("CLI 接入 1040pt 3x3 网格 + 24h 模型目录缓存徽章 + 640pt Base URL")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(p.text.color)
                 Spacer()

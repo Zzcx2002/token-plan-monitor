@@ -335,7 +335,7 @@ pub(crate) fn render_bento_trend(
         14.0,
         palette.text,
     );
-    let c = crate::render::palette_presets::resolve_chart_colors(is_dark, pid);
+    let c = crate::render::palette_presets::resolve_token_trend_colors(is_dark, pid);
     let legend_labels = ["输入", "输出", "缓存读"];
     let legend_w = 186.0_f32.min(w * 0.5);
     let mut lx = (origin_x + w - legend_w - 12.0).max(origin_x + w * 0.42);

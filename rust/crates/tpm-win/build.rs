@@ -30,7 +30,8 @@ fn main() {
     let manifest_path = assets_dir.join("TokenPlanMonitor.manifest");
     let icon_path = assets_dir.join("app.ico");
 
-    let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.4.0".to_string());
+    let pkg_version =
+        env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
     let (v_maj, v_min, v_pat) = parse_semver_triplet(&pkg_version);
     let file_ver_comma = format!("{v_maj},{v_min},{v_pat},0");
     let file_ver_dot = format!("{v_maj}.{v_min}.{v_pat}.0");

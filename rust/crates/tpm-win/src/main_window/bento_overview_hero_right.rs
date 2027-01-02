@@ -19,7 +19,7 @@ use crate::main_window::tokens_legends::fold_three_dims;
 use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
 use crate::render::icons::draw_chevron_horizontal;
 use crate::render::palette_presets::{
-    resolve_chart_colors, resolve_soft_tint, resolve_tier_badge_colors,
+    resolve_soft_tint, resolve_tier_badge_colors, resolve_token_trend_colors,
 };
 use crate::render::surface_tokens::rgba_color;
 use crate::state::ViewState;
@@ -351,7 +351,7 @@ pub(crate) fn render_bento_hero_right(
     };
     let (di, do_, dc) = fold_three_dims(raw_dims);
     let d_sum = di.saturating_add(do_).saturating_add(dc);
-    let c = resolve_chart_colors(is_dark, pid);
+    let c = resolve_token_trend_colors(is_dark, pid);
     let mb_y = ry + 100.0;
     fill_rounded_rect(
         pm,
