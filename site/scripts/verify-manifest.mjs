@@ -2,17 +2,46 @@ import { readFile } from 'node:fs/promises';
 
 const fail = (message) => { throw new Error(message); };
 const release = JSON.parse(await readFile(new URL('../src/data/release.json', import.meta.url), 'utf8'));
-const initPy = await readFile(new URL('../../src/token_plan_monitor/__init__.py', import.meta.url), 'utf8');
-const versionMatch = initPy.match(/__version__\s*=\s*["']([^"']+)["']/);
-if (!versionMatch) fail('Could not read __version__ from src/token_plan_monitor/__init__.py.');
-const expectedLatestTag = `v${versionMatch[1]}`;
+let cargoToml;
+try {
+  cargoToml = await readFile(new URL('../../rust/Cargo.toml', import.meta.url), 'utf8');
+} catch {
+  fail('Could not read rust/Cargo.toml.');
+}
+
+let foundSection = false;
+let inSection = false;
+let workspaceVersion = null;
+for (const rawLine of cargoToml.split(/\r?\n/)) {
+  const line = rawLine.trim();
+  const secMatch = line.match(/^\[([^\]]+)\]\s*(?:#.*)?$/);
+  if (secMatch) {
+    inSection = secMatch[1].trim() === 'workspace.package';
+    if (inSection) foundSection = true;
+    continue;
+  }
+  if (inSection) {
+    const verMatch = line.match(/^version\s*=\s*"([^"]+)"\s*(?:#.*)?$/);
+    if (verMatch) {
+      workspaceVersion = verMatch[1].trim();
+      break;
+    }
+  }
+}
+
+if (!foundSection) fail('Missing [workspace.package] section in rust/Cargo.toml.');
+if (!workspaceVersion || !/^\d+\.\d+\.\d+$/.test(workspaceVersion)) {
+  fail(`Invalid [workspace.package] version in rust/Cargo.toml: ${JSON.stringify(workspaceVersion)}`);
+}
+
+const expectedLatestTag = `v${workspaceVersion}`;
 const releaseOrigin = 'https://github.com/Zzcx2002/token-plan-monitor/releases/';
 const validTag = (tag) => /^v\d+\.\d+\.\d+$/.test(tag);
 const validDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
 
 if (!validTag(release.latestTag)) fail('Latest tag must use vMAJOR.MINOR.PATCH.');
 if (release.latestTag !== expectedLatestTag) {
-  fail(`latestTag (${release.latestTag}) does not match __version__ (${expectedLatestTag}).`);
+  fail(`latestTag (${release.latestTag}) does not match rust/Cargo.toml [workspace.package].version (${expectedLatestTag}).`);
 }
 if (!validDate(release.verifiedAt)) fail('verifiedAt must use YYYY-MM-DD.');
 for (const requiredPlatform of ['macos', 'windows']) {

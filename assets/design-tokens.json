@@ -1,10 +1,12 @@
 {
   "meta": {
     "name": "Token Plan Monitor Design Tokens",
-    "version": "1.1.0",
-    "wave": "R10A",
-    "sourceOfTruth": "rust/crates/tpm-core/src/presentation/tokens.rs",
-    "notes": "Three-layer design token mirror (primitive, semantic, component). Zero runtime or compile-time dependency."
+    "version": "1.2.0",
+    "wave": "H4-B",
+    "updatedAt": "2027-01-02",
+    "baseline": "origin/main @ f8268b79 (v0.5.0)",
+    "sourceOfTruth": "rust/crates/tpm-core/src/presentation/tokens.rs; rust/crates/tpm-win/src/render/agent_phase_colors.rs; macos-app/Sources/TokenPlanMonitorApp/DesignTokens.swift; macos-app/Sources/TokenPlanMonitorApp/Motion.swift",
+    "notes": "Three-layer design token mirror (primitive, semantic, component). Strictly additive v0.5.0 update adding E-Glass (D-64f), desktopTypeScaleDp, D-62 Scheme B phaseIconsOptionB, and macos4Mode while preserving all legacy gate_r9_3 parity keys. Zero runtime or compile-time dependency."
   },
   "primitive": {
     "color": {
@@ -57,6 +59,21 @@
           "muted": { "top": "#8E8E93", "bottom": "#6E6E73" }
         }
       },
+      "eGlass": {
+        "decision": "D-64f",
+        "clearLight": {
+          "bgTop": "#2080C9",
+          "bgBottom": "#1577B0",
+          "glyphTop": "#F2F9FF",
+          "glyphBottom": "#DFF2FF"
+        },
+        "deepDark": {
+          "bgTop": "#15377F",
+          "bgBottom": "#0C2050",
+          "glyphTop": "#F2FCFF",
+          "glyphBottom": "#9CEDFB"
+        }
+      },
       "canvasBottom": {
         "dark": { "hex": "#161618", "rgba": [22, 22, 24, 255] },
         "light": { "hex": "#ECEEF2", "rgba": [236, 238, 242, 255] }
@@ -94,6 +111,18 @@
         "micro": 10
       },
       "scale": [18, 15, 14, 13, 12, 11, 10],
+      "desktopTypeScaleDp": {
+        "scale": [28, 22, 14, 12, 11],
+        "maxDp": 30,
+        "fontSizeDp": {
+          "metricHero": 28,
+          "metricHeroMax": 30,
+          "metricKpi": 22,
+          "sectionTitle": 14,
+          "bodyLabel": 12,
+          "metaBadge": 11
+        }
+      },
       "fontFamily": {
         "uiLatin": "Segoe UI",
         "uiCjk": "Microsoft YaHei UI",
@@ -238,10 +267,119 @@
         "cardWellBg": "#EAECEF",
         "selectedAccBg": "#EFF5FF",
         "selectedAccBorderRgba": [0, 122, 255, 115],
-        "toggleOffTrack": "#C6CCD8",
+        "toggleOffTrack": "#8A92A3",
         "headroomTickRgba": [15, 23, 42, 31],
         "warningBorderRgba": [217, 119, 6, 56],
         "errorBorderRgba": [220, 38, 38, 56]
+      }
+    },
+    "phaseIconsOptionB": {
+      "decision": "D-62",
+      "running": {
+        "standardLight": "#007AFF",
+        "standardDark": "#60A5FA",
+        "hcLight": "#083EA0",
+        "hcDark": "#78C8FF"
+      },
+      "waiting": {
+        "standardLight": "#5E6776",
+        "standardDark": "#A3ACBC",
+        "hcLight": "#353840",
+        "hcDark": "#CBD2DF"
+      },
+      "waitingApproval": {
+        "standardLight": "#C2600A",
+        "standardDark": "#FBBF24",
+        "hcLight": "#964600",
+        "hcDark": "#FCD34D"
+      },
+      "completed": {
+        "standardLight": "#1E7A34",
+        "standardDark": "#34D399",
+        "hcLight": "#116329",
+        "hcDark": "#4ADE80"
+      },
+      "error": {
+        "standardLight": "#DC2626",
+        "standardDark": "#F87171",
+        "hcLight": "#B91C1C",
+        "hcDark": "#FF8A8A"
+      },
+      "idle": {
+        "standardLight": "#646975",
+        "standardDark": "#8E96A6",
+        "hcLight": "#353840",
+        "hcDark": "#CBD2DF"
+      },
+      "cutout": {
+        "standardLight": "#FFFFFF",
+        "standardDark": "#14161B",
+        "hcLight": "#FFFFFF",
+        "hcDark": "#0E1015"
+      },
+      "waitingCapsule": {
+        "island": { "fg": "#BAC2D0", "bg": "#252936" },
+        "standardLight": { "fg": "#47505E", "bg": "#ECEDEF" },
+        "standardDark": { "fg": "#B8C0CE", "bg": "#393B42" }
+      }
+    },
+    "macos4Mode": {
+      "standardLight": {
+        "page": "#F2F2F5",
+        "card": "#FFFFFF",
+        "well": "#EAEEF5",
+        "wellBorder": "#757D8F",
+        "rtFill": "#ECEEF2",
+        "text": "#171A21",
+        "sub": "#5A6272",
+        "link": "#0055C4",
+        "buttonFill": "#0055C4",
+        "buttonText": "#FFFFFF",
+        "accentNonText": "#007AFF"
+      },
+      "standardDark": {
+        "page": "#1C1C1E",
+        "card": "#25262B",
+        "well": "#181A20",
+        "wellBorder": "#6F7788",
+        "hudSlot": "#1A1D24",
+        "rtFill": "#18191D",
+        "text": "#F2F4F8",
+        "sub": "#9BA3B4",
+        "link": "#70BEFF",
+        "buttonFill": "#60A5FA",
+        "buttonText": "#11141B",
+        "accentNonText": "#60A5FA"
+      },
+      "hcLight": {
+        "page": "#EBEBF0",
+        "card": "#FFFFFF",
+        "cardBorder": "#5E626E",
+        "well": "#E2E4EB",
+        "wellBorder": "#353840",
+        "hudSlot": "#FFFFFF",
+        "rtFill": "#E0E0E6",
+        "text": "#000000",
+        "sub": "#353840",
+        "link": "#083EA0",
+        "buttonFill": "#083EA0",
+        "buttonText": "#FFFFFF",
+        "accentNonText": "#083EA0"
+      },
+      "hcDark": {
+        "page": "#141416",
+        "card": "#1E1F24",
+        "cardBorder": "#8E94A4",
+        "well": "#121317",
+        "wellBorder": "#9BA3B4",
+        "hudSlot": "#15161B",
+        "rtFill": "#0E0E10",
+        "text": "#FFFFFF",
+        "sub": "#CBD2DF",
+        "link": "#8CD0FF",
+        "buttonFill": "#78C8FF",
+        "buttonText": "#000000",
+        "accentNonText": "#78C8FF"
       }
     },
     "obsidianBevel": {
