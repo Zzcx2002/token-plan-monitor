@@ -271,6 +271,7 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.verify-tag.outputs.version }}
       TAG: ${{ needs.verify-tag.outputs.tag }}
     steps:
@@ -299,13 +300,13 @@ jobs:
       - name: Refuse overwriting existing release and publish
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::error::Release '$TAG' already exists; refusing to overwrite" >&2
             exit 1
           fi
           zip_name="TokenPlanMonitor-${VERSION}-windows-x64.zip"
           dmg_name="TokenPlanMonitor-${VERSION}-arm64.dmg"
-          gh release create "$TAG" \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Token Plan Monitor ${TAG}" \
             --generate-notes \
