@@ -1,145 +1,279 @@
 name: Release
 
-# Tag-triggered packaging (D4) with a pre-build gate and post-build artifact
-# verification (D5). Version numbers come from token_plan_monitor.__version__
-# at build time; the release job refuses to publish when the tag and the
-# package version disagree, so a forgotten version bump fails here instead of
-# shipping a mislabeled artifact.
+# Tag-triggered native release pipeline (Rust tpm-win + Swift/Rust macos-app).
+# Strictly fails closed when the pushed tag does not equal rust/Cargo.toml [workspace.package] version.
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  gate:
+  verify-tag:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+      - name: Verify tag matches workspace version
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME:-}"
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag format: '$tag'" >&2
+            exit 1
+          fi
+          cargo_version="$(python3 - rust/Cargo.toml <<'PYEOF'
+          import re
+          import sys
+          from pathlib import Path
+
+          cargo_path = Path(sys.argv[1])
+          if not cargo_path.is_file():
+              raise SystemExit(f"Missing {cargo_path}")
+          in_section = False
+          version = None
+          for raw in cargo_path.read_text(encoding="utf-8").splitlines():
+              line = raw.strip()
+              m_sec = re.match(r"^\[([^\]]+)\]\s*(?:#.*)?$", line)
+              if m_sec:
+                  in_section = m_sec.group(1).strip() == "workspace.package"
+                  continue
+              if in_section:
+                  m_ver = re.match(r'^version\s*=\s*"([^"]+)"\s*(?:#.*)?$', line)
+                  if m_ver:
+                      version = m_ver.group(1).strip()
+                      break
+          if not version or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+              raise SystemExit(f"Invalid [workspace.package] version in {cargo_path}: {version!r}")
+          print(version)
+          PYEOF
+          )"
+          tag_version="${tag#v}"
+          if [ "$tag_version" != "$cargo_version" ]; then
+            echo "::error::Tag '$tag' (version '$tag_version') != rust/Cargo.toml version '$cargo_version'" >&2
+            exit 1
+          fi
+          echo "version=$cargo_version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: verify-tag
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+    env:
+      TPM_TEST_NO_ACTIVATE: "1"
+      TPM_NO_TRAY: "1"
+      VERSION: ${{ needs.verify-tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "rust -> target"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - name: Install dev dependencies
-        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
-      - name: Ruff lint
-        run: ruff check src tests scripts setup_macos.py
-      - name: Mypy type check
-        run: mypy
-      - name: Bytecode compile check
-        run: python -m compileall -q src tests scripts
-      - name: Architecture and build guard tests
-        run: pytest -q tests/test_architecture.py tests/test_build_invariants.py tests/test_wave6_build.py
-
-  build-windows:
-    needs: gate
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: requirements-windows-build.txt
-      - name: Install build dependencies
-        run: python -m pip install --upgrade pip && pip install -r requirements-windows-build.txt && pip install --no-build-isolation --no-deps -e .
-      - name: Build portable zip
-        run: python scripts/build_windows.py
+      - name: Verify +crt-static config
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cfg = Get-Content -LiteralPath 'rust/.cargo/config.toml' -Raw -Encoding utf8
+          if ($cfg -notmatch '\+crt-static') {
+            Write-Host "::error::rust/.cargo/config.toml missing +crt-static"
+            exit 1
+          }
+      - name: Build release-win binary and tpm-oracle
+        working-directory: rust
+        shell: pwsh
+        run: |
+          cargo build --profile release-win -p tpm-win --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release -p tpm-oracle --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run release gates and assert FileVersion
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'rust/target/release-win/tpm-win.exe'
+          powershell -NoProfile -ExecutionPolicy Bypass -File rust/scripts/verify_release_gates.ps1 -ExePath $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vi = (Get-Item -LiteralPath $exe).VersionInfo
+          $expectedVer = "$env:VERSION.0"
+          if ($vi.FileVersion -ne $expectedVer) {
+            Write-Host "::error::Expected FileVersion '$expectedVer', got '$($vi.FileVersion)'"
+            exit 1
+          }
+          if ($vi.OriginalFilename -ne 'TokenPlanMonitor.exe') {
+            Write-Host "::error::Expected OriginalFilename 'TokenPlanMonitor.exe', got '$($vi.OriginalFilename)'"
+            exit 1
+          }
+      - name: Run offline Golden Oracle diff (184/184)
+        shell: pwsh
+        run: |
+          python scripts/oracle_diff.py --all --oracle-bin rust/target/release/tpm-oracle.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package Windows ZIP (strictly EXE + LICENSE) and .sha256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:VERSION
+          $zipName = "TokenPlanMonitor-$ver-windows-x64.zip"
+          $distDir = Join-Path $PWD 'dist'
+          $stageDir = Join-Path $env:RUNNER_TEMP "tpm-win-stage-$ver"
+          $verifyDir = Join-Path $env:RUNNER_TEMP "tpm-win-verify-$ver"
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          if (Test-Path $verifyDir) { Remove-Item -Recurse -Force $verifyDir }
+          New-Item -ItemType Directory -Force -Path $distDir, $stageDir, $verifyDir | Out-Null
+          Copy-Item -LiteralPath 'rust/target/release-win/tpm-win.exe' -Destination (Join-Path $stageDir 'TokenPlanMonitor.exe') -Force
+          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stageDir 'LICENSE') -Force
+          $zipPath = Join-Path $distDir $zipName
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          @'
+          import hashlib, sys, zipfile
+          from pathlib import Path
+          stage_dir, zip_path, zip_name = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for name in ("LICENSE", "TokenPlanMonitor.exe"):
+                  zf.write(stage_dir / name, arcname=name)
+          sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+          sha_path = zip_path.with_name(f"{zip_name}.sha256")
+          sha_path.write_bytes(f"{sha}  {zip_name}\n".encode("utf-8"))
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              names = sorted(zf.namelist())
+              if names != ["LICENSE", "TokenPlanMonitor.exe"]:
+                  raise SystemExit(f"Unexpected ZIP entries: {names}")
+          print(f"ZIP_OK={zip_name} SHA256={sha}")
+          '@ | python - $stageDir $zipPath $zipName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $verifyDir -Force
+          $extExe = Join-Path $verifyDir 'TokenPlanMonitor.exe'
+          $extVi = (Get-Item -LiteralPath $extExe).VersionInfo
+          if ($extVi.FileVersion -ne "$ver.0" -or $extVi.OriginalFilename -ne 'TokenPlanMonitor.exe') {
+            Write-Host "::error::Extracted EXE VersionInfo mismatch: $($extVi.FileVersion) / $($extVi.OriginalFilename)"
+            exit 1
+          }
+          $shaLine = (Get-Content -LiteralPath "$zipPath.sha256" -Raw -Encoding utf8).Trim()
+          $expectedSha = ($shaLine -split '\s+')[0]
+          $actualSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) {
+            Write-Host "::error::ZIP SHA-256 mismatch: $actualSha != $expectedSha"
+            exit 1
+          }
+          Remove-Item -Recurse -Force $stageDir, $verifyDir
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-dist
           path: |
-            dist/*.zip
-            dist/*.zip.sha256
+            dist/TokenPlanMonitor-${{ needs.verify-tag.outputs.version }}-windows-x64.zip
+            dist/TokenPlanMonitor-${{ needs.verify-tag.outputs.version }}-windows-x64.zip.sha256
           if-no-files-found: error
 
   build-macos:
-    needs: gate
+    needs: verify-tag
     runs-on: macos-15
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+    env:
+      TPM_TEST_NO_ACTIVATE: "1"
+      TPM_NO_TRAY: "1"
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+      TMPDIR: "/private/tmp"
+      VERSION: ${{ needs.verify-tag.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: requirements-macos-build.txt
-      - name: Install build dependencies
-        run: python -m pip install --upgrade pip && pip install -r requirements-macos-build.txt && pip install --no-build-isolation --no-deps -e .
-      - name: Build DMG
-        run: python scripts/build_macos.py
+          toolchain: "1.100.1"
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "rust -> target"
+      - name: Build libtpm_ffi.a and tpm-oracle
+        working-directory: rust
+        run: |
+          cargo build --release -p tpm-ffi --locked --target aarch64-apple-darwin
+          cargo build --release -p tpm-oracle --locked
+      - name: Run Rust core/ffi/oracle tests
+        working-directory: rust
+        run: cargo test -p tpm-core -p tpm-ffi -p tpm-oracle --locked
+      - name: Run offline Golden Oracle diff (184/184)
+        run: python3 scripts/oracle_diff.py --all --oracle-bin rust/target/release/tpm-oracle
+      - name: Run SwiftPM tests
+        working-directory: macos-app
+        run: swift test --no-parallel
+      - name: Build versioned arm64 DMG and .sha256
+        run: |
+          set -euo pipefail
+          dmg_out="${RUNNER_TEMP}/tpm-dmg-out"
+          bash macos-app/scripts/build_dmg.sh --out-dir "$dmg_out"
+          mkdir -p dist
+          cp "$dmg_out/TokenPlanMonitor-${VERSION}-arm64.dmg" dist/
+          cp "$dmg_out/TokenPlanMonitor-${VERSION}-arm64.dmg.sha256" dist/
+      - name: Verify mounted DMG contents, ABI, signature, and checksum
+        run: |
+          set -euo pipefail
+          cd dist
+          dmg_name="TokenPlanMonitor-${VERSION}-arm64.dmg"
+          shasum -a 256 -c "${dmg_name}.sha256"
+          mount_dir="/tmp/tpm-release-dmg"
+          rm -rf "$mount_dir"
+          mkdir -p "$mount_dir"
+          trap 'hdiutil detach "$mount_dir" >/dev/null 2>&1 || true; rmdir "$mount_dir" >/dev/null 2>&1 || true' EXIT
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount_dir" "$dmg_name"
+          app_path="$mount_dir/TokenPlanMonitor.app"
+          test -d "$app_path"
+          bin_path="$app_path/Contents/MacOS/TokenPlanMonitor"
+          test -x "$bin_path"
+          python3 - "$app_path/Contents/Info.plist" "$VERSION" <<'PYEOF'
+          import plistlib, sys
+          from pathlib import Path
+          data = plistlib.loads(Path(sys.argv[1]).read_bytes())
+          expected = sys.argv[2]
+          if data.get("CFBundleShortVersionString") != expected:
+              raise SystemExit(f"CFBundleShortVersionString {data.get('CFBundleShortVersionString')!r} != {expected!r}")
+          if data.get("CFBundleIdentifier") != "com.zzcx2002.tokenplanmonitor":
+              raise SystemExit(f"CFBundleIdentifier mismatch: {data.get('CFBundleIdentifier')!r}")
+          PYEOF
+          test "$(lipo -archs "$bin_path")" = "arm64"
+          bad_dylibs="$(otool -L "$bin_path" | tail -n +2 | grep -E '/Users/|/opt/homebrew/|/usr/local/' || true)"
+          test -z "$bad_dylibs"
+          vtool -show-build "$bin_path" | grep -q 'minos 14\.0'
+          codesign --verify --deep --strict "$app_path"
+          test -f "$app_path/Contents/Resources/AppIcon.icns"
+          brand_count="$(find "$app_path/Contents/Resources/brand_icons" -maxdepth 1 -name '*.png' | wc -l | tr -d ' ')"
+          test "$brand_count" -eq 48
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-dist
           path: |
-            dist/*.dmg
-            dist/*.dmg.sha256
+            dist/TokenPlanMonitor-${{ needs.verify-tag.outputs.version }}-arm64.dmg
+            dist/TokenPlanMonitor-${{ needs.verify-tag.outputs.version }}-arm64.dmg.sha256
           if-no-files-found: error
 
-  verify-windows:
-    needs: build-windows
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: windows-dist
-          path: dist
-      - name: Verify checksum
-        shell: bash
-        run: cd dist && sha256sum -c *.zip.sha256
-      - name: Unzip and run --self-check
-        shell: bash
-        run: |
-          cd dist
-          unzip -q *.zip
-          exe=$(find . -name TokenPlanMonitor.exe | head -1)
-          test -n "$exe"
-          "$exe" --self-check
-          result="$(dirname "$exe")/self-check-result.txt"
-          test -f "$result"
-          grep -q "SELF-CHECK OK" "$result"
-
-  verify-macos:
-    needs: build-macos
-    runs-on: macos-15
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: macos-dist
-          path: dist
-      - name: Verify checksum
-        run: cd dist && shasum -a 256 -c *.dmg.sha256
-      - name: Inspect DMG contents
-        run: |
-          cd dist
-          probe_dir=$(mktemp -d)
-          trap 'rm -rf "$probe_dir"; hdiutil detach /tmp/tpm-dmg || true' EXIT
-          hdiutil attach -nobrowse -readonly -mountpoint /tmp/tpm-dmg *.dmg
-          test -d /tmp/tpm-dmg/TokenPlanMonitor.app
-          /usr/bin/codesign -dv /tmp/tpm-dmg/TokenPlanMonitor.app 2>&1 | grep -q "Signature=adhoc"
-          /usr/bin/codesign --verify --deep --strict /tmp/tpm-dmg/TokenPlanMonitor.app
-          hook_out=$(printf '{"hookEventName":"PreToolUse","session_id":"ci-probe","tool_name":"Bash"}\n' | /tmp/tpm-dmg/TokenPlanMonitor.app/Contents/MacOS/TokenPlanMonitor agent-hook --agent antigravity --event PreToolUse --data-dir "$probe_dir")
-          test "$hook_out" = "{}"
-          ls "$probe_dir"/agent-state/*.json >/dev/null
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [gate, verify-windows, verify-macos]
+  publish-release:
+    needs: [verify-tag, build-windows, build-macos]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.verify-tag.outputs.version }}
+      TAG: ${{ needs.verify-tag.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Assert tag matches package version
-        run: |
-          pkg_version=$(python -c "import pathlib, re; text = pathlib.Path('src/token_plan_monitor/__init__.py').read_text(encoding='utf-8'); print(re.search(r'__version__ = \"([^\"]+)\"', text).group(1))")
-          tag="${GITHUB_REF_NAME#v}"
-          test "$pkg_version" = "$tag" || { echo "tag $GITHUB_REF_NAME != package version $pkg_version"; exit 1; }
       - uses: actions/download-artifact@v4
         with:
           name: windows-dist
@@ -148,12 +282,34 @@ jobs:
         with:
           name: macos-dist
           path: dist
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/*.zip
-            dist/*.zip.sha256
-            dist/*.dmg
-            dist/*.dmg.sha256
-          generate_release_notes: true
+      - name: Verify exact 4 assets and checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          zip_name="TokenPlanMonitor-${VERSION}-windows-x64.zip"
+          dmg_name="TokenPlanMonitor-${VERSION}-arm64.dmg"
+          expected="$(printf '%s\n' "$dmg_name" "${dmg_name}.sha256" "$zip_name" "${zip_name}.sha256" | sort)"
+          actual="$(find . -maxdepth 1 -type f -printf '%f\n' | sort)"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::Asset set mismatch: expected=[$expected] actual=[$actual]" >&2
+            exit 1
+          fi
+          sha256sum -c "${zip_name}.sha256"
+          sha256sum -c "${dmg_name}.sha256"
+      - name: Refuse overwriting existing release and publish
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release '$TAG' already exists; refusing to overwrite" >&2
+            exit 1
+          fi
+          zip_name="TokenPlanMonitor-${VERSION}-windows-x64.zip"
+          dmg_name="TokenPlanMonitor-${VERSION}-arm64.dmg"
+          gh release create "$TAG" \
+            --verify-tag \
+            --title "Token Plan Monitor ${TAG}" \
+            --generate-notes \
+            "dist/${zip_name}" \
+            "dist/${zip_name}.sha256" \
+            "dist/${dmg_name}" \
+            "dist/${dmg_name}.sha256"

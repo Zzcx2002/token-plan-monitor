@@ -143,7 +143,7 @@ def test_brand_icons_48_png_byte_parity() -> None:
 def test_version_ssot_consistency() -> None:
     ws_manifest = tomllib.loads((REPO_ROOT / "rust" / "Cargo.toml").read_text(encoding="utf-8"))
     ws_ver = ws_manifest["workspace"]["package"]["version"]
-    assert re.fullmatch(r"\d+\.\d+\.\d+", ws_ver), f"Invalid workspace version: {ws_ver!r}"
+    assert ws_ver == "0.5.0", f"Expected workspace version '0.5.0', got {ws_ver!r}"
 
     for member in ws_manifest["workspace"]["members"]:
         crate_toml = tomllib.loads((REPO_ROOT / "rust" / member / "Cargo.toml").read_text(encoding="utf-8"))
@@ -156,24 +156,34 @@ def test_version_ssot_consistency() -> None:
     assert "CARGO_PKG_VERSION" in build_rs
     assert "VERSIONINFO" in build_rs
     assert 'OriginalFilename\\", \\"TokenPlanMonitor.exe\\"' in build_rs
-    for fallback in re.findall(r'unwrap_or_else\(\|_\| "([^"]+)"\.to_string\(\)\)', build_rs):
-        assert fallback == ws_ver, f"tpm-win/build.rs fallback version {fallback!r} != {ws_ver!r}"
+    assert "0.4.0" not in build_rs, "Stale 0.4.0 version found in tpm-win/build.rs"
+
+    vrg_ps1 = (REPO_ROOT / "rust" / "scripts" / "verify_release_gates.ps1").read_text(encoding="utf-8")
+    assert "workspace.package" in vrg_ps1
+    assert "0.4.0.0" not in vrg_ps1 and "0.5.0.0" not in vrg_ps1, (
+        "verify_release_gates.ps1 must derive FileVersion dynamically from rust/Cargo.toml"
+    )
 
     build_dev = (REPO_ROOT / "macos-app" / "scripts" / "build_dev_app.sh").read_text(encoding="utf-8")
     assert "<string>com.zzcx2002.tokenplanmonitor</string>" in build_dev
+    assert "rust/Cargo.toml" in build_dev and "0.4.0" not in build_dev
     for plist_key in ("CFBundleShortVersionString", "CFBundleVersion"):
         m = re.search(rf"<key>{plist_key}</key>\s*<string>([^<]+)</string>", build_dev)
         assert m is not None, f"Missing {plist_key} in build_dev_app.sh"
-        val = m.group(1)
-        assert val == ws_ver or val.startswith("$"), (
-            f"build_dev_app.sh {plist_key}={val!r} does not match workspace version {ws_ver!r}"
+        assert m.group(1).startswith("$"), (
+            f"build_dev_app.sh {plist_key}={m.group(1)!r} must derive version dynamically"
         )
+
+    build_dmg = (REPO_ROOT / "macos-app" / "scripts" / "build_dmg.sh").read_text(encoding="utf-8")
+    assert "rust/Cargo.toml" in build_dmg and "0.4.0" not in build_dmg
+    assert "TokenPlanMonitor-${APP_VERSION}-arm64.dmg" in build_dmg
 
 
 def test_precheck_policy_and_static_oracle_manifest() -> None:
     policy = json.loads((REPO_ROOT / "scripts" / "precheck_policy.json").read_text(encoding="utf-8"))
     assert int(policy["schema_version"]) >= 1
     assert policy["default_wave_scope"] in policy["wave_scopes"]
+    assert "dual-h4a" in policy["wave_scopes"]
     assert int(policy["max_release_win_bytes"]) > 0
     assert isinstance(policy["loc"], dict) and isinstance(policy["permanent_blacklist"], list)
     assert int(policy["ffi_abi"]["abi_version"]) == 2

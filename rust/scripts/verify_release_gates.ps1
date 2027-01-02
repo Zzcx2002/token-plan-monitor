@@ -49,10 +49,37 @@ if ($FileBytes -gt $MaxBytes) {
     Add-Failure "Binary size $FileBytes exceeds MaxBytes $MaxBytes"
 }
 
+$CargoTomlPath = Join-Path $RustDir "Cargo.toml"
+$ExpectedFileVersion = $null
+if (-not (Test-Path -LiteralPath $CargoTomlPath -PathType Leaf)) {
+    Add-Failure "Missing workspace Cargo.toml: $CargoTomlPath"
+} else {
+    $InWorkspacePackage = $false
+    $CargoVersion = $null
+    foreach ($Line in (Get-Content -LiteralPath $CargoTomlPath -Encoding UTF8)) {
+        $Trimmed = $Line.Trim()
+        if ($Trimmed -match '^\[([^\]]+)\]\s*(?:#.*)?$') {
+            $InWorkspacePackage = ($Matches[1].Trim() -eq 'workspace.package')
+            continue
+        }
+        if ($InWorkspacePackage -and $Trimmed -match '^version\s*=\s*"([^"]+)"\s*(?:#.*)?$') {
+            $CargoVersion = $Matches[1].Trim()
+            break
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($CargoVersion)) {
+        Add-Failure "Failed to parse [workspace.package] version from $CargoTomlPath"
+    } elseif ($CargoVersion -notmatch '^\d+\.\d+\.\d+$') {
+        Add-Failure "Invalid semver [workspace.package] version '$CargoVersion' in $CargoTomlPath"
+    } else {
+        $ExpectedFileVersion = "$CargoVersion.0"
+    }
+}
+
 $FileVersion = (Get-Item -LiteralPath $ResolvedExe).VersionInfo.FileVersion
 $Results.file_version = $FileVersion
-if ($FileVersion -ne "0.4.0.0") {
-    Add-Failure "Expected FileVersion '0.4.0.0', got '$FileVersion'"
+if ($null -ne $ExpectedFileVersion -and $FileVersion -ne $ExpectedFileVersion) {
+    Add-Failure "Expected FileVersion '$ExpectedFileVersion', got '$FileVersion'"
 }
 
 # 2. PE Subsystem == 2 (WINDOWS_GUI).

@@ -29,6 +29,33 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MACOS_APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$MACOS_APP_DIR/.." && pwd)"
 
+APP_VERSION="$(python3 - "$REPO_ROOT/rust/Cargo.toml" <<'PYEOF'
+import re
+import sys
+from pathlib import Path
+
+cargo_path = Path(sys.argv[1])
+if not cargo_path.is_file():
+    raise SystemExit(f"Missing {cargo_path}")
+in_section = False
+version = None
+for raw in cargo_path.read_text(encoding="utf-8").splitlines():
+    line = raw.strip()
+    m_sec = re.match(r"^\[([^\]]+)\]\s*(?:#.*)?$", line)
+    if m_sec:
+        in_section = m_sec.group(1).strip() == "workspace.package"
+        continue
+    if in_section:
+        m_ver = re.match(r'^version\s*=\s*"([^"]+)"\s*(?:#.*)?$', line)
+        if m_ver:
+            version = m_ver.group(1).strip()
+            break
+if not version or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+    raise SystemExit(f"Invalid [workspace.package] version in {cargo_path}: {version!r}")
+print(version)
+PYEOF
+)"
+
 # Fail-closed output path validation (refuse /Applications, ~/Applications, and repo interior).
 OUT_DIR="$(python3 - "$OUT_DIR" "$REPO_ROOT" "$HOME" <<'PYEOF'
 import os
@@ -78,7 +105,7 @@ trap 'rm -rf "$STAGING_DIR"' EXIT
 
 STAGING_APP="$STAGING_DIR/TokenPlanMonitor.app"
 
-# 1) Reuse authoritative .app assembly script (never edit scripts/build_macos.py).
+# 1) Reuse authoritative .app assembly script.
 "$SCRIPT_DIR/build_dev_app.sh" "$STAGING_APP"
 
 BIN_PATH="$STAGING_APP/Contents/MacOS/TokenPlanMonitor"
@@ -86,6 +113,25 @@ if [ ! -x "$BIN_PATH" ]; then
   echo "Missing executable: $BIN_PATH" >&2
   exit 1
 fi
+
+# 1b) Fail-closed Info.plist version and bundle ID check.
+python3 - "$STAGING_APP/Contents/Info.plist" "$APP_VERSION" <<'PYEOF'
+import plistlib
+import sys
+from pathlib import Path
+
+plist_path = Path(sys.argv[1])
+expected_ver = sys.argv[2]
+with plist_path.open("rb") as fh:
+    data = plistlib.load(fh)
+got_ver = data.get("CFBundleShortVersionString")
+got_id = data.get("CFBundleIdentifier")
+if got_ver != expected_ver:
+    raise SystemExit(f"CFBundleShortVersionString mismatch: got {got_ver!r}, expected {expected_ver!r}")
+if got_id != "com.zzcx2002.tokenplanmonitor":
+    raise SystemExit(f"CFBundleIdentifier mismatch: got {got_id!r}")
+print(f"PLIST_OK version={got_ver} bundle_id={got_id}")
+PYEOF
 
 # 2) Fail-closed verification: 48/48 brand PNG SHA-256 match vs repo assets/brand_icons/.
 python3 - "$REPO_ROOT/assets/brand_icons" "$STAGING_APP/Contents/Resources/brand_icons" <<'PYEOF'
@@ -144,10 +190,11 @@ echo "CODESIGN_STRICT=OK"
 # D1-P2-02: capability-probe diskutil image (macOS 26/27) and fall back to hdiutil (macos-15).
 ln -s /Applications "$STAGING_DIR/Applications"
 mkdir -p "$OUT_DIR"
-DMG_TMP="$OUT_DIR/TokenPlanMonitor-arm64.tmp.dmg"
-DMG_OUT="$OUT_DIR/TokenPlanMonitor-arm64.dmg"
-SHA_TMP="$OUT_DIR/TokenPlanMonitor-arm64.dmg.sha256.tmp"
-SHA_OUT="$OUT_DIR/TokenPlanMonitor-arm64.dmg.sha256"
+DMG_NAME="TokenPlanMonitor-${APP_VERSION}-arm64.dmg"
+DMG_TMP="$OUT_DIR/TokenPlanMonitor-${APP_VERSION}-arm64.tmp.dmg"
+DMG_OUT="$OUT_DIR/${DMG_NAME}"
+SHA_TMP="$OUT_DIR/${DMG_NAME}.sha256.tmp"
+SHA_OUT="$OUT_DIR/${DMG_NAME}.sha256"
 
 rm -f "$DMG_TMP" "$SHA_TMP"
 DMG_BUILT=0
@@ -167,7 +214,8 @@ if [ "$DMG_BUILT" -ne 1 ]; then
   hdiutil create -volname "Token Plan Monitor" -srcfolder "$STAGING_DIR" -ov -format UDZO "$DMG_TMP"
 fi
 mv -f "$DMG_TMP" "$DMG_OUT"
-(cd "$OUT_DIR" && shasum -a 256 "TokenPlanMonitor-arm64.dmg" > "TokenPlanMonitor-arm64.dmg.sha256.tmp" && mv -f "TokenPlanMonitor-arm64.dmg.sha256.tmp" "TokenPlanMonitor-arm64.dmg.sha256")
+(cd "$OUT_DIR" && shasum -a 256 "${DMG_NAME}" > "${DMG_NAME}.sha256.tmp" && mv -f "${DMG_NAME}.sha256.tmp" "${DMG_NAME}.sha256")
 
+echo "APP_VERSION=$APP_VERSION"
 echo "BUILT_DMG=$DMG_OUT"
 echo "BUILT_DMG_SHA256=$(cat "$SHA_OUT")"

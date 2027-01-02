@@ -30,7 +30,6 @@
     "site/**",
     "README*.md",
     "docs/**",
-    "src/token_plan_monitor/**",
     "src/**",
     "assets/brand_icons/**",
     "assets/design-tokens.json",
@@ -38,6 +37,11 @@
     ".github/workflows/release.yml"
   ],
   "wave_scopes": {
+    "dual-h4a": [
+      "assets/**",
+      "rust/crates/tpm-oracle/src/**",
+      "rust/crates/tpm-oracle/Cargo.toml"
+    ],
     "dual-h2": [],
     "dual-h3": [
       "assets/**"
@@ -71,6 +75,14 @@
     "win": "win-only"
   },
   "wave_scope_exemptions": {
+    "dual-h4a": [
+      "rust/Cargo.toml",
+      "rust/Cargo.lock",
+      "rust/crates/tpm-oracle/**",
+      "rust/scripts/verify_release_gates.ps1",
+      "src/**",
+      ".github/workflows/release.yml"
+    ],
     "dual-h3": [
       "rust/crates/tpm-core/src/vault/slots.rs"
     ]

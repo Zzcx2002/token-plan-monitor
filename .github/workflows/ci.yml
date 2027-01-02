@@ -22,7 +22,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      python: ${{ steps.filter.outputs.python }}
+      lint: ${{ steps.filter.outputs.lint }}
       rust: ${{ steps.filter.outputs.rust }}
       site: ${{ steps.filter.outputs.site }}
     steps:
@@ -31,27 +31,27 @@ jobs:
         id: filter
         with:
           filters: |
-            python:
-              - 'src/**'
+            lint:
               - 'tests/**'
               - 'scripts/**'
               - 'pyproject.toml'
-              - 'setup_macos.py'
               - '.github/workflows/ci.yml'
+              - '.github/workflows/release.yml'
             rust:
               - 'rust/**'
               - 'macos-app/**'
               - 'assets/**'
               - 'scripts/generate_app_icon.py'
+              - 'scripts/oracle_diff.py'
               - '.github/workflows/ci.yml'
+              - '.github/workflows/release.yml'
             site:
               - 'site/**'
-              - 'src/token_plan_monitor/__init__.py'
               - '.github/workflows/ci.yml'
 
   lint-and-architecture:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.python == 'true' || needs.changes.outputs.rust == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.lint == 'true' || needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -59,153 +59,89 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - name: Install dev dependencies
-        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+      - name: Install lint and test tools
+        run: python -m pip install --upgrade pip && pip install "ruff>=0.8,<1" "pytest>=8,<10"
       - name: Ruff lint
-        run: ruff check src tests scripts setup_macos.py
-      # Blocking since D2: core/providers/agent/metered are mypy-clean.
-      # ui_tk/macos are not yet covered by the config; add them in a
-      # follow-up instead of reverting this gate.
-      - name: Mypy type check
-        run: mypy --follow-imports=silent --platform win32
+        run: ruff check scripts tests
       - name: Bytecode compile check
-        run: python -m compileall -q src tests scripts
+        run: python -m compileall -q scripts tests
       - name: Architecture guard tests
         run: pytest -q tests/test_architecture.py
-
-  test-windows:
-    needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.python == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - name: Install dev dependencies
-        run: python -m pip install --upgrade pip && pip install -e ".[dev]" tzdata
-      - name: Run Windows test suite
-        shell: bash
-        env:
-          PYTHONFAULTHANDLER: "1"
-        run: pytest -q -ra -o faulthandler_timeout=60 --tb=short --basetemp="$RUNNER_TEMP/pytest-${GITHUB_RUN_ID}-win"
-      - name: Run Windows GUI smoke checks
-        shell: cmd
-        env:
-          PYTHONPATH: src;tests;tests/manual_gui
-          CI: "true"
-        run: python tests/manual_gui/gui_chrome_smoke.py && python tests/manual_gui/gui_history_smoke.py && python tests/manual_gui/gui_claude_smoke.py
-
-  test-macos:
-    needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.python == 'true'
-    runs-on: macos-15-intel
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - name: Install dev dependencies
-        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
-      - name: Run macOS test suite
-        env:
-          PYTHONFAULTHANDLER: "1"
-        run: pytest -q -ra -o faulthandler_timeout=60 --tb=short --basetemp="$RUNNER_TEMP/pytest-${GITHUB_RUN_ID}-mac"
-      - name: Run macOS preview smoke check
-        timeout-minutes: 5
-        run: python -m tests.macos_preview --smoke-test
 
   rust-windows:
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 25
-    defaults:
-      run:
-        working-directory: rust
+    strategy:
+      fail-fast: false
     env:
       TPM_TEST_NO_ACTIVATE: "1"
       TPM_NO_TRAY: "1"
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.100.1"
-          components: clippy
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "rust -> target"
-      - name: Run Rust workspace tests
+      - name: Check Rust formatting
+        working-directory: rust
         shell: pwsh
         run: |
-          cargo test --workspace --locked
+          cargo fmt --all -- --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run Rust clippy
+        working-directory: rust
         shell: pwsh
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run Rust workspace tests
+        working-directory: rust
+        shell: pwsh
+        run: |
+          cargo test --workspace --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run tpm-ffi probe tests
+        working-directory: rust
+        shell: pwsh
+        run: |
+          cargo test -p tpm-ffi --features ffi-test-probes --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build release tpm-oracle and run offline diff (184/184)
+        shell: pwsh
+        run: |
+          cargo build --manifest-path rust/Cargo.toml --release -p tpm-oracle --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/oracle_diff.py --all --oracle-bin rust/target/release/tpm-oracle.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build release-win binary
+        working-directory: rust
         shell: pwsh
         run: |
           cargo build --profile release-win -p tpm-win --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Verify CRT-static, binary size, and VersionInfo
+      - name: Verify CRT-static, release gates, and VersionInfo
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $cargoConfig = '.cargo/config.toml'
-          if (-not (Test-Path -LiteralPath $cargoConfig)) {
-            Write-Host "::error::Missing $cargoConfig"
-            exit 1
-          }
-          $configText = Get-Content -LiteralPath $cargoConfig -Raw -Encoding utf8
+          $configText = Get-Content -LiteralPath 'rust/.cargo/config.toml' -Raw -Encoding utf8
           if ($configText -notmatch '\+crt-static') {
-            Write-Host "::error::$cargoConfig does not configure +crt-static"
+            Write-Host "::error::rust/.cargo/config.toml does not configure +crt-static"
             exit 1
           }
-          Write-Host "CRT config check passed: +crt-static present in $cargoConfig"
-
-          $exe = 'target/release-win/tpm-win.exe'
-          if (-not (Test-Path -LiteralPath $exe)) {
-            Write-Host "::error::Missing built executable: $exe"
-            exit 1
-          }
-          $item = Get-Item -LiteralPath $exe
-          $size = $item.Length
-          $maxBytes = 6134169
-          Write-Host ("Built binary size: {0} bytes ({1:N3} MiB; limit {2} bytes)" -f $size, ($size / 1MB), $maxBytes)
-          if ($size -gt $maxBytes) {
-            Write-Host "::error::Binary size $size exceeds soft ceiling $maxBytes bytes (5.85 MiB)"
-            exit 1
-          }
-
-          $vi = $item.VersionInfo
-          Write-Host "VersionInfo.OriginalFilename=$($vi.OriginalFilename)"
-          Write-Host "VersionInfo.FileVersion=$($vi.FileVersion)"
+          $exe = 'rust/target/release-win/tpm-win.exe'
+          powershell -NoProfile -ExecutionPolicy Bypass -File rust/scripts/verify_release_gates.ps1 -ExePath $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vi = (Get-Item -LiteralPath $exe).VersionInfo
           if ($vi.OriginalFilename -ne 'TokenPlanMonitor.exe') {
             Write-Host "::error::Expected VersionInfo.OriginalFilename 'TokenPlanMonitor.exe', got '$($vi.OriginalFilename)'"
-            exit 1
-          }
-          if ([string]::IsNullOrWhiteSpace($vi.FileVersion)) {
-            Write-Host "::error::VersionInfo.FileVersion is missing or empty"
             exit 1
           }
 
@@ -214,6 +150,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
     runs-on: macos-15
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
     env:
       TPM_TEST_NO_ACTIVATE: "1"
       TPM_NO_TRAY: "1"
@@ -232,15 +170,19 @@ jobs:
       - name: Check Rust formatting
         working-directory: rust
         run: cargo fmt --all -- --check
-      - name: Run tpm-core/tpm-ffi clippy
+      - name: Run tpm-core/tpm-ffi/tpm-oracle clippy
         working-directory: rust
-        run: cargo clippy -p tpm-core -p tpm-ffi --all-targets --locked -- -D warnings
-      - name: Run tpm-core/tpm-ffi tests
+        run: cargo clippy -p tpm-core -p tpm-ffi -p tpm-oracle --all-targets --locked -- -D warnings
+      - name: Run tpm-core/tpm-ffi/tpm-oracle tests
         working-directory: rust
-        run: cargo test -p tpm-core -p tpm-ffi --locked
+        run: cargo test -p tpm-core -p tpm-ffi -p tpm-oracle --locked
       - name: Run tpm-ffi probe tests
         working-directory: rust
         run: cargo test -p tpm-ffi --features ffi-test-probes --locked
+      - name: Build release tpm-oracle and run offline diff (184/184)
+        run: |
+          cargo build --manifest-path rust/Cargo.toml --release -p tpm-oracle --locked
+          python3 scripts/oracle_diff.py --all --oracle-bin rust/target/release/tpm-oracle
       - name: Build aarch64 static libtpm_ffi.a
         working-directory: rust
         run: cargo build --release -p tpm-ffi --locked
@@ -262,6 +204,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.site == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
     env:
       ASTRO_TELEMETRY_DISABLED: 1
     steps:
