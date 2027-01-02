@@ -80,6 +80,7 @@
       "rust/crates/tpm-oracle/**",
       "rust/scripts/verify_release_gates.ps1",
       "src/**",
+      ".github/workflows/pages.yml",
       ".github/workflows/release.yml"
     ],
     "dual-h3": [

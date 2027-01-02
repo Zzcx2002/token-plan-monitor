@@ -47,7 +47,6 @@ jobs:
               - '.github/workflows/release.yml'
             site:
               - 'site/**'
-              - '.github/workflows/ci.yml'
 
   lint-and-architecture:
     needs: changes
