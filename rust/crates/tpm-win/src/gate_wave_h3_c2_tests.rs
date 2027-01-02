@@ -51,8 +51,13 @@ fn hig31_33_45_palettes_status_ok_and_sidebar_accent_locked() {
         let l = resolve_palette_preset(false, id);
         let d = resolve_palette_preset(true, id);
         assert_eq!((l.status_ok_text, l.status_ok_tint), ("#166534", "#ECFDF5"));
-        assert_eq!((d.status_ok_text, d.status_ok_tint), ("#6EE79C", "#14291E"));
+        assert_eq!((d.status_ok_text, d.status_ok_tint), ("#6EE79C", "#183B28"));
     }
+    let hc_d = resolve_palette_preset(true, PaletteId::Hc);
+    assert_eq!(
+        (hc_d.status_ok_text, hc_d.status_ok_tint),
+        ("#7EEFA6", "#183E2B")
+    );
     let sb = resolve_sidebar_tokens(false, PaletteId::Blue);
     assert_eq!(sb.indicator, [0x00, 0x60, 0xD1, 255]);
     assert_eq!(sb.active_icon, [0x00, 0x60, 0xD1, 255]);
@@ -77,7 +82,7 @@ fn p3_win_02_critical_5pct_footer_prioritizes_low_headroom_over_reset_label() ->
             used_percent: 95.0,
             threshold_percent: 90.0,
             tone: "warning".to_string(),
-            reset_label: "00:42 后重置".to_string(),
+            reset_label: "42m".to_string(),
             risk: "余量偏紧".to_string(),
             quota: None,
             used: None,
@@ -188,7 +193,8 @@ fn d4_p2_09_explicit_empty_enabled_agents_survives_hydrate() -> Result<(), Strin
 #[test]
 fn c_win_03b_heatmap_tooltip_anchor_zero_overlap_2_and_3_lines() -> Result<(), String> {
     use crate::main_window::bento_heatmap::{
-        heatmap_tooltip_anchor_above, heatmap_tooltip_anchor_for_cell, HEATMAP_RIGHT_COL_OFFSET_DP,
+        heatmap_tooltip_anchor_above, heatmap_tooltip_anchor_for_cell, HEATMAP_CARD_H_DP,
+        HEATMAP_RIGHT_COL_OFFSET_DP,
     };
     use crate::main_window::chrome::layout_hover_tooltip;
 
@@ -212,18 +218,19 @@ fn c_win_03b_heatmap_tooltip_anchor_zero_overlap_2_and_3_lines() -> Result<(), S
             "tooltip top {ty} overlaps grid/header/summary (hb={hb}): {:?}",
             spec.rect
         );
-        // Inside heatmap card bottom (hb + 164.0).
+        // Inside heatmap card bottom with >= 6dp clearance (hb + HEATMAP_CARD_H_DP - 6.0).
         assert!(
-            ty + th <= hb + 164.0,
-            "tooltip bottom {} overflows card (hb={hb}): {:?}",
+            ty + th <= hb + HEATMAP_CARD_H_DP - 6.0,
+            "tooltip bottom {} lacks 6dp margin in card {} (hb={hb}): {:?}",
             ty + th,
+            HEATMAP_CARD_H_DP,
             spec.rect
         );
-        // Horizontal bounds: clear of right-hand legend/summary column (rx = gx + 177.0).
+        // Horizontal bounds: >= 6dp left of right-hand legend/summary column (rx = gx + 183.0).
         assert!(tx >= gx, "tooltip left {tx} < gx {gx}");
         assert!(
-            tx + tw <= gx + HEATMAP_RIGHT_COL_OFFSET_DP,
-            "tooltip right {} intrudes on right col {}: {:?}",
+            tx + tw <= gx + HEATMAP_RIGHT_COL_OFFSET_DP - 6.0,
+            "tooltip right {} lacks 6dp margin left of right col {}: {:?}",
             tx + tw,
             gx + HEATMAP_RIGHT_COL_OFFSET_DP,
             spec.rect
@@ -272,4 +279,129 @@ fn w_h3_p3_01_ak_sk_banner_never_splits_mid_token() {
             }
         }
     }
+}
+
+fn hex_rgb_u8(hex: &str) -> Result<(u8, u8, u8), String> {
+    let h = hex.strip_prefix('#').unwrap_or(hex);
+    if h.len() != 6 {
+        return Err(format!("invalid hex: {hex}"));
+    }
+    let parse = |s: &str| u8::from_str_radix(s, 16).map_err(|e| e.to_string());
+    Ok((parse(&h[0..2])?, parse(&h[2..4])?, parse(&h[4..6])?))
+}
+
+fn wcag_ratio(fg: &str, bg: &str) -> Result<f64, String> {
+    let lum = |hex: &str| -> Result<f64, String> {
+        let (r, g, b) = hex_rgb_u8(hex)?;
+        let ch = |v: u8| {
+            let s = v as f64 / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        Ok(0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b))
+    };
+    let (l1, l2) = (lum(fg)?, lum(bg)?);
+    Ok((l1.max(l2) + 0.05) / (l1.min(l2) + 0.05))
+}
+
+#[test]
+fn f08_desktop_card_unconfigured_hover_and_hc_light_subcontainer_invariants() -> Result<(), String>
+{
+    use crate::surfaces::card::DesktopCardSurface;
+    use crate::surfaces::card_render::CardHitAction;
+    use crate::surfaces::SharedRenderer;
+
+    let _guard = crate::win32_sys::metrics::lock_gui_metrics_test();
+    let renderer = SharedRenderer::new();
+    let mut card = DesktopCardSurface::new(80, 80, 340, 148, false, true)?;
+    let mut empty = (*crate::state::fixture_view_state(false, false)).clone();
+    empty.accounts.clear();
+    empty.agents.clear();
+    card.show(&empty, &renderer)?;
+    card.on_dpi_changed(96, &empty, &renderer);
+    card.on_size(340, 148, &empty, &renderer);
+    assert!(card.backing_allocated());
+    let g = crate::surfaces::card_chrome::card_chrome_layout(340.0, 148.0, 1.0);
+    assert!(card.set_hover(g.dot_cx.round() as i32, 14) && card.clear_hover());
+    assert_eq!(card.hit_test(60, 136), CardHitAction::None);
+    card.hide();
+
+    let hc_l = resolve_palette_preset(false, PaletteId::Hc);
+    assert_eq!(hc_l.well_inset, "#E2E4EB");
+    assert_eq!(hc_l.card, "#FFFFFF");
+    assert!(wcag_ratio(hc_l.border, hc_l.card)? >= 4.5);
+    assert!(wcag_ratio(hc_l.text, hc_l.well_inset)? >= 7.0);
+    Ok(())
+}
+
+#[test]
+fn h4a_c4a_r01_r02_f09_f10_regressions() -> Result<(), String> {
+    use crate::main_window::bento_heatmap::HEATMAP_BEFORE_NOTE;
+    use crate::main_window::settings::page_account::render_account_page;
+    use crate::render::palette_presets::resolve_token_trend_colors;
+
+    assert_eq!(HEATMAP_BEFORE_NOTE, "早于数据起始日的格子以虚线占位");
+    for is_dark in [false, true] {
+        for id in PaletteId::ALL {
+            let p = resolve_palette_preset(is_dark, id);
+            let cols = resolve_token_trend_colors(is_dark, id);
+            assert_ne!(cols[0], cols[1], "{is_dark}/{id:?}");
+            assert_ne!(cols[1], cols[2], "{is_dark}/{id:?}");
+            assert_ne!(cols[0], cols[2], "{is_dark}/{id:?}");
+            let min_r = if id == PaletteId::Hc { 4.5 } else { 3.0 };
+            for (ci, c) in cols.iter().enumerate() {
+                let r = wcag_ratio(c, p.card)?;
+                assert!(
+                    r >= min_r,
+                    "{is_dark}/{id:?} trend[{ci}]({c}) vs {} = {r:.2} < {min_r}",
+                    p.card
+                );
+            }
+        }
+    }
+
+    let _g = PaletteFrameGuard::enter(PaletteId::Blue);
+    let pal = resolve_palette_preset(true, PaletteId::Blue);
+    let mut st = SettingsState {
+        acc_provider: "volcengine".to_string(),
+        ..SettingsState::default()
+    };
+    st.expanded_sections.insert("account:advanced".to_string());
+    let mut pm = Pixmap::new(640, 1200).ok_or("pm")?;
+    let (mut texts, mut hits, mut edits) = (Vec::new(), Vec::new(), Vec::new());
+    let _ = render_account_page(
+        &mut pm.as_mut(),
+        &mut texts,
+        &mut hits,
+        &mut edits,
+        &st,
+        None,
+        true,
+        20.0,
+        20.0,
+        560.0,
+        0.0,
+        1200.0,
+        1.0,
+        pal,
+    );
+    let gx = 42.0_f32;
+    let url_edit = edits
+        .iter()
+        .find(|e| e.placeholder.starts_with("https://"))
+        .ok_or("url placeholder missing")?;
+    assert_eq!(url_edit.placeholder, "https://…");
+    let first_scope = hits
+        .iter()
+        .find(|h| matches!(h.action, HitAction::SettingsSelectAccountScope(_)))
+        .ok_or("scope hit missing")?;
+    assert!(
+        first_scope.x >= gx + 50.0,
+        "scope segmented bar x={} too close to label gx={gx}",
+        first_scope.x
+    );
+    Ok(())
 }

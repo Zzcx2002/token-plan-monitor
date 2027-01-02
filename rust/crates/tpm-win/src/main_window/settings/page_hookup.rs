@@ -343,7 +343,7 @@ pub fn render_hookup_page(
             EDIT_HOOK_BASE_URL,
             "Base URL",
             &st.hookup_base_url,
-            "https://...",
+            "https://…",
             ix,
             fy,
             iw,

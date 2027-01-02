@@ -11,7 +11,7 @@ use crate::main_window::controls::{
 };
 use crate::main_window::tab_overview::OverviewTabState;
 use crate::render::brand_icons::BrandIconPool;
-use crate::render::canvas::{fill_rounded_rect, hex_color};
+use crate::render::canvas::{fill_rounded_rect, hex_color, stroke_rounded_rect};
 use crate::state::ViewState;
 use crate::surfaces::format_cost;
 use crate::win32_sys::dwrite::TextRole;
@@ -115,15 +115,38 @@ pub(super) fn render_metered_overview_card(
             if cx + cw > origin_x + content_w - 10.0 {
                 break;
             }
-            fill_rounded_rect(
-                pm,
+            let is_hc = crate::render::palette_presets::active_frame_palette()
+                == crate::state_dashboard::PaletteId::Hc;
+            let (bg_h, bd_h, bd_a, fg_h) = match (is_dark, is_hc) {
+                (true, true) => ("#2D3545", palette.border, 255, palette.text),
+                (true, false) => ("#2D3545", "#4B5870", 255, palette.text),
+                (false, true) => (
+                    palette.hud_slot,
+                    palette.border,
+                    255,
+                    palette.text_secondary,
+                ),
+                (false, false) => (
+                    palette.hud_slot,
+                    palette.border_subtle,
+                    180,
+                    palette.text_secondary,
+                ),
+            };
+            let pill_fg = if ma.balance_alert {
+                palette.warning
+            } else {
+                fg_h
+            };
+            let r = (
                 cx * scale,
                 (y + 58.0) * scale,
                 cw * scale,
                 17.0 * scale,
                 8.5 * scale,
-                hex_color(palette.hud_slot, 255),
             );
+            fill_rounded_rect(pm, r.0, r.1, r.2, r.3, r.4, hex_color(bg_h, 255));
+            stroke_rounded_rect(pm, r.0, r.1, r.2, r.3, r.4, 1.0, hex_color(bd_h, bd_a));
             crate::render::layout_kit::draw_resolved_icon_dp(
                 pm,
                 icons,
@@ -143,11 +166,7 @@ pub(super) fn render_metered_overview_card(
                 15.0,
                 TextRole::Numeric,
                 10.0,
-                if ma.balance_alert {
-                    palette.warning
-                } else {
-                    palette.text_secondary
-                },
+                pill_fg,
             );
             cx += cw + 5.0;
         }

@@ -70,6 +70,14 @@ pub(crate) fn render_empty_hero_strip(
     let pal = resolve_palette_preset(true, PaletteId::Blue);
     let mut empty = r11_rich_state(dark_base, true, PaletteId::Blue, DashboardDensity::Bento);
     empty.accounts.clear();
+    if let Some(m3) = empty.m3.as_mut() {
+        let hero = &mut std::sync::Arc::make_mut(m3).dashboard.hero;
+        hero.lowest_remaining_pct = None;
+        hero.lowest_account_name.clear();
+        hero.lowest_window_label.clear();
+        hero.lowest_tone.clear();
+        hero.nearest_reset_label.clear();
+    }
     let mut backing = SurfaceBacking::new();
     let dib = backing.ensure_dib(width_px, h)?;
     let mut pm = dib_pixmap_mut(dib)?;
@@ -109,7 +117,7 @@ fn render_narrow_overview_panel(
     light_base: &ViewState,
     renderer: &SharedRenderer,
 ) -> Result<RawSurfaceFrame, String> {
-    let (w, h, scale) = (336u32, 212u32, 1.0f32);
+    let (w, h, scale) = (336u32, 220u32, 1.0f32);
     let _g = PaletteFrameGuard::enter(PaletteId::Blue);
     let pal = resolve_palette_preset(false, PaletteId::Blue);
     let soft = SoftMainTokens::resolve(false);
@@ -156,7 +164,7 @@ fn render_narrow_heatmap_panel(
     light_base: &ViewState,
     renderer: &SharedRenderer,
 ) -> Result<RawSurfaceFrame, String> {
-    let (w, h, scale) = (332u32, 212u32, 1.0f32);
+    let (w, h, scale) = (332u32, 220u32, 1.0f32);
     let _g = PaletteFrameGuard::enter(PaletteId::Blue);
     let pal = resolve_palette_preset(false, PaletteId::Blue);
     let soft = SoftMainTokens::resolve(false);
@@ -207,7 +215,7 @@ pub(crate) fn render_narrow_sort_and_heatmap_strip(
     width_px: u32,
     renderer: &SharedRenderer,
 ) -> Result<RawSurfaceFrame, String> {
-    let (h, scale) = (268u32, 1.0f32);
+    let (h, scale) = (276u32, 1.0f32);
     let _g = PaletteFrameGuard::enter(PaletteId::Blue);
     let pal = resolve_palette_preset(false, PaletteId::Blue);
     let mut backing = SurfaceBacking::new();

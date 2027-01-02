@@ -127,7 +127,7 @@ pub fn render_metered_editor_card(
         EDIT_MET_BASE_URL,
         "Base URL（可选，如 https://api.deepseek.com）",
         &st.met_edit_base_url,
-        "https://...",
+        "https://…",
         ix,
         fy,
         iw,
